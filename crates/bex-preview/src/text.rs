@@ -28,7 +28,7 @@ use crate::{
 /// Everything that can be read as text, and with [`FileKind::AsHex`] everything else.
 ///
 /// Both tiers show the first lines at once, without colours. The full tier then colours the start and counts the lines
-/// of local files, telling the UI as it goes; the rest happens in [`TextDoc::fetch`].
+/// of local files, up to a limit, telling the UI as it goes; the rest happens in [`TextDoc::fetch`].
 ///
 /// Also the last resort for kinds that others draw better: the source of a web page, a drawing or a table.
 pub struct Texts;
@@ -143,19 +143,15 @@ impl Provider for Texts {
             file.colour(0..FIRST_LINES.min(count), &req.cancel, enough)?;
             emit(Content::Text(file.clone()));
         }
-        // Over a network that would be the whole file, and out of an archive all of it in memory: there it is counted as
-        // far as somebody scrolls.
-        if req.source.reach() == Reach::Local && !req.source.keeps_what_it_reads() {
-            let mut told = Instant::now();
-            while file.count_more(&req.cancel)? {
-                if told.elapsed() > PROGRESS {
-                    told = Instant::now();
-                    emit(Content::Text(file.clone()));
-                }
-            }
-            if count != file.line_count().0 {
+        let mut told = Instant::now();
+        file.count_first(&req.cancel, || {
+            if told.elapsed() > PROGRESS {
+                told = Instant::now();
                 emit(Content::Text(file.clone()));
             }
+        })?;
+        if count != file.line_count().0 {
+            emit(Content::Text(file.clone()));
         }
         if file.is_coloured() && !file.colour(0..u64::MAX, &req.cancel, enough)? {
             log::debug!("{}: not all is coloured yet", req.name);

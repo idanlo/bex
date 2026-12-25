@@ -6,13 +6,13 @@ use bex_preview::{
     Cancel,
     model::{TextDoc, TextLine, Tone},
 };
-use bex_ui::{ActiveTheme as _, ScrollPane, Scrollbar, TERMINAL};
+use bex_ui::{ActiveTheme as _, ProgressBar, ScrollPane, Scrollbar, TERMINAL};
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
     CursorStyle, Font, IndentAdjustment, InteractiveElement as _, IntoElement, LineFragment,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent,
     ShapedLine, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TextAlign,
-    TextRun, Window, canvas, div, fill, point, px, size,
+    TextRun, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{
@@ -104,7 +104,11 @@ pub(super) struct TextView {
 impl TextView {
     pub fn select_all(&mut self) {
         if let Some(doc) = &self.doc {
-            let (lines, _) = doc.line_count();
+            // Where the last line is may not be known yet.
+            let lines = match doc.line_count() {
+                (lines, true) => lines,
+                _ => u64::MAX,
+            };
             self.selection = Some(((0, 0), (lines, 0)));
         }
     }
@@ -150,7 +154,54 @@ impl TextView {
                 Some((line, part)) => (*line, part.start),
                 None => (wrapped.made_for.2, 0),
             },
-            (None, None) => (row.min(self.rows.count), 0),
+            // Below the lines that are there may be more, which nobody has seen.
+            (None, None) => {
+                let known = self.doc.as_ref().map(|doc| doc.line_count().0);
+                (row.min(known.unwrap_or(self.rows.count)), 0)
+            }
+        }
+    }
+
+    /// Makes room for the rows, and says which of them are on the screen. `before` is how many there were when the same text
+    /// was drawn last, and whether the last one was on the screen.
+    fn settle(
+        &mut self,
+        doc: &dyn TextDoc,
+        height: Pixels,
+        room: Size<Pixels>,
+        before: Option<(u64, bool)>,
+    ) -> Range<u64> {
+        self.rows.count = match &self.wrapped {
+            Some(wrapped) => wrapped.rows.len() as u64,
+            None => doc.lines_to_scroll(),
+        };
+        self.rows.height = height;
+        self.rows.around = PADDING_Y * 2.;
+        // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
+        self.rows.view = self.for_lines(room).height;
+        let mut top = self.rows.top();
+        if let Some((had, at_end)) = before
+            && self.rows.count != had
+            && top > 0.
+        {
+            // It was a guess, and now more is known. The bar goes where these lines are, and whoever went to the end is
+            // there. Where one can only go a part at a time, that part is what was asked for, and not all of the file.
+            let to_end = at_end && doc.scrolls_to_end();
+            self.rows.scroll_to(if to_end { f64::MAX } else { top });
+            top = self.rows.top();
+        }
+        let first = top.floor() as u64;
+        first..(first + self.rows.rows_visible().ceil() as u64 + 1).min(self.rows.count.max(1))
+    }
+
+    /// Which lines to ask for, of those on the screen. Nothing is looked for that was not found yet until somebody scrolls:
+    /// there is a file with one line of two gigabytes.
+    fn asked(&mut self, doc: &dyn TextDoc, on_screen: Range<u64>) -> Range<u64> {
+        match doc.line_count() {
+            (known, false) if self.rows.top() <= 0. => {
+                on_screen.start..on_screen.end.min(known.max(on_screen.start + 1))
+            }
+            _ => on_screen,
         }
     }
 
@@ -190,10 +241,12 @@ impl TextView {
             return;
         }
         // The line at the top stays there.
-        let top = self.wrapped.as_ref().and_then(|wrapped| {
-            let row = self.rows.top() as usize;
-            wrapped.rows.get(row).map(|(line, _)| *line)
-        });
+        let row = self.rows.top() as u64;
+        let top = match &self.wrapped {
+            Some(wrapped) => wrapped.rows.get(row as usize).map(|(line, _)| *line),
+            // Its end was found while somebody was scrolling.
+            None => (row > 0).then_some(row),
+        };
         let mut wrapper = window.text_system().line_wrapper(font.clone(), size);
         let mut rows = Vec::with_capacity(lines.len());
         for (line, text) in (0..count).zip(&lines) {
@@ -316,7 +369,7 @@ pub(super) fn render(
     let theme = cx.theme();
     let style = TERMINAL.scaled(theme.fonts.scale * stage.zoom_now(cx));
     let font: Font = theme.fonts.mono.clone();
-    let (count, _) = doc.line_count();
+    let (count, complete) = doc.line_count();
     let prose = {
         let item = stage.previews.read(cx).item();
         item.is_some_and(|item| words::is_prose(&item.entry))
@@ -324,22 +377,14 @@ pub(super) fn render(
     let leads = stage.leads(cx);
     let across = room.width - PADDING_X * 2.;
     let view = &mut stage.text;
+    let same = view.doc.as_ref().is_some_and(|old| Arc::ptr_eq(old, &doc));
+    let before = same.then(|| (view.rows.count, view.rows.is_at_end()));
     view.doc = Some(doc.clone());
     if prose {
         view.wrap(doc.as_ref(), &font, style.size, across, window);
     }
-    view.rows.count = match &view.wrapped {
-        Some(wrapped) => wrapped.rows.len() as u64,
-        None => count,
-    };
-    view.rows.height = style.line_height;
-    view.rows.around = PADDING_Y * 2.;
-    // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
-    view.rows.view = view.for_lines(room).height;
+    let visible = view.settle(doc.as_ref(), style.line_height, room, before);
     let top = view.rows.top();
-    let many = view.rows.rows_visible();
-    let first = top.floor() as u64;
-    let visible = first..(first + many.ceil() as u64 + 1).min(view.rows.count.max(1));
     let parts: Vec<(u64, u64, Option<Range<usize>>)> = match &view.wrapped {
         Some(wrapped) => visible
             .filter_map(|row| {
@@ -351,19 +396,19 @@ pub(super) fn render(
     };
     let from = parts.first().map_or(0, |part| part.1);
     let wanted = from..parts.last().map_or(1, |part| part.1 + 1);
+    let asked = view.asked(doc.as_ref(), wanted.clone());
+    let last = asked.end.saturating_sub(1);
     if leads {
         stage.previews.update(cx, |previews, _| {
             if let Some(session) = previews.session() {
                 // All of what is broken into rows.
-                let small = prose && count <= MOST_WRAPPED.0;
-                session.show_lines(if small {
-                    0..count.max(1)
-                } else {
-                    wanted.clone()
-                });
+                let small = prose && complete && count <= MOST_WRAPPED.0;
+                session.show_lines(if small { 0..count.max(1) } else { asked });
             }
         });
     }
+    // Somebody scrolled past what was counted: nothing shows until the lines there are found, and that can take a while.
+    let is_far = leads && doc.may_come(last);
     let lines = doc.lines(wanted);
     let view = &mut stage.text;
     view.drawn.clear();
@@ -515,36 +560,42 @@ pub(super) fn render(
     let space = view.rows.space() + PADDING_Y * 2.;
     let wide = view.wide();
     let handle = view.rows.handle.clone();
-    let content = div()
-        .size_full()
-        .relative()
-        .child(
-            div()
-                .id("text")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(&handle)
-                .child(div().w(wide).h(space)),
-        )
-        .child(painted)
-        .child(
-            div()
-                .id("text-mouse")
-                .absolute()
-                .inset_0()
-                .cursor(CursorStyle::IBeam)
-                .on_scroll(cx.listener(wheel))
-                .on_mouse_down(MouseButton::Left, cx.listener(press))
-                .on_mouse_move(cx.listener(drag))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|stage, _, _, _| stage.text.selecting = false),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|stage, _, _, _| stage.text.selecting = false),
-                ),
-        );
+    let content =
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("text")
+                    .size_full()
+                    .overflow_scroll()
+                    .track_scroll(&handle)
+                    .child(div().w(wide).h(space)),
+            )
+            .child(painted)
+            .when(is_far, |content| {
+                content.child(div().absolute().top_0().left_0().right_0().child(
+                    ProgressBar::waiting(stage.id("loading"), "Loading the preview"),
+                ))
+            })
+            .child(
+                div()
+                    .id("text-mouse")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::IBeam)
+                    .on_scroll(cx.listener(wheel))
+                    .on_mouse_down(MouseButton::Left, cx.listener(press))
+                    .on_mouse_move(cx.listener(drag))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|stage, _, _, _| stage.text.selecting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|stage, _, _, _| stage.text.selecting = false),
+                    ),
+            );
     ScrollPane::new(content, Scrollbar::vertical(stage.id("scroll"), &handle))
         .across(
             Scrollbar::horizontal(stage.id("scroll_across"), &handle),
@@ -625,11 +676,15 @@ pub(super) fn copy(stage: &mut Stage, cx: &mut Context<Stage>) {
 fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
     const PART: u64 = 2_000;
     let cancel = Cancel::new();
-    let end = (to.0 + 1).min(doc.line_count().0);
+    let end = |doc: &dyn TextDoc| match doc.line_count() {
+        (lines, true) => lines.min(to.0.saturating_add(1)),
+        // The lines up to there are found on the way.
+        _ => to.0.saturating_add(1),
+    };
     let mut text = String::new();
     let mut at = from.0;
-    while at < end && text.len() < MOST_COPIED {
-        let part = at..(at + PART).min(end);
+    while at < end(doc) && text.len() < MOST_COPIED {
+        let part = at..(at + PART).min(end(doc));
         if doc.wants(part.clone()) && doc.fetch(part.clone(), &cancel).is_err() {
             break;
         }
@@ -672,7 +727,9 @@ fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bex_preview::Fail;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    use bex_preview::{ByteSource, Fail, Reach, text::TextFile};
 
     use super::*;
 
@@ -743,6 +800,248 @@ mod tests {
         assert_eq!(rest, "def  ghijkl\tmnop\r\nla");
         // Up to somewhere in it: that and no more.
         assert_eq!(collect(&doc, (1, 0), (1, 4)), "abcd");
+    }
+
+    /// As a file that is counted as far as somebody looks.
+    struct Growing(std::sync::atomic::AtomicU64);
+
+    impl TextDoc for Growing {
+        fn line_count(&self) -> (u64, bool) {
+            let known = self.0.load(std::sync::atomic::Ordering::Relaxed);
+            (known, known == 5_000)
+        }
+
+        fn lines(&self, range: Range<u64>) -> Vec<Option<TextLine>> {
+            let known = self.line_count().0;
+            let there = range.start..range.end.min(known);
+            there.map(|n| Some(line(&n.to_string(), &[]))).collect()
+        }
+
+        fn wants(&self, range: Range<u64>) -> bool {
+            let (known, complete) = self.line_count();
+            !complete && range.end > known
+        }
+
+        fn fetch(&self, range: Range<u64>, _: &Cancel) -> Result<(), Fail> {
+            let to = range.end.min(5_000);
+            self.0.store(to, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn encoding(&self) -> Arc<str> {
+            "UTF-8".into()
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn all_is_copied_of_what_was_not_counted_yet() {
+        let mut view = TextView {
+            doc: Some(Arc::new(Growing(10.into()))),
+            ..Default::default()
+        };
+        view.select_all();
+        let (from, to) = view.range().unwrap();
+        let all = collect(view.doc.as_deref().unwrap(), from, to);
+        assert_eq!(all.lines().count(), 5_000);
+        assert!(all.ends_with("4999\r\n"));
+    }
+
+    /// A file of nothing but `x` and the line ends at these places. Counts what is read.
+    struct Made {
+        len: u64,
+        ends: Vec<u64>,
+        reach: Reach,
+        read: AtomicU64,
+    }
+
+    impl ByteSource for Made {
+        fn len(&self) -> u64 {
+            self.len
+        }
+
+        fn local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+
+        fn read_at(&self, at: u64, buf: &mut [u8], _: &Cancel) -> std::io::Result<usize> {
+            let count = (buf.len() as u64).min(self.len.saturating_sub(at));
+            buf[..count as usize].fill(b'x');
+            let first = self.ends.partition_point(|end| *end < at);
+            for end in self.ends[first..]
+                .iter()
+                .take_while(|end| **end < at + count)
+            {
+                buf[(end - at) as usize] = b'\n';
+            }
+            self.read.fetch_add(count, Relaxed);
+            Ok(count as usize)
+        }
+
+        fn reach(&self) -> Reach {
+            self.reach
+        }
+    }
+
+    /// A view on such a file, 40 lines high, as somebody sees it who has just selected it.
+    struct Looking {
+        source: Arc<Made>,
+        file: TextFile,
+        view: TextView,
+        drawn: bool,
+    }
+
+    const MB: u64 = 1 << 20;
+
+    impl Looking {
+        fn at(reach: Reach, lengths: impl IntoIterator<Item = u64>) -> Self {
+            let mut len = 0;
+            let lengths = lengths.into_iter();
+            let ends = lengths.map(|line| {
+                len += line;
+                len - 1
+            });
+            let ends = ends.collect();
+            let source = Arc::new(Made {
+                len,
+                ends,
+                reach,
+                read: 0.into(),
+            });
+            let head = source.read_up_to(0, 64 << 10, &Cancel::new()).unwrap();
+            let file = TextFile::new(source.clone(), &head, None);
+            file.count_first(&Cancel::new(), || {}).unwrap();
+            let mut looking = Self {
+                source,
+                file,
+                view: TextView::default(),
+                drawn: false,
+            };
+            looking.draw();
+            looking
+        }
+
+        /// Draws and reads what is asked for, until nothing is.
+        fn draw(&mut self) {
+            for _ in 0..200 {
+                let before =
+                    (self.drawn).then(|| (self.view.rows.count, self.view.rows.is_at_end()));
+                let room = size(px(600.), px(800.));
+                let visible = self.view.settle(&self.file, px(20.), room, before);
+                self.drawn = true;
+                let asked = self.view.asked(&self.file, visible);
+                if !self.file.wants(asked.clone()) {
+                    return;
+                }
+                self.file.fetch(asked, &Cancel::new()).unwrap();
+            }
+            panic!("asks for ever");
+        }
+
+        fn press_end(&mut self) {
+            self.view.rows.scroll_to(f64::MAX);
+            self.draw();
+        }
+
+        fn read(&self) -> u64 {
+            self.source.read.load(Relaxed)
+        }
+
+        /// Whether the end of the file is what is on the screen, and all its lines are known.
+        fn is_at_the_end(&mut self) -> bool {
+            let lines = self.source.ends.len() as u64;
+            let fits = self.view.rows.rows_visible() > lines as f64;
+            self.file.line_count() == (lines, true)
+                && self.view.rows.count == lines
+                && (fits || self.view.rows.is_at_end())
+        }
+    }
+
+    /// The bar is as long as a guess says. Whatever that was, the last line is one that can be got to.
+    #[test]
+    fn the_end_of_every_text_can_be_reached() {
+        // Long lines and two short ones after them, and one very long line before many.
+        let export = || (0..320).map(|n| 50_000 + n % 7 * 900).chain([21, 23]);
+        let dump = || [18 * MB].into_iter().chain((0..1000).map(|_| 26));
+        let head = || [2, 18 * MB].into_iter().chain((0..1000).map(|_| 26));
+        let few = || (0..5).map(|_| 6 * MB);
+        for reach in [Reach::Local, Reach::Share] {
+            let texts: [Vec<u64>; 5] = [
+                export()
+                    .chain((0..60).map(|_| 50_000))
+                    .chain([21, 23])
+                    .collect(),
+                dump().collect(),
+                head().collect(),
+                few().collect(),
+                export().collect(),
+            ];
+            for (n, lengths) in texts.into_iter().enumerate() {
+                let mut looking = Looking::at(reach, lengths);
+                looking.press_end();
+                assert!(looking.is_at_the_end(), "{reach:?} {n}");
+            }
+        }
+        // Lines of many lengths, so that anything can be left after the last step.
+        for (reach, size) in [(Reach::Share, 200_000), (Reach::Local, 17 * MB)] {
+            for (long, turn) in [100, 1000, 5000, 20_000, 50_000]
+                .into_iter()
+                .flat_map(|long| (0..40).map(move |turn| (long, turn)))
+            {
+                let (mut lengths, mut len) = (Vec::new(), 0);
+                while len < size + turn * 7919 {
+                    lengths.push(long / 2 + (lengths.len() as u64 * 7907 + turn * 31) % long);
+                    len += lengths[lengths.len() - 1];
+                }
+                let mut looking = Looking::at(reach, lengths);
+                looking.press_end();
+                assert!(looking.is_at_the_end(), "{reach:?} {long} {turn}");
+            }
+        }
+    }
+
+    /// Not by looking at its start, but with the first turn of the wheel.
+    #[test]
+    fn a_file_of_one_line_is_not_read_to_its_end_by_itself() {
+        for (reach, most) in [
+            (Reach::Local, 18 * MB),
+            (Reach::Share, 2 * MB),
+            (Reach::Remote, 2 * MB),
+        ] {
+            for start in [None, Some(2)] {
+                let lengths = start.into_iter().chain([100 * MB, 30, 30, 30]);
+                let mut looking = Looking::at(reach, lengths);
+                assert!(looking.read() <= most, "{reach:?} {}", looking.read());
+                assert!(
+                    looking.view.rows.count > 40,
+                    "there is more, and one can scroll"
+                );
+                assert_eq!(looking.file.about_lines(), None, "nobody can say");
+                looking.view.rows.scroll_by(3.);
+                looking.draw();
+                assert!(looking.file.line_count().1, "{reach:?}");
+            }
+        }
+    }
+
+    /// In S3, whoever goes to the end gets a part of the file and not all of it.
+    #[test]
+    fn far_away_the_end_is_reached_in_parts() {
+        let mut looking = Looking::at(Reach::Remote, (0..400_000).map(|_| 100));
+        assert!(looking.read() < MB);
+        for turn in 1..20 {
+            looking.press_end();
+            let read = looking.read();
+            assert!(read < turn * 5 * MB, "{turn} {read}");
+            if looking.file.line_count().1 {
+                break;
+            }
+        }
+        looking.press_end();
+        assert!(looking.is_at_the_end());
     }
 
     #[test]

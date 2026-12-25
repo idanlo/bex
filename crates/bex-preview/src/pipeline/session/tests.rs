@@ -991,6 +991,27 @@ fn lines_come_when_they_are_needed() {
     assert_eq!(stage.session.counters().started, started + 1);
 }
 
+/// Whoever goes to the end of a huge file and back again doesn't have the rest of it read for nothing.
+#[test]
+fn scrolling_back_ends_the_search() {
+    let mut stage = Stage::new();
+    let text: String = (0..100_000).map(|i| format!("line {i}\n")).collect();
+    let item = stage.file_with("a.txt", text.as_bytes());
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    stage.session.show_lines(90_000..90_050);
+    let cancel = stage.session.viewing.as_ref().unwrap().cancel.clone();
+    stage.session.show_lines(0..40);
+    assert!(cancel.is_cancelled() && stage.session.viewing.is_none());
+    // And it can be asked for once more.
+    stage.session.show_lines(90_000..90_050);
+    stage.settle();
+    let Some(Preview::Text(doc)) = stage.session.view().preview else {
+        panic!("no text")
+    };
+    assert!(doc.lines(90_000..90_001)[0].is_some());
+}
+
 #[test]
 fn a_file_that_was_replaced_is_loaded_anew() {
     use bex_platform::give_way::give_way;

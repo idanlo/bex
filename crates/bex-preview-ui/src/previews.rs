@@ -821,6 +821,9 @@ impl Previews {
                 if complete && let Some(lines) = words::lines(lines, doc.cut(), format) {
                     add("Lines", lines);
                 }
+                if let Some(lines) = doc.about_lines() {
+                    add("Lines", words::about_lines(lines, format));
+                }
                 add("Encoding", doc.encoding().to_string());
             }
             Some(Preview::Table(doc)) => {

@@ -228,6 +228,16 @@ pub fn decode(
             canvas: natural,
             at: (0, 0),
         });
+        let (across, down) = place.canvas;
+        // The one that was chosen of an icon is not the largest.
+        let header = (!icon).then_some(Header {
+            size: if orientation >= 5 {
+                (down, across)
+            } else {
+                (across, down)
+            },
+            frames: count,
+        });
         // All of the picture, and in it the part that the frame has.
         let (all_width, all_height) = fit(place.canvas, px);
         let (left, width) = shrink(place.at.0, natural.0, place.canvas.0, all_width);
@@ -272,7 +282,7 @@ pub fn decode(
         }
         let size = (all_width, all_height);
         let bitmap = upright(size, pixels, orientation).ok_or(Fail::Damaged)?;
-        Ok(Decoded { bitmap })
+        Ok(Decoded { bitmap, header })
     }
 }
 

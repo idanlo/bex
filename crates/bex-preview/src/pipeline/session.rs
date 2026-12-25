@@ -334,6 +334,9 @@ impl<P: Clone> Session<P> {
         if doc.wants(lines.clone()) {
             let doc = Doc::Text(doc.clone());
             self.want(Want::Lines(lines), doc);
+        } else if (self.viewing.as_ref()).is_some_and(|v| !v.want.overlaps(&Want::Lines(lines))) {
+            // Somebody has scrolled back. What lies far away in a huge file is not looked for any longer.
+            self.stop_viewing();
         }
     }
 
