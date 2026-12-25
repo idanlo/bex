@@ -1217,6 +1217,76 @@ mod tests {
         }
     }
 
+    /// Through the administrative share of its disk. `None` where that can't be reached, and the test says so.
+    #[cfg(windows)]
+    fn on_share(path: &LocalPath) -> Option<LocalPath> {
+        let text = path.display().into_owned();
+        let there = format!(r"\\localhost\{}${}", &text[..1], &text[2..]);
+        let there = LocalPath::parse(&there).unwrap();
+        fs::metadata(there.parent().unwrap().to_path_buf())
+            .inspect_err(|e| eprintln!("skipped, there is no way to {there}: {e}"))
+            .ok()
+            .map(|_| there)
+    }
+
+    /// A mark on a server can't be taken back: the file would go when the other program closes it, whoever that is.
+    #[cfg(windows)]
+    #[test]
+    fn what_somebody_has_open_stays_until_the_start_after() {
+        let b = Bench::new();
+        let here = b.file("a.txt.00000001.bex-partial", b"whole", *THEN);
+        let paths = std::iter::once(here.clone()).chain(on_share(&here));
+        for path in paths {
+            for holder in [&here, &path] {
+                b.file("a.txt.00000001.bex-partial", b"whole", *THEN);
+                Note::partial(&path, 5, *THEN).leave();
+                b.end();
+                let mut theirs = File::open(holder.to_path_buf()).unwrap();
+                b.tidy();
+                // Neither gone nor marked: it opens, and there is as much in it as before.
+                assert_eq!(fs::read(path.to_path_buf()).unwrap(), b"whole", "{path}");
+                let mut read = Vec::new();
+                theirs.read_to_end(&mut read).unwrap();
+                drop(theirs);
+                assert_eq!(fs::read(path.to_path_buf()).unwrap(), b"whole", "{path}");
+                b.tidy();
+                assert!(!is_there(&here), "{path}, held by {holder}");
+            }
+        }
+    }
+
+    /// There a copy gets its name before it is closed.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_arrived_on_a_server_is_not_on_the_list() {
+        use crate::{FastOps, win::file_ops::WindowsFileOps};
+        let b = Bench::new();
+        let content = vec![7; 3 << 20];
+        let from = b.file("from.bin", &content, *THEN);
+        let here = b.at("arrived.bin");
+        for to in std::iter::once(here.clone()).chain(on_share(&here)) {
+            for replace in [false, true] {
+                let job = bex_core::job::JobCtl::default();
+                let go_on = &mut |_| std::ops::ControlFlow::Continue(());
+                WindowsFileOps
+                    .copy(&from, &to, replace, &job, go_on)
+                    .unwrap();
+                let lines = LINES.lock();
+                let open = lines.as_ref().unwrap().open.values();
+                let ours = |left: &Left| left.path.display().contains("arrived.bin");
+                assert!(!open.flat_map(|line| read(line)).any(|left| ours(&left)));
+                drop(lines);
+                // Bex was ended after the name and before it was struck out.
+                let partial = partial_of(&to).unwrap();
+                Note::partial(&partial, content.len() as u64, *THEN).leave();
+                b.end();
+                b.tidy();
+                assert_eq!(fs::read(here.to_path_buf()).unwrap(), content);
+            }
+            fs::remove_file(here.to_path_buf()).unwrap();
+        }
+    }
+
     fn extraction(b: &Bench) -> (LocalPath, LocalPath, LocalPath) {
         let outer = b.at(".a.bex-partial");
         let files = outer.join(FILES).unwrap();

@@ -669,10 +669,13 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use bex_core::error::ErrorKind;
+        use bex_core::error::{ErrorKind, Reason};
         let name = at.title();
         let text = match error.kind() {
             ErrorKind::NotFound => format!("“{name}” was moved or deleted."),
+            _ if error.reason() == Some(Reason::BeingDeleted) => {
+                format!("“{name}” is being deleted and can't be used any more.")
+            }
             ErrorKind::AccessDenied => format!("You don't have permission to open “{name}”."),
             ErrorKind::Auth => {
                 format!("“{name}” is in a protected archive. Extract the archive to open it.")

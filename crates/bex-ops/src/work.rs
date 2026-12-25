@@ -1782,7 +1782,9 @@ impl Inner {
             }
             deletes = item.goal == Goal::Delete || item.act == Act::Recycle;
             let delay = match problem.kind {
-                ProblemKind::InUse => [150, 350, 500].get(tries as usize),
+                ProblemKind::InUse | ProblemKind::BeingDeleted => {
+                    [150, 350, 500].get(tries as usize)
+                }
                 _ if problem.error.code() == Some(NOT_EMPTY) => [150, 350, 500].get(tries as usize),
                 ProblemKind::ConnectionLost => [1000, 3000, 6000].get(tries as usize),
                 _ => None,

@@ -65,6 +65,7 @@ fn ask_problem(
         ProblemKind::InUse => "File in use",
         ProblemKind::DiskFull => "Not enough space",
         ProblemKind::ConnectionLost => "Connection lost",
+        ProblemKind::BeingDeleted => "Item is being deleted",
         ProblemKind::SourceGone => "Item not found",
         ProblemKind::ReadOnly => "Read-only file",
         _ => "Something went wrong",
@@ -86,6 +87,7 @@ fn ask_problem(
         | ProblemKind::IntoItself
         | ProblemKind::WholeDrive
         | ProblemKind::Link => ("Skip", Answer::Skip),
+        ProblemKind::BeingDeleted if !problem.target_is_going() => ("Skip", Answer::Skip),
         _ => ("Try again", Answer::TryAgain),
     };
     let can_skip = answer != Answer::Skip

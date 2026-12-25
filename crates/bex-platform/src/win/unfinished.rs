@@ -53,7 +53,7 @@ impl Held {
 
     /// The name is gone when this returns, also on a server: nobody else has the file open, and it is closed here.
     pub fn delete(self, path: &LocalPath) -> Result<()> {
-        file_ops::delete_open(&self.0.into(), path, true).map(|_| ())
+        file_ops::delete_open(&self.0.into(), path, true, true).map(|_| ())
     }
 }
 

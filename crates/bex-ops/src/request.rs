@@ -342,6 +342,10 @@ pub enum ProblemKind {
     MayNotReplace,
     /// The file that would be replaced is read-only. Answer: `ChangeAnyway`.
     ReadOnly,
+    /// It was deleted, by this job or by somebody else, and goes when the last who has it open closes it. Nobody can use
+    /// it until then. [`Error::location`] of [`Problem::error`] says which one: the item, or what has its name in the
+    /// target.
+    BeingDeleted,
     /// The disk is full. **The whole job waits.** [`Problem::needs`] says how much is still to come.
     DiskFull,
     /// The connection is lost. **The whole job waits.** `TryAgain` goes on where it was.
@@ -399,6 +403,7 @@ impl ProblemKind {
     pub(crate) fn of(error: &Error) -> Self {
         match error.reason() {
             Some(Reason::ReadOnly) => return Self::ReadOnly,
+            Some(Reason::BeingDeleted) => return Self::BeingDeleted,
             Some(Reason::TooLarge) => return Self::TooLarge,
             Some(Reason::BadName) => return Self::BadName,
             _ => {}
@@ -459,6 +464,13 @@ impl Problem {
             on_server: false,
             emptied: false,
         }
+    }
+
+    /// Whether what is being deleted is what has the name in the target. The item itself is fine then, and trying again
+    /// helps once the other one is gone.
+    pub fn target_is_going(&self) -> bool {
+        self.kind == ProblemKind::BeingDeleted
+            && self.error.location().is_some_and(|which| *which != self.at)
     }
 }
 
@@ -547,4 +559,18 @@ pub enum Undoable {
     Partly,
     /// Everything.
     Yes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_being_deleted_needs_no_administrator() {
+        let refused = Error::from_windows(5);
+        assert_eq!(ProblemKind::of(&refused), ProblemKind::NoPermission);
+        let going = refused.with_reason(Reason::BeingDeleted);
+        assert_eq!(ProblemKind::of(&going), ProblemKind::BeingDeleted);
+        assert!(!ProblemKind::BeingDeleted.stops_the_job());
+    }
 }
