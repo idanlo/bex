@@ -21,7 +21,8 @@ use windows::{
             Registry::{
                 HKEY_LOCAL_MACHINE, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
             },
-            SystemInformation::OSVERSIONINFOW,
+            SystemInformation::OSVERSIONINFOEXW,
+            SystemServices::VER_NT_WORKSTATION,
         },
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
@@ -108,17 +109,24 @@ fn from_script(url: &str, script: &str, detect: bool) -> Option<Option<Found>> {
     Some((answer.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY).then_some(found))
 }
 
+/// The edition of the Windows 10 or 11 that several people use at once through Remote Desktop. It says that it is a server.
+const MULTI_SESSION: &str = "ServerRdsh";
+
 /// Which Windows this is, as it says itself: `Windows 10 build 19045.5247, 22H2, Enterprise`.
 pub(crate) fn version() -> String {
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+    let mut version = OSVERSIONINFOEXW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOEXW>() as u32,
         ..Default::default()
     };
-    // SAFETY: fills a structure of ours, which knows its size. It doesn't depend on what the manifest names, as others do.
-    if unsafe { RtlGetVersion(&mut version) }.is_err() {
+    // SAFETY: fills a structure of ours. Its first field says that it is the longer one of the two that are allowed. It
+    // doesn't depend on what the manifest names, as others do.
+    if unsafe { RtlGetVersion((&raw mut version).cast()) }.is_err() {
         return "Windows of an unknown version".into();
     }
-    let mut text = crate::evidence::windows_name(version.dwBuildNumber);
+    let [display, edition] = [w!("DisplayVersion"), w!("EditionID")].map(registered_text);
+    let is_server = u32::from(version.wProductType) != VER_NT_WORKSTATION
+        && edition.as_deref() != Some(MULTI_SESSION);
+    let mut text = crate::evidence::windows_name(version.dwBuildNumber, is_server);
     let mut update = 0u32;
     if registered(
         w!("UBR"),
@@ -130,16 +138,20 @@ pub(crate) fn version() -> String {
     {
         text += &format!(".{update}");
     }
-    for name in [w!("DisplayVersion"), w!("EditionID")] {
-        let mut words = [0u16; 64];
-        let size = size_of_val(&words);
-        if let Some(size) = registered(name, RRF_RT_REG_SZ, words.as_mut_ptr().cast(), size) {
-            // Its size counts the zero at the end.
-            let words = String::from_utf16_lossy(&words[..(size / 2).saturating_sub(1)]);
-            text += &format!(", {words}");
-        }
+    for words in [display, edition].into_iter().flatten() {
+        text += &format!(", {words}");
     }
     text
+}
+
+fn registered_text(name: PCWSTR) -> Option<String> {
+    let mut words = [0u16; 64];
+    let size = size_of_val(&words);
+    let size = registered(name, RRF_RT_REG_SZ, words.as_mut_ptr().cast(), size)?;
+    // Its size counts the zero at the end.
+    Some(String::from_utf16_lossy(
+        &words[..(size / 2).saturating_sub(1)],
+    ))
 }
 
 /// Reads what Windows has written down about itself into `to`, which has room for `size` bytes. Says how many it was.

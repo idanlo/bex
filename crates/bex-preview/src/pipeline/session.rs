@@ -460,7 +460,9 @@ impl<P: Clone> Session<P> {
             && current.task.item.location == item.location
         {
             if current.task.key.id == id {
-                self.reload = None;
+                if !is_outdated(&current.task) {
+                    self.reload = None;
+                }
             } else if let Some(reload) = &mut self.reload {
                 if source::identity(&reload.item.location, &reload.item.entry) != id {
                     (reload.item, reload.last) = (item, now);
@@ -980,6 +982,9 @@ impl<P: Clone> Session<P> {
                     (_, Err(_)) => {}
                 }
                 self.dropped = dropped;
+                if is_current && self.current.as_ref().is_some_and(|c| is_outdated(&c.task)) {
+                    self.load_anew(now);
+                }
                 is_current
             }
             Event::Grown { number } => self.is_current(number),
@@ -992,6 +997,10 @@ impl<P: Clone> Session<P> {
                     && let Some(Preview::Pages(pages)) = &mut current.preview
                 {
                     pages.finished.extend(done);
+                }
+                let current = self.current.as_ref();
+                if !ok && current.is_some_and(|current| is_outdated(&current.task)) {
+                    self.load_anew(now);
                 }
                 match &mut self.viewed {
                     Some((last, was_ok, _)) if *last == viewing.want => *was_ok = ok,
@@ -1160,6 +1169,9 @@ impl<P: Clone> Session<P> {
                     self.fail(task, Fail::Damaged, now);
                 }
             }
+            // The file was replaced while it was read. That is no reason for a card with an error: the listing follows in
+            // a moment, and until then what was there stays.
+            Err(_) if is_current && is_outdated(task) => self.load_anew(now),
             Err(fail) => {
                 log::debug!("no preview of {}: {fail}", task.item.entry.name.display());
                 // Half a list is better than none. Half a picture never gets here.
@@ -1174,10 +1186,29 @@ impl<P: Clone> Session<P> {
                 self.resize_due.get_or_insert(now);
             }
         } else if let Some(done) = self.ahead.take() {
+            // Most neighbours are never looked at, and other programs may want them.
+            if let Some(opened) = task.opened.get() {
+                let source = opened.source.clone();
+                self.workers.chore(move || source.release());
+            }
             self.retire(done);
             self.load_ahead(now);
         }
         is_current
+    }
+
+    /// The current file is another one now. Loads it as if the listing had said so, which can take long on a share or
+    /// has happened already.
+    fn load_anew(&mut self, now: Instant) {
+        if let Some(current) = &self.current
+            && self.reload.is_none()
+        {
+            self.reload = Some(Reload {
+                item: current.task.item.clone(),
+                first: now,
+                last: now,
+            });
+        }
     }
 
     /// Shows a card that says why there is no preview.
@@ -1601,6 +1632,13 @@ fn is_plain(kind: FileKind) -> bool {
 fn nearest_first(near: Vec<Item>) -> VecDeque<(Item, bool)> {
     let near = near.into_iter().enumerate();
     near.map(|(at, item)| (item, at == 0)).collect()
+}
+
+/// Whether the file that this task has open is not the one of that name any more.
+fn is_outdated(task: &Task) -> bool {
+    task.opened
+        .get()
+        .is_some_and(|opened| opened.source.is_outdated())
 }
 
 /// Whether what is drawn depends on the theme.

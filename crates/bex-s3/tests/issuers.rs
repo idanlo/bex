@@ -9,11 +9,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{
-    fs::File,
+    fs::{File, TryLockError},
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     ops::ControlFlow,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -48,11 +48,47 @@ static ADDRESS: Mutex<()> = Mutex::new(());
 /// nobody is there, would ask the server of the same tests in another checkout, and that one would count it.
 ///
 /// The port is in signed certificates, so a test can't take a free one. `bex-s3-ui` has the same lock.
+///
+/// The system gives it back when the program ends, however it does.
 fn only_here() -> File {
-    let file = File::create(std::env::temp_dir().join("bex-test-port-47816.lock")).unwrap();
-    // The system gives it back when the program ends, however it does.
-    file.lock().unwrap();
-    file
+    let path = std::env::temp_dir().join("bex-test-port-47816.lock");
+    lock(&path, MOST_WAITING).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// Several checkouts can be in the queue, each with all of these tests.
+const MOST_WAITING: Duration = Duration::from_secs(600);
+
+/// Locks a file, unless another program keeps it for longer than `most`: a test that hangs while it has the lock must not
+/// make those of every other checkout wait for ever without a word.
+fn lock(path: &Path, most: Duration) -> Result<File, String> {
+    let file = File::create(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    let began = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if began.elapsed() < most => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "no lock on {} after {} s ({e}). Another test program has it and may hang: look with lsof",
+                    path.display(),
+                    began.elapsed().as_secs()
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lock_that_is_not_given_back_is_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("port.lock");
+    let held = lock(&path, Duration::ZERO).unwrap();
+    let why = lock(&path, Duration::from_millis(200)).unwrap_err();
+    assert!(why.contains(&*path.to_string_lossy()), "{why}");
+    drop(held);
+    lock(&path, Duration::ZERO).unwrap();
 }
 
 type Answer = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
@@ -975,6 +1011,27 @@ fn other_forms_of_the_certificate() {
         );
         assert_eq!(Origin::of(&result.certificates[0]).name, "Fetch Issuing");
     }
+}
+
+/// Whoever leaves while Bex looks for the missing certificate has not been refused: the location is not marked for it.
+#[test]
+#[cfg_attr(windows, ignore = "needs data/chain/servers.py")]
+fn left_while_its_issuer_is_asked_for() {
+    let _pki = Pki::new(|_| None);
+    let bex = Bex::new(&Server::near(), false);
+    decides(&bex, UnknownCertificate::Ask, true);
+    let (at, cancel) = (bex.saved().location(), Cancel::new());
+    let stops = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        stops.cancel();
+    });
+    let place = bex.s3.place(&at).unwrap();
+    let left = place.list(&at, &cancel, &mut |_| ControlFlow::Continue(()));
+    assert!(left.unwrap_err().is_cancelled());
+    // And who stays is told.
+    let error = bex.list().unwrap_err();
+    assert!(Problem::of(&error).unwrap().is_about_certificate());
 }
 
 #[test]

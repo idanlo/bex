@@ -19,7 +19,10 @@ use bex_core::{
     name::Name,
     path::LocalPath,
 };
-use bex_platform::legacy::{move_new, set_hidden};
+use bex_platform::{
+    give_way::give_way,
+    legacy::{move_new, set_hidden},
+};
 
 use crate::{
     names::numbered,
@@ -426,7 +429,8 @@ fn replace(new: &Path, old: &Path) -> Result<()> {
         open.set_readonly(false);
         fs::set_permissions(old, open)?;
     }
-    let done = fs::rename(new, old);
+    // A preview of ours may have it open. On a share that is in the way.
+    let done = fs::rename(new, old).or_else(|_| give_way(|_| fs::rename(new, old)));
     if let (Err(_), Some(permissions)) = (&done, protected) {
         let _ = fs::set_permissions(old, permissions);
     }

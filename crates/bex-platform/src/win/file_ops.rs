@@ -11,6 +11,7 @@ use std::{
         io::{AsRawHandle, OwnedHandle},
     },
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    time::Duration,
 };
 
 use parking_lot::Mutex;
@@ -32,6 +33,9 @@ use windows::{
             Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT},
             RestartManager::*,
             SystemServices::FILE_NAMED_STREAMS,
+            WindowsProgramming::{
+                FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+            },
         },
     },
     core::{PCWSTR, PWSTR},
@@ -44,6 +48,7 @@ use super::{
 use crate::{
     AdminTask, DriveKind, FastOps, Owner,
     fast_ops::{have_same_content, is_copy_of, partial_of},
+    give_way::give_way,
 };
 
 /// Windows' own copy engine, `MoveFileEx`, and deleting by handle.
@@ -211,6 +216,8 @@ impl FastOps for WindowsFileOps {
     }
 
     fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
+        // Another process does it, which can't ask our previews to close their files.
+        give_way(|_| ());
         file_operation::as_administrator(owner, tasks)
     }
 }
@@ -608,8 +615,43 @@ fn copy_file_2(
     result.map_err(Failed::With)
 }
 
-/// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here.
+/// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here. Bex's own previews
+/// are never the reason that it is in use.
 pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+    let Err(refused) = move_file(from, to, replace) else {
+        return Ok(());
+    };
+    let refused = match refused.kind() {
+        ErrorKind::AccessDenied if !replace && is_taken(from, to) => {
+            return Err(Error::from_windows(ERROR_ALREADY_EXISTS.0));
+        }
+        ErrorKind::AccessDenied => why_not_moved(from, to, replace, refused),
+        _ => refused,
+    };
+    if refused.kind() != ErrorKind::InUse {
+        return Err(refused);
+    }
+    give_way(|was_open| {
+        let step = || match move_file(from, to, replace) {
+            // Somebody else has it open and shares it, such as the indexer or another Bex.
+            Err(_) if replace => replace_open(from, to),
+            done => done,
+        };
+        // A connection to a server closes a file a moment after we did.
+        let waits: &[u64] = if was_open { &[20, 100] } else { &[] };
+        waits
+            .iter()
+            .fold(step(), |done, wait| {
+                done.or_else(|_| {
+                    std::thread::sleep(Duration::from_millis(*wait));
+                    step()
+                })
+            })
+            .map_err(|_| refused)
+    })
+}
+
+fn move_file(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
     let (old, new) = (from.to_win32(), to.to_win32());
     let flags = if replace {
         MOVEFILE_REPLACE_EXISTING
@@ -617,30 +659,79 @@ pub fn rename(from: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
         MOVE_FILE_FLAGS(0)
     };
     // SAFETY: both texts end with a zero and live until the call returns.
-    let Err(e) = (unsafe { MoveFileExW(pcwstr(&old), pcwstr(&new), flags) }) else {
-        return Ok(());
+    unsafe { MoveFileExW(pcwstr(&old), pcwstr(&new), flags) }.map_err(error)
+}
+
+/// Whether there is something at `to` already. A server answers "access denied", and not that, when somebody has open
+/// what is there.
+pub fn is_taken(from: &LocalPath, to: &LocalPath) -> bool {
+    !from.is_same(to) && open(to, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).is_ok()
+}
+
+/// The reason for an "access denied" of [`move_file`].
+fn why_not_moved(from: &LocalPath, to: &LocalPath, replace: bool, refused: Error) -> Error {
+    let source = match open(
+        from,
+        DELETE.0 | FILE_READ_ATTRIBUTES.0,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    ) {
+        Ok(source) => source,
+        Err(e) if e.kind() == ErrorKind::InUse => return e,
+        Err(_) => return refused,
     };
-    let refused = error(e);
-    if refused.kind() != ErrorKind::AccessDenied {
-        return Err(refused);
-    }
+    let Ok((about, _)) = attributes(&source) else {
+        return refused;
+    };
     // A folder with an open file in it can't be moved, although the person may.
-    let source = open(from, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT);
-    if let Err(e) = &source
-        && e.kind() == ErrorKind::InUse
-    {
-        return Err(e.clone());
+    let is_folder = about & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    if !is_folder && replace {
+        if let Err(e) = can_replace(to) {
+            return e;
+        }
+    } else if !is_folder {
+        return refused;
     }
-    let is_folder = source
-        .and_then(|file| attributes(&file))
-        .is_ok_and(|a| a.0 & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
-    if is_folder && may_create_in(to) {
-        return Err(Error::from_windows(ERROR_SHARING_VIOLATION.0));
+    // The person may take it from there, may put something here, and may delete what is here. What is left is that
+    // somebody has it open, or that it is a program that runs.
+    match may_create_in(to) {
+        true => Error::from_windows(ERROR_SHARING_VIOLATION.0),
+        false => refused,
     }
-    if replace {
-        can_replace(to)?;
+}
+
+/// Replaces a file that somebody has open but shares: they keep the old one, which has no name any more. Only NTFS and
+/// ReFS on this PC can do it, from Windows 10 1709 on. Everybody else says so and does nothing.
+fn replace_open(from: &LocalPath, to: &LocalPath) -> Result<()> {
+    let file = open(
+        from,
+        DELETE.0 | SYNCHRONIZE.0 | FILE_READ_ATTRIBUTES.0,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    )?;
+    let name = to.to_win32();
+    let units = name.strip_suffix(&[0]).unwrap_or(&name);
+    // The structure has room for one unit, and Windows wants a zero after the last one too.
+    let size = size_of::<FILE_RENAME_INFO>() + units.len() * 2;
+    let mut room = vec![0u64; size.div_ceil(8)];
+    let info = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `room` is zeroed, aligned to 8 bytes and long enough for the structure with the whole name.
+    unsafe {
+        (&raw mut (*info).Anonymous.Flags)
+            .write(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
+        (&raw mut (*info).FileNameLength).write(units.len() as u32 * 2);
+        (&raw mut (*info).FileName)
+            .cast::<u16>()
+            .copy_from_nonoverlapping(units.as_ptr(), units.len());
     }
-    Err(refused)
+    // SAFETY: Windows only reads, and is told how much there is.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfoEx,
+            info.cast(),
+            size as u32,
+        )
+    }
+    .map_err(error)
 }
 
 /// Whether the person may put something into the folder that `path` is in.
@@ -1340,6 +1431,8 @@ mod tests {
         t.file("b.txt", "on");
         assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "a part");
         copy_of(&from, &to, true).unwrap();
+        // The dates of files move on in steps of up to 16 ms, and the test is quicker.
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(from.to_path_buf(), "two").unwrap();
         assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "saved");
         assert_eq!(text(&from).as_deref(), Some("two"));
@@ -1416,6 +1509,124 @@ mod tests {
         assert!(!same(r"\\files\team\a\b.txt", r"\\10.0.0.7\team\b.txt"));
         assert!(!same(r"\\files\team\b.txt", r"\\10.0.0.7\other\b.txt"));
         assert!(!same(r"C:\team\b.txt", r"\\10.0.0.7\team\b.txt"));
+    }
+
+    /// A preview: closes its file when asked.
+    struct Looker(Mutex<Option<File>>);
+
+    impl Looker {
+        fn at(path: &LocalPath) -> std::sync::Arc<Self> {
+            let file = File::open(path.to_path_buf()).unwrap();
+            let looker = std::sync::Arc::new(Self(Mutex::new(Some(file))));
+            crate::give_way::register(&looker);
+            looker
+        }
+    }
+
+    impl crate::give_way::GivesWay for Looker {
+        fn give_way(&self, _: std::time::Instant) -> bool {
+            self.0.lock().take().is_some()
+        }
+    }
+
+    #[test]
+    fn a_preview_is_never_in_the_way() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let (new, old) = (t.file("new.txt", "new"), t.file("old.txt", "old"));
+        let looker = Looker::at(&old);
+        // This is what would be in the way.
+        let refused = move_file(&new, &old, true).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::AccessDenied);
+        copy_of(&new, &old, true).unwrap();
+        assert!(looker.0.lock().is_none());
+        assert_eq!(text(&old).as_deref(), Some("new"));
+
+        t.file("new.txt", "newer");
+        let looker = Looker::at(&old);
+        rename(&new, &old, true).unwrap();
+        assert!(looker.0.lock().is_none());
+        assert_eq!(text(&old).as_deref(), Some("newer"));
+
+        // A folder with the file in it.
+        let (folder, other) = (t.at("folder"), t.at("other"));
+        fs::create_dir(folder.to_path_buf()).unwrap();
+        let _looker = Looker::at(&t.file(r"folder\a.txt", "a"));
+        rename(&folder, &other, false).unwrap();
+        assert_eq!(text(&t.at(r"other\a.txt")).as_deref(), Some("a"));
+    }
+
+    /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
+    #[test]
+    fn a_preview_is_not_in_the_way_on_a_share() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        t.file("new.txt", "new");
+        t.file("old.txt", "old");
+        let share = |name: &str| {
+            let text = t.at(name).display().into_owned();
+            LocalPath::parse(&format!(r"\\localhost\{}${}", &text[..1], &text[2..])).unwrap()
+        };
+        let (new, old) = (share("new.txt"), share("old.txt"));
+        if let Err(e) = follow(&old) {
+            eprintln!("skipped, there is no {old}: {e}");
+            return;
+        }
+        let looker = Looker::at(&old);
+        // It asks first, and has to hear that there is something, not that somebody may not.
+        for refused in [
+            rename(&new, &old, false),
+            crate::legacy::move_new(&new, &old),
+        ] {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        }
+        assert!(looker.0.lock().is_some());
+        rename(&new, &old, true).unwrap();
+        assert_eq!(text(&t.at("old.txt")).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_file_that_is_open_elsewhere_is_in_use() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        let (new, old) = (t.file("new.txt", "new"), t.file("old.txt", "old"));
+        let with = |share| {
+            let mut options = File::options();
+            options.read(true).share_mode(share);
+            options.open(old.to_path_buf()).unwrap()
+        };
+        for share in [FILE_SHARE_MODE(0), FILE_SHARE_READ] {
+            let open = with(share.0);
+            let refused = rename(&new, &old, true).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::InUse);
+            drop(open);
+            assert_eq!(text(&old).as_deref(), Some("old"));
+        }
+        // A program that runs: Windows opens it for deleting and refuses to replace it.
+        let (program, copy) = (t.at("a.exe"), t.at("b.exe"));
+        let command = std::env::var_os("ComSpec").unwrap();
+        for to in [&program, &copy] {
+            fs::copy(&command, to.to_path_buf()).unwrap();
+        }
+        let mut runs = std::process::Command::new(program.to_path_buf())
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let refused = rename(&copy, &program, true).unwrap_err();
+        drop(runs.stdin.take());
+        let _ = runs.kill();
+        let _ = runs.wait();
+        assert_eq!(refused.kind(), ErrorKind::InUse);
+
+        // Somebody who shares everything keeps the old one, where the disk can do that.
+        let mut open = with(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
+        rename(&new, &old, true).unwrap();
+        assert_eq!(text(&old).as_deref(), Some("new"));
+        let mut before = String::new();
+        io::Read::read_to_string(&mut open, &mut before).unwrap();
+        assert_eq!(before, "old");
     }
 
     #[test]

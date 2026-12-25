@@ -21,12 +21,18 @@ use std::{
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::{Instant, SystemTime},
 };
 
 use bex_core::path::LocalPath;
-use bex_platform::ZoneMark;
+use bex_platform::{
+    ZoneMark,
+    give_way::{GivesWay, may_open, register},
+};
 use parking_lot::RwLock;
 
 use crate::api::{ByteSource, Cancel, Reach};
@@ -103,14 +109,31 @@ impl ByteSource for MemSource {
 ///
 /// After [`release`](ByteSource::release) the next read opens the file again. If it is not the same file by then, by
 /// size and time, reading fails with `NotFound` rather than mixing two versions.
+///
+/// It also closes the file when Bex itself wants to change it: see [`bex_platform::give_way`]. Nothing is mapped into
+/// memory, so a file that somebody else cuts short only ends earlier.
 pub struct FileSource {
-    file: RwLock<Option<File>>,
+    file: Arc<OpenFile>,
     path: PathBuf,
     len: u64,
     modified: Option<SystemTime>,
     reach: Reach,
     /// Whether it may be downloaded.
     asked: bool,
+    outdated: AtomicBool,
+}
+
+struct OpenFile(RwLock<Option<File>>);
+
+impl GivesWay for OpenFile {
+    fn give_way(&self, until: Instant) -> bool {
+        let Some(mut file) = self.0.try_write_until(until) else {
+            log::debug!("a preview is still reading its file");
+            return false;
+        };
+        let file = file.take(); // closed after the lock is
+        file.is_some()
+    }
 }
 
 /// Opens a file and looks at it. The standard library shares everything on Windows, so others can still rename, change
@@ -145,22 +168,28 @@ impl FileSource {
     }
 
     fn with(path: PathBuf, reach: Reach, asked: bool) -> io::Result<Self> {
+        let _turn = may_open();
         let (file, about) = open_file(&path, asked)?;
+        let file = Arc::new(OpenFile(RwLock::new(Some(file))));
+        register(&file);
         Ok(Self {
-            file: RwLock::new(Some(file)),
+            file,
             path,
             len: about.len(),
             modified: about.modified().ok(),
             reach,
             asked,
+            outdated: AtomicBool::new(false),
         })
     }
 
     fn reopen(&self) -> io::Result<()> {
-        let mut slot = self.file.write();
+        let _turn = may_open(); // before the lock, which whoever has the turn waits for
+        let mut slot = self.file.0.write();
         if slot.is_none() {
             let (file, about) = open_file(&self.path, self.asked)?;
             if (about.len(), about.modified().ok()) != (self.len, self.modified) {
+                self.outdated.store(true, Relaxed);
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     "the file has changed",
@@ -186,7 +215,7 @@ impl ByteSource for FileSource {
             return Err(interrupted());
         }
         loop {
-            if let Some(file) = &*self.file.read() {
+            if let Some(file) = &*self.file.0.read() {
                 return read_file_at(file, offset, buf);
             }
             self.reopen()?;
@@ -198,8 +227,12 @@ impl ByteSource for FileSource {
     }
 
     fn release(&self) {
-        let file = self.file.write().take();
+        let file = self.file.0.write().take();
         drop(file); // after the lock: closing a file on a share can take a while
+    }
+
+    fn is_outdated(&self) -> bool {
+        self.outdated.load(Relaxed)
     }
 }
 
@@ -273,6 +306,10 @@ impl Seek for SourceReader {
     }
 }
 
+/// For tests that make files give way, which concerns those of every test.
+#[cfg(test)]
+pub(crate) static ALONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,7 +365,45 @@ mod tests {
         source.release();
         assert_eq!(source.read_up_to(0, 2, &cancel).unwrap(), b"ab");
         source.release();
+        assert!(!source.is_outdated());
         std::fs::write(&path, b"other").unwrap();
         assert!(source.read_up_to(0, 2, &cancel).is_err());
+        assert!(source.is_outdated());
+    }
+
+    #[test]
+    fn file_source_gives_way() {
+        let _alone = ALONE.lock();
+        use bex_platform::give_way::give_way;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = FileSource::open(&path, Reach::Local).unwrap();
+        let cancel = Cancel::new();
+        give_way(|was_open| {
+            assert!(was_open);
+            assert!(source.file.0.read().is_none());
+        });
+        // Nothing has changed, so it reads on.
+        assert_eq!(source.read_up_to(4, 10, &cancel).unwrap(), b"ef");
+        assert!(source.file.0.read().is_some());
+
+        // A reader in the middle of its work doesn't get in between.
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                while let Ok(read) = source.read_up_to(0, 6, &cancel) {
+                    assert_eq!(read, b"abcdef");
+                }
+            });
+            for _ in 0..50 {
+                give_way(|_| {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    assert!(source.file.0.read().is_none());
+                });
+            }
+            give_way(|_| std::fs::write(&path, b"another one").unwrap());
+            reader.join().unwrap();
+        });
+        assert!(source.is_outdated());
     }
 }
