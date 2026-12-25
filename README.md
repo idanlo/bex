@@ -338,8 +338,9 @@ These can cost you a file or a change:
   file.
 - **If somebody saves a file while Bex is replacing it with a very large one,** that change can be lost. Bex looks at
   the file right before the copy starts, and not again when it ends. This too we read in the code and did not try.
-- **If the PC loses power, or Bex is ended by force,** while it copies many small files, some of the copies can be empty
-  although their names look right. The originals are not touched. Copy them again.
+- **If the PC loses power** while Bex copies many small files, some of the copies can be empty or unreadable although
+  their names look right. The next start of Bex removes those it can be sure about; we did not try this with a real
+  power cut. The originals are not touched. Copy them again.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -358,6 +359,9 @@ These are only in the way:
   whose clock is wrong, or when another program has the file open, the item stays. So do items that older versions left.
   You can delete those yourself once no Bex on any PC is copying into that folder. Your originals, and the files that
   were to be replaced, are not damaged; run the copy again and choose Replace.
+  One rare kind can stay too: a copy of the right size with only zeros in it, if the file was saved in the last seconds
+  before it was copied and the copy goes to a disk or server that keeps only rough dates (FAT, exFAT, some network
+  storage). If a copy that was interrupted does not open, copy it again.
 - **While an archive is being extracted,** leave the hidden folder whose name ends in `.bex-partial` alone. A new file
   that you save in there can be deleted if the extraction is cancelled or fails.
 - **If a pinned folder is on a server that hangs,** the other pins of File Explorer may be missing in Bex too. F5 on
