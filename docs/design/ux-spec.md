@@ -273,7 +273,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 - Suggestions come from the folders below what has been typed, then from history. They never overwrite the text. Down goes into the list, Tab takes the first suggestion, and `\` continues inside it.
 - Enter goes there. Ctrl+Enter opens a new tab. Esc or clicking elsewhere restores the breadcrumb.
 - Enter closes the suggestions at once. If finding the place takes longer than 300 ms, a thin moving bar below the field says that it goes on. Esc gives up.
-- The folder opens with the path as it was typed. Capitals that the disk writes in another way are corrected in the address, the tab and the history when the disk has said so.
+- The folder opens with the path as it was typed. Capitals that the disk writes in another way are corrected in the address, the tab and the history when the disk has said so. A path with a short Windows name in it (`C:\LONGFO~1\sub`, and `%TEMP%` on some PCs) is the exception: its real names are looked up first, and the folder opens under them.
 - Spaces and quotes around the text are ignored, and `/` counts as `\` in Windows paths.
 
 | Typed | Result |

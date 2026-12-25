@@ -385,13 +385,18 @@ impl FilesTab {
 
     /// The disk writes a path that was typed in another way. What is open stays as it is and gets the right name.
     pub(crate) fn respell(&mut self, spelling: &Spelling, cx: &mut Context<Self>) {
+        // The tab and its list never have two names for one place: a new folder is looked for under the name of the tab.
+        let mut took_it = true;
         for listing in self.listings() {
             if let Some(spelled) = spelling.of(listing.location()) {
-                listing.dir.respell(spelled);
+                took_it &= listing.dir.respell(&spelled);
             }
         }
         let mut here = false;
         for (index, step) in self.history.iter_mut().enumerate() {
+            if index == self.current && !took_it {
+                continue;
+            }
             if let Some(spelled) = spelling.of(&step.location) {
                 step.location = spelled;
                 here |= index == self.current;
@@ -407,7 +412,7 @@ impl FilesTab {
     pub(crate) fn name_types_again(&mut self, cx: &mut Context<Self>) {
         let folder = self.results.iter_mut().map(|search| &mut search.folder);
         for listing in self.listing.iter_mut().chain(folder) {
-            listing.name_types_again(cx);
+            listing.name_types(cx);
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use bex_core::{Location, dir::Item, entry::Attrs};
+use bex_core::{Location, dir::Item, entry::Attrs, path::LocalPath};
 use bex_platform::{IconOf, Services};
 use gpui::SharedString;
 
@@ -55,13 +55,20 @@ impl Row {
 pub(crate) struct Preparing<'a> {
     pub platform: &'a Services,
     pub icons: &'a mut Icons,
-    /// The letters of network drives.
-    pub network_drives: &'a [char],
+    /// The letters of network drives, once they are known.
+    pub network_drives: Option<&'a [char]>,
     /// Physical pixels of an icon.
     pub icon_size: u32,
     pub show_extensions: bool,
     /// For search results: the folder that was searched.
     pub within: Option<&'a Location>,
+}
+
+/// Whether a folder is on another computer. While nobody knows which letters are, every one may be: a question to a server
+/// can't be taken back, and what turns out to be on this computer is made up for by `FilesTab::prepare`.
+pub(crate) fn is_far(folder: &LocalPath, network_drives: Option<&[char]>) -> bool {
+    let is_network = |letter| network_drives.is_none_or(|letters| letters.contains(&letter));
+    folder.is_unc() || folder.drive_letter().is_some_and(is_network)
 }
 
 impl Preparing<'_> {
@@ -75,10 +82,7 @@ impl Preparing<'_> {
                 self.within,
             )
         };
-        let far = item.folder.local().is_some_and(|folder| {
-            let drive = folder.drive_letter();
-            folder.is_unc() || drive.is_some_and(|letter| self.network_drives.contains(&letter))
-        });
+        let far = (item.folder.local()).is_some_and(|folder| is_far(folder, self.network_drives));
         let icon = icon_of(&item);
         let icon = match far {
             true => self.icons.get_later(icon, self.icon_size),

@@ -158,6 +158,8 @@ pub(crate) struct Listing {
     pub stale: bool,
     /// Types whose name Windows was asked for.
     types_asked: usize,
+    /// Which [round](bex_core::dir::TypeNames::round) of names these were.
+    types_round: u64,
     /// Rows without their own icon that have just come into view.
     lingering: Option<Lingering>,
     watching: Arc<Watching>,
@@ -200,6 +202,7 @@ impl Listing {
             unwatched: watch.is_none(),
             stale: false,
             types_asked: 0,
+            types_round: 0,
             lingering: None,
             watching,
             watch,
@@ -231,6 +234,7 @@ impl Listing {
             unwatched: false,
             stale: false,
             types_asked: 0,
+            types_round: 0,
             lingering: None,
             tried_again: false,
             drive_gone: false,
@@ -505,6 +509,10 @@ impl Listing {
     /// nobody has seen since Bex started.
     pub fn name_types(&mut self, cx: &App) {
         let types = self.snapshot.types();
+        let round = Shared::of(cx).services.dirs.type_names().round();
+        if std::mem::replace(&mut self.types_round, round) != round {
+            self.types_asked = 0; // file associations have changed since
+        }
         if self.types_asked == types.len() {
             return;
         }
@@ -532,7 +540,6 @@ impl Listing {
             return;
         }
         let dir = self.dir.downgrade();
-        let round = dirs.type_names().round();
         services.platform.shell.type_names(
             new,
             Box::new(move |names| match names {
@@ -547,13 +554,6 @@ impl Listing {
                 Err(error) => log::debug!("no type names: {error}"),
             }),
         );
-    }
-
-    /// File associations changed, and [`TypeNames`](bex_core::dir::TypeNames) has forgotten the names: asks for all of
-    /// them again.
-    pub fn name_types_again(&mut self, cx: &App) {
-        self.types_asked = 0;
-        self.name_types(cx);
     }
 
     /// Fetches the icons that files on other computers have of their own for the rows on the screen, once these have

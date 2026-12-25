@@ -240,9 +240,16 @@ async fn a_typed_path_opens_before_its_folders_are_asked(cx: &mut TestAppContext
     });
 
     // One question, about the place itself. The server takes its time with those about the folders above it.
+    let before = disk.calls(Op::Stat);
     let gate = disk.stall(Op::Stat, 2);
     let opened = opens(&addresses, typed, r"C:\work", cx).await;
     assert_eq!(opened, r"\\files01\drops\IN\TEAM\Plans");
+    // The question that is held is one about the folders, and not the one below about another address.
+    let asked = Instant::now();
+    while disk.calls(Op::Stat) < before + 2 {
+        assert!(asked.elapsed() < Duration::from_secs(20), "nobody asks");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(told.borrow().is_empty());
@@ -273,6 +280,45 @@ async fn a_typed_path_opens_before_its_folders_are_asked(cx: &mut TestAppContext
     assert_eq!(spelling.of(&at(r"\\files01\drops\IN")), None);
     let recent = cx.update(|cx| AppState::get(cx).recent_locations[0].0.clone());
     assert_eq!(recent, spelled);
+}
+
+/// Windows' short names, and any other name that is not the typed one in other capitals: the tab would have two places.
+#[gpui::test]
+async fn a_short_name_is_spelled_before_its_folder_opens(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    let called = |at_: &str, name: &str| disk.edit(&at(at_), |entry| entry.name = name.into());
+    disk.add_file(&at(r"C:\LONGFO~1\sub\thing.txt"), "");
+    called(r"C:\LONGFO~1", "Long Folder Name");
+    let long = r"C:\Long Folder Name\sub";
+    let short = r"c:\longfo~1\SUB";
+    assert_eq!(opens(&addresses, short, "Home", cx).await, long);
+    // Also when the suggestions have just seen it, and for a file in it.
+    suggested(&addresses, r"C:\LONGFO~1\", "Home", cx).await;
+    assert_eq!(opens(&addresses, short, "Home", cx).await, long);
+    let file = opens(&addresses, r"C:\LONGFO~1\sub\THING.txt", "Home", cx).await;
+    assert_eq!(file, format!("{long} > thing.txt"));
+
+    disk.add_dir(&at(r"C:\alias\sub"));
+    called(r"C:\alias", "Something Else");
+    assert_eq!(
+        go(&addresses, r"C:\alias\SUB", "Home", cx).await,
+        r"C:\alias\sub"
+    );
+}
+
+#[gpui::test]
+async fn old_suggestions_do_not_spell_a_path(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    disk.add_dir(&at(r"C:\zed\one\two"));
+    suggested(&addresses, r"C:\", "Home", cx).await;
+    disk.edit(&at(r"C:\zed"), |entry| entry.name = "ZED".into());
+    for (_, read, _) in &mut addresses.listing.state.lock().kept {
+        *read = read
+            .checked_sub(FRESH)
+            .expect("the computer runs for longer");
+    }
+    let typed = r"C:\ZED\one\two";
+    assert_eq!(go(&addresses, typed, "Home", cx).await, typed);
 }
 
 #[gpui::test]

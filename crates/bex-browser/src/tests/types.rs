@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use bex_core::{error::Result, path::LocalPath};
 use bex_platform::{
-    App as Program, Changed, IconOf, Icons, Image, MenuChoice, MenuTarget, OpenAs, Owner,
-    Registration, Reply, Shell,
+    App as Program, Changed, Drive, DriveKind, IconOf, Icons, Image, KnownFolder, MenuChoice,
+    MenuTarget, OpenAs, Owner, Places, Registration, Reply, Shell, VolumeInfo,
 };
 use bex_ui::IconSource;
 use parking_lot::Mutex;
@@ -57,13 +57,53 @@ impl Icons for Windows {
     fn clear(&self) {}
 }
 
+/// `C:` in this computer and `Z:` on another one.
+#[derive(Default)]
+struct TwoDrives(Mutex<Option<Changed>>);
+
+impl Places for TwoDrives {
+    fn known_folder(&self, _: KnownFolder) -> Option<LocalPath> {
+        None
+    }
+    fn drives(&self) -> Vec<Drive> {
+        let drive = |root, kind| Drive {
+            root: LocalPath::parse(root).expect("a path"),
+            kind,
+            remote: None,
+            label: None,
+            connected: true,
+        };
+        vec![
+            drive(r"C:\", DriveKind::Fixed),
+            drive(r"Z:\", DriveKind::Network),
+        ]
+    }
+    fn volume_info(&self, _: &LocalPath) -> Result<VolumeInfo> {
+        Err(ErrorKind::Offline.into())
+    }
+    fn on_drives_changed(&self, changed: Changed) -> Result<Registration> {
+        *self.0.lock() = Some(changed);
+        Ok(Registration::new(|| {}))
+    }
+}
+
 impl Windows {
     fn fixture(cx: &mut TestAppContext, folder: &str, disk: MemBackend) -> (Fixture, Self) {
+        Self::with_places(cx, folder, disk, Services::fallback().places)
+    }
+
+    fn with_places(
+        cx: &mut TestAppContext,
+        folder: &str,
+        disk: MemBackend,
+        places: Arc<dyn Places>,
+    ) -> (Fixture, Self) {
         let windows = Self::default();
         *windows.word.lock() = "Old";
         let platform = Services {
             shell: Arc::new(windows.clone()),
             icons: Arc::new(windows.clone()),
+            places,
             ..Services::fallback()
         };
         (Fixture::on(cx, folder, disk, platform, false), windows)
@@ -186,12 +226,23 @@ fn programs_never_look_like_folders(cx: &mut TestAppContext) {
     for name in ["a.exe", "b.lnk", "c.txt", "d.exe"] {
         disk.add_file(&at(&format!(r"C:\tools\{name}")), "");
     }
+    disk.add_dir(&at(r"C:\more\sub"));
+    for name in ["e.exe", "f.lnk"] {
+        disk.add_file(&at(&format!(r"C:\more\{name}")), "");
+    }
     let (mut f, windows) = Windows::fixture(cx, r"C:\tools", disk);
+    let tab = f.tab.clone();
     windows.answer(|of| *of == IconOf::Folder);
     f.settle();
     let folder = f.pictures()[0];
     assert!(folder > 1);
     assert_eq!(f.pictures(), [folder, 1, 1, 1, 1], "nothing yet");
+    // Rows that are made now, when the icon of folders is known.
+    let to_more = at(r"C:\more");
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(to_more, None, cx)));
+    f.loaded();
+    assert_eq!(f.pictures(), [folder, 1, 1], "still nothing");
+    f.navigate(NavigateTo::Back);
     // The icons of their types take the place, also of rows that are drawn already.
     windows.answer(|of| !is_file(of));
     f.settle();
@@ -199,7 +250,7 @@ fn programs_never_look_like_folders(cx: &mut TestAppContext) {
     assert_eq!(stand_ins[1], stand_ins[4], "both are programs");
     assert!(stand_ins[1..].iter().all(|&own| own > 1 && own != folder));
     // Here nobody waits for anything.
-    assert_eq!(windows.files().len(), 3);
+    assert_eq!(windows.files().len(), 5);
     windows.answer(is_file);
     f.settle();
     let own = f.pictures();
@@ -243,7 +294,7 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
         f.settle();
     }
     assert_eq!(drawn.get(), 0);
-    f.wait(Duration::from_millis(250));
+    f.wait(Duration::from_millis(100));
     assert_eq!(drawn.get(), 1);
     let own = f.pictures().iter().filter(|&&own| own != of_type).count();
     // One of the eight is in the row that is cut off at the top.
@@ -272,6 +323,68 @@ fn icons_on_a_server_are_fetched_for_rows_that_stay(cx: &mut TestAppContext) {
     assert!(drawn.get() <= 6, "drawn {} times", drawn.get());
     f.wait(Duration::from_secs(10));
     assert!(windows.files().is_empty(), "nothing goes on by itself");
+}
+
+/// Bex starts in a folder with a letter, and Windows says only later which letters are network drives.
+#[gpui::test]
+fn a_letter_may_be_a_server_until_the_drives_are_known(cx: &mut TestAppContext) {
+    for (folder, is_far) in [(r"Z:\tools", true), (r"C:\tools", false)] {
+        let disk = MemBackend::new();
+        for number in 0..10 {
+            disk.add_file(&at(&format!(r"{folder}\{number}.exe")), "");
+        }
+        small(&disk);
+        let drives = Arc::new(TwoDrives::default());
+        let (mut f, windows) = Windows::with_places(cx, r"C:\work", disk, drives.clone());
+        let tab = f.tab.clone();
+        f.cx.update(|_, cx| {
+            let places = Shared::of(cx).places.clone();
+            places.update(cx, |places, _| places.forget_drives());
+            tab.update(cx, |tab, cx| tab.go(at(folder), None, cx));
+        });
+        f.loaded();
+        assert_eq!(f.pictures().len(), 10);
+        assert!(windows.files().is_empty(), "{folder} may be on a server");
+        let changed = drives.0.lock().clone().expect("somebody listens");
+        changed();
+        f.settle();
+        // Here they are asked for at once, and there only for rows that stay.
+        assert_eq!(windows.files().len(), if is_far { 0 } else { 10 });
+        f.wait(Duration::from_millis(210));
+        assert_eq!(windows.files().len(), if is_far { 2 } else { 10 });
+    }
+}
+
+/// `%TEMP%` can be written like that. What Bex makes there is found only if tab and list are in one place.
+#[gpui::test]
+fn a_short_name_leaves_the_tab_and_its_list_in_one_place(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        for folder in [r"C:\LONGFO~1", r"C:\Long Folder Name"] {
+            disk.add_file(&at(&format!(r"{folder}\sub\thing.txt")), "");
+        }
+        disk.edit(&at(r"C:\LONGFO~1"), |entry| {
+            entry.name = "Long Folder Name".into();
+        });
+    });
+    let backends =
+        f.cx.update(|_, cx| Shared::of(cx).services.backends.clone());
+    let places = Services::fallback().places;
+    f.cx.update(|_, cx| bex_workbench::init_addresses(backends, places, cx));
+    f.keys("ctrl-l");
+    f.cx.simulate_input(r"C:\LONGFO~1\sub");
+    f.keys("enter");
+    f.until("the folder is open", |tab| {
+        *tab.place() != at(r"C:\work") && tab.listing.is_some()
+    });
+    f.loaded();
+    for _ in 0..100 {
+        f.wait(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(f.place(), r"C:\Long Folder Name\sub");
+    let listed = f.listing(|listing| listing.location().to_string());
+    assert_eq!(listed, r"C:\Long Folder Name\sub");
 }
 
 /// The window tells it, whichever crate shows the folder.

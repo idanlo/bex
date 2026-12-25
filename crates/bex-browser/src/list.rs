@@ -21,7 +21,7 @@ use crate::{
     messages,
     mouse::LIST_TOP,
     rename::Renaming,
-    rows::{Preparing, Row},
+    rows::{self, Preparing, Row},
     shared::Shared,
     tab::{FilesTab, Slow},
 };
@@ -185,13 +185,16 @@ impl FilesTab {
             return Vec::new();
         };
         let within = (listing.tally.as_ref()).map(|_| listing.dir.location().clone());
+        let folder = listing.dir.location().local();
+        let is_on_network =
+            folder.is_none_or(|folder| rows::is_far(folder, network_drives.as_deref()));
         let Listing { rows, snapshot, .. } = listing;
         let tab = cx.entity_id();
         let ready: Vec<Rc<Row>> = icons.update(cx, |icons, _| {
             let mut preparing = Preparing {
                 platform: &services.platform,
                 icons: &mut *icons,
-                network_drives: &network_drives,
+                network_drives: network_drives.as_deref(),
                 icon_size: f32::from(icon_size) as u32,
                 show_extensions,
                 within: within.as_ref(),
@@ -199,6 +202,10 @@ impl FilesTab {
             let row =
                 |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
             let ready: Vec<_> = snapshot.rows(range.clone()).map(row).collect();
+            // Made before the drives were known, and it turns out that they are on this computer.
+            if network_drives.is_some() && !is_on_network {
+                icons.fetch_now(&ready);
+            }
             icons.only_for(tab, &ready);
             ready
         });

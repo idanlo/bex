@@ -136,8 +136,8 @@ impl Addresses {
     ) -> Option<(Destination, bool)> {
         let until = cx.background_executor().now() + patience;
         // The suggestions have read the folder above it a moment ago: it is there, and it is a folder.
-        if spell == Spell::Beside
-            && let Some(Guess { at, sure: true }) = guesses.first()
+        if let Some(Guess { at, sure: true }) = guesses.first()
+            && spell.for_place(at) == Spell::Beside
             && let Some(at) = self.listing.just_seen(at)
         {
             let place = Destination::Place {
@@ -147,6 +147,7 @@ impl Addresses {
             return Some((place, true));
         }
         for Guess { at, sure } in guesses {
+            let spell = spell.for_place(&at);
             // Pages always exist. For S3 the tab asks: it has the sign-in, and it can say what is wrong.
             if matches!(at.scheme(), Scheme::Page | Scheme::S3) {
                 let place = Destination::Place {
@@ -343,6 +344,25 @@ enum Spell {
     Beside,
 }
 
+impl Spell {
+    /// A folder above the place may be written in Windows' short way: `C:\LONGFO~1\sub`, and `%TEMP%` on some computers.
+    /// Its real name differs in more than capitals, so for an open folder it would be another place. It is asked first.
+    fn for_place(self, at: &Location) -> Self {
+        let is_short = |name: &str| {
+            let mut after = name.split('~').skip(1);
+            after.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let folders =
+            std::iter::successors(at.local().and_then(LocalPath::parent), LocalPath::parent);
+        let mut names =
+            folders.filter_map(|folder| Some(folder.file_name()?.display().into_owned()));
+        match names.any(|name| is_short(&name)) {
+            true => Self::First,
+            false => self,
+        }
+    }
+}
+
 /// A place that was opened as it was typed, and how the disk writes it. See [`on_spelling`].
 #[derive(Clone, Debug)]
 pub struct Spelling {
@@ -351,8 +371,8 @@ pub struct Spelling {
 }
 
 impl Spelling {
-    /// How the disk writes a place, if that is the one that was typed or in it. `None` for others, and when it is written
-    /// like that already.
+    /// How the disk writes a place, if that is the one that was typed or in it. `None` for others, when it is written like
+    /// that already, and when more than capitals differs: what is open at the one is not at the other.
     pub fn of(&self, at: &Location) -> Option<Location> {
         // What is in an archive was looked up in it, and S3 has only one spelling.
         at.local()?;
@@ -360,7 +380,7 @@ impl Spelling {
         let spelled = names.try_fold(self.spelled.clone(), |at, name| {
             at.child(&name, Kind::Folder)
         })?;
-        (spelled != *at).then_some(spelled)
+        (spelled != *at && spelled.is_same(at)).then_some(spelled)
     }
 }
 
@@ -1195,16 +1215,12 @@ impl Listing {
         let Location::Local(path) = at else {
             return None;
         };
-        let name = self.name_in_kept(path, |read| read.elapsed() < FRESH)?;
+        let name = self.spelling_of(path)?;
         path.parent()?.join(&name).map(Location::Local)
     }
 
-    /// How the disk writes the last name of a folder, if the suggestions have ever seen it.
+    /// How the disk writes the last name of a folder, if the suggestions have just read the one it is in.
     fn spelling_of(&self, path: &LocalPath) -> Option<Name> {
-        self.name_in_kept(path, |_| true)
-    }
-
-    fn name_in_kept(&self, path: &LocalPath, counts: impl Fn(&Instant) -> bool) -> Option<Name> {
         let typed = path.file_name()?;
         let name = typed.display().to_lowercase();
         let folder = Location::Local(path.parent()?).folder_key();
@@ -1212,7 +1228,7 @@ impl Listing {
         // The key of a folder on a disk goes by how it was typed, and that can differ from letter to letter.
         let same = |key: &str| Location::from_key(key).is_some_and(|at| at.folder_key() == folder);
         let mut kept = state.kept.iter().rev();
-        let (_, _, names) = kept.find(|(key, read, _)| counts(read) && same(key))?;
+        let (_, _, names) = kept.find(|(key, read, _)| read.elapsed() < FRESH && same(key))?;
         let mut found = names.iter().filter(|found| *found.lower == *name);
         let first = found.next()?;
         // Linux and some folders of Windows tell `Docs` from `docs`: which one is meant, only the disk can say.

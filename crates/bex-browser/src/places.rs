@@ -384,11 +384,18 @@ impl Places {
         &self.drives
     }
 
-    /// The letters of the drives that are folders on other computers.
-    pub fn network_letters(&self) -> Vec<char> {
+    /// The letters of the drives that are folders on other computers. `None` before Windows has said which drives there are.
+    pub fn network_letters(&self) -> Option<Vec<char>> {
         let far = |d: &&DriveInfo| d.drive.kind == DriveKind::Network;
         let far = self.drives.iter().filter(far);
-        far.filter_map(|d| d.drive.root.drive_letter()).collect()
+        (self.arrivals > 0).then(|| far.filter_map(|d| d.drive.root.drive_letter()).collect())
+    }
+
+    /// As before Windows has said anything.
+    #[cfg(test)]
+    pub fn forget_drives(&mut self) {
+        self.drives.clear();
+        self.arrivals = 0;
     }
 
     /// Goes up whenever Windows has said which drives there are.

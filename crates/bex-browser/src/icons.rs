@@ -26,9 +26,10 @@ const MOST: usize = 3000;
 /// asked for can't be taken back.
 const FAR_AT_ONCE: usize = 2;
 /// How long icons from other computers are gathered before they are drawn, twice as long each time while more are on their
-/// way: a screen of them is drawn in a few steps, however slow the server is.
-const GATHER: Duration = Duration::from_millis(250);
-const GATHER_MOST: Duration = Duration::from_secs(2);
+/// way: a screen of them from a quick server is drawn in a few steps, and one from a slow server twice a second. The last
+/// ones wait for nothing.
+const GATHER: Duration = Duration::from_millis(100);
+const GATHER_MOST: Duration = Duration::from_millis(500);
 
 /// An icon that may still be on its way.
 #[derive(Clone)]
@@ -176,6 +177,16 @@ impl Icons {
             }
         }
         self.fetch_next();
+    }
+
+    /// Asks for all icons that were left for later: their rows are on this computer after all.
+    pub fn fetch_now(&mut self, rows: &[Rc<Row>]) {
+        for row in rows {
+            let key = row.icon.0.later.take();
+            if let Some(key) = key {
+                self.ask(key);
+            }
+        }
     }
 
     /// The tab shows these rows now. Icons of others that it asked for are not fetched any more.

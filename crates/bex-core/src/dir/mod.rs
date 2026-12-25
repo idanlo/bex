@@ -298,11 +298,13 @@ impl Dir {
     }
 
     /// Says how the disk writes the path of this folder, which was opened with other capitals: `C:\Users\sam` for
-    /// `c:\USERS\sam`. The next snapshot has it. Once per folder; for another place it does nothing.
-    pub fn respell(&self, location: Location) {
+    /// `c:\USERS\sam`. The next snapshot has it. Once per folder; for another place it does nothing. Returns whether
+    /// [`location`](Self::location) is written like that now.
+    pub fn respell(&self, location: &Location) -> bool {
         if location.is_same(&self.0.location) && self.0.spelled.set(location.clone()).is_ok() {
-            self.0.post(Message::Respelled(location));
+            self.0.post(Message::Respelled(location.clone()));
         }
+        self.location() == location
     }
 
     /// The newest snapshot. Before anything has arrived it is empty and [`LoadState::Loading`].
@@ -897,10 +899,11 @@ mod tests {
     fn a_folder_gets_the_spelling_of_the_disk() {
         let test = open(3, |_| {});
         test.done();
-        test.dir.respell(at(r"D:\F"));
-        assert_eq!(test.dir.location(), &at(r"C:\f"), "that is another place");
-        test.dir.respell(at(r"C:\F"));
+        assert!(!test.dir.respell(&at(r"D:\F")), "that is another place");
+        assert_eq!(test.dir.location(), &at(r"C:\f"));
+        assert!(test.dir.respell(&at(r"C:\F")));
         assert_eq!(test.dir.location(), &at(r"C:\F"));
+        assert!(!test.dir.respell(&at(r"C:\f")), "only once");
         let now = test.until("it is spelled", |s| s.location() == &at(r"C:\F"));
         let first = now.slot(0).and_then(|slot| now.location_of(slot));
         assert_eq!(first, Some(at(r"C:\F\0")));
