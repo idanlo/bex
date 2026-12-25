@@ -384,6 +384,13 @@ impl Places {
         &self.drives
     }
 
+    /// The letters of the drives that are folders on other computers.
+    pub fn network_letters(&self) -> Vec<char> {
+        let far = |d: &&DriveInfo| d.drive.kind == DriveKind::Network;
+        let far = self.drives.iter().filter(far);
+        far.filter_map(|d| d.drive.root.drive_letter()).collect()
+    }
+
     /// Goes up whenever Windows has said which drives there are.
     pub fn arrivals(&self) -> usize {
         self.arrivals

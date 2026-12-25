@@ -34,6 +34,7 @@ mod pins;
 mod places;
 mod renames;
 mod search;
+mod types;
 
 struct Fixture {
     cx: VisualTestContext,

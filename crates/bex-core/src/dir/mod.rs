@@ -43,7 +43,7 @@ use std::{
     ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     thread,
@@ -53,6 +53,7 @@ use std::{
 use parking_lot::Mutex;
 
 pub use entries::Slot;
+pub use model::TypeNames;
 pub use select::{Selection, SelectionSummary};
 pub use snapshot::{FileType, Item, LoadState, RowCache, ScrollAnchor, Snapshot, Timing};
 pub use view::{Fit, Matcher, Sort, SortBy, ViewOptions};
@@ -125,6 +126,7 @@ struct Engine {
     backends: Backends,
     keyer: Arc<dyn SortKeyer>,
     listings: AtomicU64,
+    type_names: Arc<TypeNames>,
 }
 
 impl DirEngine {
@@ -135,7 +137,13 @@ impl DirEngine {
             backends,
             keyer,
             listings: AtomicU64::new(0),
+            type_names: Arc::default(),
         }))
+    }
+
+    /// The names of file types that all folders of this engine start with.
+    pub fn type_names(&self) -> &TypeNames {
+        &self.0.type_names
     }
 
     /// Opens a folder and starts listing it on a thread of its own. Returns at once.
@@ -186,11 +194,13 @@ impl DirEngine {
 
     fn make(&self, location: Location, view: ViewOptions, notify: Notify, collected: bool) -> Dir {
         let mut model = Model::new(location.clone(), self.0.keyer.clone(), view, collected);
+        model.type_names = self.0.type_names.clone();
         let first = Arc::new(model.snapshot());
         model.last_publish = None; // nobody saw that one, so the first batch may go out at once
         Dir(Arc::new(Shared {
             engine: self.clone(),
             location,
+            spelled: OnceLock::new(),
             collected,
             notify,
             snapshot: Mutex::new(first),
@@ -219,6 +229,8 @@ pub struct WeakDir(Weak<Shared>);
 struct Shared {
     engine: DirEngine,
     location: Location,
+    /// The same place as the disk writes it, if that is known by now.
+    spelled: OnceLock<Location>,
     /// Filled with `push`, not listed.
     collected: bool,
     notify: Notify,
@@ -282,7 +294,15 @@ impl WeakDir {
 impl Dir {
     /// The folder's location.
     pub fn location(&self) -> &Location {
-        &self.0.location
+        self.0.spelled.get().unwrap_or(&self.0.location)
+    }
+
+    /// Says how the disk writes the path of this folder, which was opened with other capitals: `C:\Users\sam` for
+    /// `c:\USERS\sam`. The next snapshot has it. Once per folder; for another place it does nothing.
+    pub fn respell(&self, location: Location) {
+        if location.is_same(&self.0.location) && self.0.spelled.set(location.clone()).is_ok() {
+            self.0.post(Message::Respelled(location));
+        }
     }
 
     /// The newest snapshot. Before anything has arrived it is empty and [`LoadState::Loading`].
@@ -831,6 +851,59 @@ mod tests {
             .rows(0..usize::MAX)
             .map(|r| r.name.display().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn names_of_types_are_kept_for_the_next_folder() {
+        let test = open(1, |disk| disk.add_file(&at(r"C:\f\a.TXT"), [0]));
+        let name = |snapshot: &Snapshot| {
+            let of = |t: &&FileType| &*t.extension == "txt";
+            snapshot.types().iter().find(of).map(|t| t.name.to_string())
+        };
+        assert_eq!(name(&test.done()).as_deref(), Some("TXT File"));
+        let answer = vec![("txt".into(), "Text Document".into())];
+        let types = test.engine.type_names();
+        assert!(types.learn(types.round(), &answer));
+        while test.woken.try_recv().is_ok() {}
+        let asked = Instant::now();
+        test.dir.set_type_names(answer.clone());
+        test.until("the name is there", |s| {
+            name(s).as_deref() == Some("Text Document")
+        });
+        assert!(
+            asked.elapsed() < PUBLISH_EVERY,
+            "a new type waits for nothing"
+        );
+
+        // The first rows of the next folder have it, and nothing more is published for it.
+        let next = || {
+            let (tx, woken) = channel();
+            let notify = move || _ = tx.send(Instant::now());
+            let options = ViewOptions::default();
+            let dir = test.engine.open(at(r"C:\f"), options, notify);
+            woken.recv_timeout(WAIT).expect("it has rows");
+            dir
+        };
+        assert_eq!(name(&next().snapshot()).as_deref(), Some("Text Document"));
+
+        // An answer to a question from before does not come in again.
+        let before = types.round();
+        types.forget();
+        assert!(!types.learn(before, &answer));
+        assert_eq!(name(&next().snapshot()).as_deref(), Some("TXT File"));
+    }
+
+    #[test]
+    fn a_folder_gets_the_spelling_of_the_disk() {
+        let test = open(3, |_| {});
+        test.done();
+        test.dir.respell(at(r"D:\F"));
+        assert_eq!(test.dir.location(), &at(r"C:\f"), "that is another place");
+        test.dir.respell(at(r"C:\F"));
+        assert_eq!(test.dir.location(), &at(r"C:\F"));
+        let now = test.until("it is spelled", |s| s.location() == &at(r"C:\F"));
+        let first = now.slot(0).and_then(|slot| now.location_of(slot));
+        assert_eq!(first, Some(at(r"C:\F\0")));
     }
 
     #[test]

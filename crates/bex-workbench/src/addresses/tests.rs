@@ -118,8 +118,36 @@ impl Programs for Started {
     }
 }
 
-/// Where the text leads, in words.
+/// Where the text leads, in words, once the disk has said how it is written.
 async fn go(addresses: &Addresses, text: &str, base: &str, cx: &mut TestAppContext) -> String {
+    let told = Rc::new(RefCell::new(None));
+    let hears = told.clone();
+    cx.update(|cx| {
+        on_spelling(
+            move |spelling, _| *hears.borrow_mut() = Some(spelling.clone()),
+            cx,
+        )
+    });
+    let opened = opens(addresses, text, base, cx).await;
+    let (place, name) = match opened.split_once(" > ") {
+        Some((place, name)) => (place, format!(" > {name}")),
+        None => (&*opened, String::new()),
+    };
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(1));
+        cx.executor().advance_clock(SPELLING_AFTER);
+        cx.run_until_parked();
+    }
+    let told = told.borrow_mut().take();
+    let at = Location::parse(place).ok();
+    let spelled = at
+        .zip(told)
+        .and_then(|(at, told): (_, Spelling)| told.of(&at));
+    spelled.map_or(opened.clone(), |at| format!("{at}{name}"))
+}
+
+/// Where the text leads at first, in words.
+async fn opens(addresses: &Addresses, text: &str, base: &str, cx: &mut TestAppContext) -> String {
     let base = Location::parse(base).ok();
     let going = cx.update(|cx| addresses.resolve(text, base.as_ref(), cx));
     match going.await {
@@ -193,6 +221,88 @@ async fn every_way_to_write_a_place(cx: &mut TestAppContext) {
     // What is here comes before a name that means the same everywhere.
     let own = r"C:\work\src";
     assert_eq!(go(&addresses, "cmd", own, cx).await, r"C:\work\src\cmd");
+}
+
+#[gpui::test]
+async fn a_typed_path_opens_before_its_folders_are_asked(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    disk.add_dir(&at(r"\\files01\drops\in\Team\Plans"));
+    let typed = r"\\files01\drops\IN\TEAM\plans";
+    let spelled = at(r"\\files01\drops\in\Team\Plans");
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let hears = told.clone();
+    cx.update(|cx| {
+        on_spelling(
+            move |spelling, _| hears.borrow_mut().push(spelling.clone()),
+            cx,
+        );
+        AppState::update(cx, |state| state.visited(&at(typed)));
+    });
+
+    // One question, about the place itself. The server takes its time with those about the folders above it.
+    let gate = disk.stall(Op::Stat, 2);
+    let opened = opens(&addresses, typed, r"C:\work", cx).await;
+    assert_eq!(opened, r"\\files01\drops\IN\TEAM\Plans");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(told.borrow().is_empty());
+
+    // Another address on that server does not wait for them.
+    let other = opens(&addresses, r"\\files01\drops\IN", r"C:\work", cx).await;
+    assert_eq!(other, r"\\files01\drops\in");
+
+    gate.release();
+    for _ in 0..500 {
+        std::thread::sleep(Duration::from_millis(1));
+        cx.executor().advance_clock(SPELLING_AFTER);
+        cx.run_until_parked();
+        if !told.borrow().is_empty() {
+            break;
+        }
+    }
+    let told = told.borrow();
+    let [spelling] = &told[..] else {
+        panic!("told {} times", told.len());
+    };
+    assert_eq!(spelling.of(&at(typed)), Some(spelled.clone()));
+    // Also where the person has gone on to, and not where the name is right or the place another one.
+    let inside = at(&format!(r"{typed}\2026"));
+    let right = at(r"\\files01\drops\in\Team\Plans\2026");
+    assert_eq!(spelling.of(&inside), Some(right.clone()));
+    assert_eq!(spelling.of(&right), None);
+    assert_eq!(spelling.of(&at(r"\\files01\drops\IN")), None);
+    let recent = cx.update(|cx| AppState::get(cx).recent_locations[0].0.clone());
+    assert_eq!(recent, spelled);
+}
+
+#[gpui::test]
+async fn a_folder_that_was_suggested_is_opened_without_a_question(cx: &mut TestAppContext) {
+    let (disk, addresses) = setup(cx);
+    disk.add_dir(&at(r"C:\Users\sam\Case"));
+    for typed in [r"C:\", r"C:\users\", r"C:\users\SAM\"] {
+        suggested(&addresses, typed, "Home", cx).await;
+    }
+    let before = disk.calls(Op::Stat);
+    assert_eq!(
+        opens(&addresses, r"c:\users\SAM\documents", "Home", cx).await,
+        r"C:\users\SAM\Documents"
+    );
+    // The names above it are known as well.
+    assert_eq!(
+        go(&addresses, r"c:\users\SAM\documents", "Home", cx).await,
+        r"C:\Users\sam\Documents"
+    );
+    assert_eq!(disk.calls(Op::Stat), before);
+    // What was not among them is asked for, and so is a name that can mean two things.
+    disk.add_dir(&at(r"C:\Users\sam\new"));
+    let new = opens(&addresses, r"C:\Users\sam\new", "Home", cx).await;
+    assert_eq!(new, r"C:\Users\sam\new");
+    assert_eq!(disk.calls(Op::Stat), before + 1);
+    assert_eq!(
+        opens(&addresses, "documents", r"C:\Users\sam", cx).await,
+        r"C:\Users\sam\Documents"
+    );
+    assert!(disk.calls(Op::Stat) > before + 1);
 }
 
 #[gpui::test]

@@ -16,8 +16,8 @@ use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{ActiveTheme as _, IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
-    OpenIn, SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabItem,
-    TabRequest, TabSelection, Workbench,
+    OpenIn, SearchScope, SearchState, SearchStep, SelectedItem, Spelling, StatusText, TabEvent,
+    TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -381,6 +381,34 @@ impl FilesTab {
         places.update(cx, |places, _| places.measure_again());
         self.leave(cx);
         self.arrive(cx);
+    }
+
+    /// The disk writes a path that was typed in another way. What is open stays as it is and gets the right name.
+    pub(crate) fn respell(&mut self, spelling: &Spelling, cx: &mut Context<Self>) {
+        for listing in self.listings() {
+            if let Some(spelled) = spelling.of(listing.location()) {
+                listing.dir.respell(spelled);
+            }
+        }
+        let mut here = false;
+        for (index, step) in self.history.iter_mut().enumerate() {
+            if let Some(spelled) = spelling.of(&step.location) {
+                step.location = spelled;
+                here |= index == self.current;
+            }
+        }
+        if here {
+            cx.emit(TabEvent::Title);
+            cx.emit(TabEvent::Location);
+        }
+    }
+
+    /// File associations changed.
+    pub(crate) fn name_types_again(&mut self, cx: &mut Context<Self>) {
+        let folder = self.results.iter_mut().map(|search| &mut search.folder);
+        for listing in self.listing.iter_mut().chain(folder) {
+            listing.name_types_again(cx);
+        }
     }
 
     /// Remembers how the current place looks.

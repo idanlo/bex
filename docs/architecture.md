@@ -359,6 +359,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-places`, `bex-look` | Known folders and drives; accent, text size and the other switches of Windows | Same |
 | `bex-volume` | Label and free space of a drive, one thread per drive that is being asked | Until the drive answers |
 | `bex-complete`, `bex-address` | What is typed into the address bar: folders to complete, and whether a place exists. One of each per drive or share that is asked | Until it answers, then as `bex-model` |
+| `bex-spelling` | How the disk writes the folders above a path that was typed, asked while the folder opens already. One per drive or share, and only the latest question counts | 5 s at most, then as `bex-model` |
 | `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
 | `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |

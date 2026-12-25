@@ -1,31 +1,68 @@
 //! Icons from the shell, as pictures the list can draw at once.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::error::Result;
 use bex_platform::{IconOf, Image, Services};
 use bex_ui::{IconName, IconSource};
 use futures::{
     StreamExt as _,
     channel::mpsc::{self, UnboundedSender},
 };
-use gpui::{Context, ImageFrame, RenderImage, Task};
+use gpui::{Context, EntityId, ImageFrame, RenderImage, Task};
+
+use crate::rows::Row;
 
 /// Icons of single files are forgotten when there are more than this and nobody shows them.
 const MOST: usize = 3000;
 
+/// Files on other computers whose icons are fetched at the same time. The shell has one thread for them, and what it was
+/// asked for can't be taken back.
+const FAR_AT_ONCE: usize = 2;
+/// How long icons from other computers are gathered before they are drawn, twice as long each time while more are on their
+/// way: a screen of them is drawn in a few steps, however slow the server is.
+const GATHER: Duration = Duration::from_millis(250);
+const GATHER_MOST: Duration = Duration::from_secs(2);
+
 /// An icon that may still be on its way.
 #[derive(Clone)]
-pub(crate) struct IconHandle(Rc<RefCell<IconSource>>);
+pub(crate) struct IconHandle(Rc<Shown>);
+
+struct Shown {
+    source: RefCell<IconSource>,
+    /// What the shell is to be asked for once the row has stayed in view.
+    later: RefCell<Option<Key>>,
+    /// It has stayed, and waits for its turn.
+    queued: Cell<bool>,
+}
 
 impl IconHandle {
     pub fn new(source: impl Into<IconSource>) -> Self {
-        Self(Rc::new(RefCell::new(source.into())))
+        Self(Rc::new(Shown {
+            source: RefCell::new(source.into()),
+            later: RefCell::default(),
+            queued: Cell::default(),
+        }))
     }
 
     /// What to draw now.
     pub fn source(&self) -> IconSource {
-        self.0.borrow().clone()
+        self.0.source.borrow().clone()
+    }
+
+    /// Whether nobody has asked for the item's own icon yet: see [`Icons::get_later`].
+    pub fn is_later(&self) -> bool {
+        self.0.later.borrow().is_some() && !self.0.queued.get()
+    }
+
+    fn show(&self, image: Arc<RenderImage>) {
+        *self.0.source.borrow_mut() = image.into();
     }
 }
 
@@ -36,6 +73,16 @@ type Answer = (Key, Result<Option<Arc<RenderImage>>>);
 pub(crate) struct Icons {
     platform: Services,
     icons: HashMap<Key, IconHandle>,
+    /// Files that show the icon of their type until their own is here.
+    stand_ins: HashSet<Key>,
+    /// Icons to fetch from other computers, and the tab that shows them.
+    queue: VecDeque<(EntityId, IconHandle)>,
+    /// Those that are being fetched.
+    fetching: HashSet<Key>,
+    /// Those that are here and not drawn yet.
+    gathered: Vec<(Key, Arc<RenderImage>)>,
+    gather_for: Duration,
+    gathering: Option<Task<()>>,
     /// A transparent picture.
     nothing: IconSource,
     answers: UnboundedSender<Answer>,
@@ -63,6 +110,12 @@ impl Icons {
         Self {
             platform: platform.clone(),
             icons: HashMap::new(),
+            stand_ins: HashSet::new(),
+            queue: VecDeque::new(),
+            fetching: HashSet::new(),
+            gathered: Vec::new(),
+            gather_for: GATHER,
+            gathering: None,
             nothing: to_render_image(&Image {
                 width: 1,
                 height: 1,
@@ -76,16 +129,77 @@ impl Icons {
 
     /// The icon of something, `size` physical pixels wide. Asks the shell the first time.
     pub fn get(&mut self, of: IconOf, size: u32) -> IconHandle {
+        let icon = self.get_later(of, size);
+        let key = icon.0.later.take();
+        if let Some(key) = key {
+            self.ask(key);
+        }
+        icon
+    }
+
+    /// The same for something on another computer. What an item there looks like by itself is only asked for by
+    /// [`fetch`](Self::fetch); until then it shows the icon of its type. Icons of types come at once.
+    pub fn get_later(&mut self, of: IconOf, size: u32) -> IconHandle {
         let key = (of, size);
         if let Some(icon) = self.icons.get(&key) {
             return icon.clone();
         }
         if self.icons.len() >= MOST {
             self.icons.retain(|_, icon| Rc::strong_count(&icon.0) > 1);
+            self.stand_ins.retain(|key| self.icons.contains_key(key));
+        }
+        if let Some(extension) = own_icon(&key.0) {
+            // Touches no file, and comes before the icons of single files.
+            self.get(IconOf::Extension(extension), size);
+            self.stand_ins.insert(key.clone());
         }
         let icon = IconHandle::new(self.stand_in(&key));
         self.icons.insert(key.clone(), icon.clone());
+        match &key.0 {
+            IconOf::Item(_) => *icon.0.later.borrow_mut() = Some(key),
+            _ => self.ask(key),
+        }
+        icon
+    }
+
+    /// Fetches the own icons of rows that have stayed in view, a few at a time and drawn together. `tab` shows them.
+    pub fn fetch(&mut self, tab: EntityId, icons: Vec<IconHandle>) {
+        for icon in icons {
+            if !icon.0.queued.replace(true) {
+                self.queue.push_back((tab, icon));
+            }
+        }
+        self.fetch_next();
+    }
+
+    /// The tab shows these rows now. Icons of others that it asked for are not fetched any more.
+    pub fn only_for(&mut self, tab: EntityId, rows: &[Rc<Row>]) {
+        self.queue.retain(|(whose, icon)| {
+            let shows = |row: &Rc<Row>| Rc::ptr_eq(&row.icon.0, &icon.0);
+            let stays = *whose != tab || rows.iter().any(shows);
+            icon.0.queued.set(stays);
+            stays
+        });
+    }
+
+    fn fetch_next(&mut self) {
+        while self.fetching.len() < FAR_AT_ONCE {
+            let Some((_, icon)) = self.queue.pop_front() else {
+                return;
+            };
+            icon.0.queued.set(false);
+            // Somebody else may have asked for it meanwhile.
+            let key = icon.0.later.take();
+            if let Some(key) = key {
+                self.fetching.insert(key.clone());
+                self.ask(key);
+            }
+        }
+    }
+
+    fn ask(&self, key: Key) {
         let answers = self.answers.clone();
+        let size = key.1;
         let of = key.0.clone();
         self.platform.icons.icon(
             of,
@@ -96,23 +210,18 @@ impl Icons {
                 answers.unbounded_send((key, image)).ok();
             }),
         );
-        icon
     }
 
-    /// What to show until the icon is here: the general one of its type if that is known, and otherwise nothing. A
-    /// glyph would be another picture that flashes by.
+    /// What to show until the icon is here: the one of its type if that is known, or else the one of any file, and
+    /// otherwise nothing. A glyph would be another picture that flashes by. Only folders look like folders.
     fn stand_in(&self, (of, size): &Key) -> IconSource {
         let known = |of: IconOf| Some(self.icons.get(&(of, *size))?.source());
-        let extension = |path: &LocalPath| {
-            let name = path.file_name()?;
-            Some(String::from_utf8_lossy(name.extension()).to_lowercase())
-        };
         match of {
             IconOf::Folder | IconOf::LinkArrow | IconOf::NetworkDrive { .. } => None,
-            IconOf::Item(path) => extension(path)
-                .filter(|extension| IconOf::OWN_ICONS.contains(&extension.as_str()))
-                .and_then(|extension| known(IconOf::Extension(extension.into())))
-                .or_else(|| known(IconOf::Folder)),
+            IconOf::Item(_) => match own_icon(of) {
+                Some(extension) => known(IconOf::Extension(extension)),
+                None => known(IconOf::Folder),
+            },
             IconOf::Extension(_) => known(IconOf::Extension("".into())),
         }
         .unwrap_or_else(|| self.nothing.clone())
@@ -121,11 +230,13 @@ impl Icons {
     fn arrived(&mut self, batch: Vec<Answer>, cx: &mut Context<Self>) {
         let mut any = false;
         for (key, image) in batch {
+            let far = self.fetching.remove(&key);
             match image {
-                Ok(Some(image)) => {
+                Ok(Some(image)) if far => self.gathered.push((key, image)),
+                Ok(Some(image)) => any |= self.show(&key, image),
+                Err(error) if far && error.is_cancelled() => {
                     if let Some(icon) = self.icons.get(&key) {
-                        *icon.0.borrow_mut() = image.into();
-                        any = true;
+                        *icon.0.later.borrow_mut() = Some(key);
                     }
                 }
                 // Too many were waiting: whoever shows it asks again.
@@ -134,17 +245,74 @@ impl Icons {
                 Err(error) => log::debug!("no icon for {:?}: {error}", key.0),
             }
         }
+        self.fetch_next();
+        if self.fetching.is_empty() && self.queue.is_empty() {
+            self.gather_for = GATHER;
+            any |= self.show_gathered();
+        } else if !self.gathered.is_empty() && self.gathering.is_none() {
+            let wait = cx.background_executor().timer(self.gather_for);
+            self.gather_for = (self.gather_for * 2).min(GATHER_MOST);
+            self.gathering = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                this.update(cx, |icons, cx| {
+                    if icons.show_gathered() {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
         if any {
             cx.notify();
         }
     }
 
+    /// Puts a picture into its icon, and into those that it stands in for. Returns whether anybody has one of them.
+    fn show(&mut self, key: &Key, image: Arc<RenderImage>) -> bool {
+        self.stand_ins.remove(key);
+        let Some(icon) = self.icons.get(key) else {
+            return false;
+        };
+        icon.show(image.clone());
+        if let (IconOf::Extension(extension), size) = key {
+            for waiting in &self.stand_ins {
+                if waiting.1 == *size
+                    && own_icon(&waiting.0).as_ref() == Some(extension)
+                    && let Some(icon) = self.icons.get(waiting)
+                {
+                    icon.show(image.clone());
+                }
+            }
+        }
+        true
+    }
+
+    fn show_gathered(&mut self) -> bool {
+        self.gathering = None;
+        let all = std::mem::take(&mut self.gathered).into_iter();
+        all.fold(false, |any, (key, image)| self.show(&key, image) | any)
+    }
+
     /// Forgets everything: file associations changed.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.icons.clear();
+        self.stand_ins.clear();
+        self.queue.clear();
+        self.gathered.clear();
         self.platform.icons.clear();
         cx.notify();
     }
+}
+
+/// The extension of an item whose type gives each file an icon of its own. `None` for folders and drives, and for whatever
+/// is no single item.
+fn own_icon(of: &IconOf) -> Option<Arc<str>> {
+    let IconOf::Item(path) = of else {
+        return None;
+    };
+    let extension = String::from_utf8_lossy(path.file_name()?.extension()).to_lowercase();
+    let own = IconOf::OWN_ICONS.contains(&extension.as_str());
+    own.then(|| extension.into())
 }
 
 /// `None` for an empty picture.

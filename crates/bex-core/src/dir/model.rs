@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use parking_lot::Mutex;
+
 use super::{
     Change,
     entries::{Arena, CHUNK_SLOTS, Entries, Slot},
@@ -28,8 +30,70 @@ use crate::{
 /// Snapshots are published at most this often while a folder loads or changes (architecture.md, section 4).
 pub(super) const PUBLISH_EVERY: Duration = Duration::from_millis(50);
 
+/// A snapshot that is made in less may go out between the others.
+const QUICK_PUBLISH: Duration = Duration::from_millis(8);
+
 /// Items that wait to be sorted in are searched one by one. With more than this, changes sort them in first.
 const MAX_PENDING: usize = 512;
+
+/// Types whose name is remembered. A folder of old logs can have thousands of "types", one per day; this is more than
+/// anybody meets otherwise, and about 400 KB.
+const MOST_TYPE_NAMES: usize = 4096;
+
+/// The most bytes that an extension and its name may have together to be remembered. Windows' names are 80 letters at most.
+const LONGEST_TYPE_NAME: usize = 512;
+
+/// What Windows calls the types of files, for all folders of a [`DirEngine`](super::DirEngine): the rows of a folder have
+/// the right text from the start then, and only a type that nobody has seen yet gets its name later.
+///
+/// Whoever hears that Windows' file associations have changed calls [`forget`](Self::forget).
+#[derive(Default)]
+pub struct TypeNames(Mutex<KnownTypes>);
+
+#[derive(Default)]
+struct KnownTypes {
+    /// How often everything was forgotten.
+    round: u64,
+    /// By extension, in lower case and without a dot.
+    names: HashMap<Arc<str>, Arc<str>>,
+}
+
+impl TypeNames {
+    /// Take it before Windows is asked, for [`learn`](Self::learn).
+    pub fn round(&self) -> u64 {
+        self.0.lock().round
+    }
+
+    /// What Windows calls files with this extension, if it has been asked before.
+    pub fn get(&self, extension: &str) -> Option<Arc<str>> {
+        self.0.lock().names.get(extension).cloned()
+    }
+
+    /// Remembers an answer. `false` if everything was forgotten since the question: the answer can be out of date.
+    pub fn learn(&self, round: u64, names: &[(Arc<str>, Arc<str>)]) -> bool {
+        let mut known = self.0.lock();
+        if known.round != round {
+            return false;
+        }
+        for (extension, name) in names {
+            if extension.len() + name.len() > LONGEST_TYPE_NAME {
+                continue;
+            }
+            if known.names.len() >= MOST_TYPE_NAMES && !known.names.contains_key(extension) {
+                known.names.clear();
+            }
+            known.names.insert(extension.clone(), name.clone());
+        }
+        true
+    }
+
+    /// Forgets everything: file associations changed.
+    pub fn forget(&self) {
+        let mut known = self.0.lock();
+        known.round += 1;
+        known.names = HashMap::new();
+    }
+}
 
 /// What the model is told. In the order things happened.
 pub(super) enum Message {
@@ -50,6 +114,8 @@ pub(super) enum Message {
     Noticed(Vec<Change>),
     View(ViewOptions),
     TypeNames(Vec<(Arc<str>, Arc<str>)>),
+    /// The same folder, as the disk writes its path.
+    Respelled(Location),
     FolderSize(Slot, Option<u64>),
     Hold(Slot),
     Release,
@@ -126,6 +192,8 @@ pub(super) struct Model {
     type_of_kind: HashMap<Kind, u32>,
     /// Order of the types by their text. Empty: has to be worked out again.
     type_ranks: Vec<u32>,
+    /// Of all folders.
+    pub(super) type_names: Arc<TypeNames>,
 
     view: ViewOptions,
     matcher: Option<Matcher>,
@@ -175,6 +243,7 @@ impl Model {
             type_of_extension: HashMap::new(),
             type_of_kind: HashMap::new(),
             type_ranks: Vec::new(),
+            type_names: Arc::default(),
             matcher: Matcher::new(&view.filter),
             view,
             plain: None,
@@ -250,6 +319,10 @@ impl Model {
                 Urgency::Now
             }
             Message::TypeNames(names) => self.set_type_names(names),
+            Message::Respelled(location) => {
+                self.location = location;
+                Urgency::Soon
+            }
             Message::FolderSize(slot, size) => {
                 if !self.entries.is_live(slot)
                     || !self.entries.kind(slot).is_container()
@@ -771,7 +844,9 @@ impl Model {
     }
 
     fn new_type(&mut self, extension: &str, kind: Kind) -> u32 {
+        let known = (kind == Kind::File).then(|| self.type_names.get(extension));
         let name = match kind {
+            Kind::File if let Some(Some(name)) = &known => name.to_string(),
             Kind::File if extension.is_empty() => "File".into(),
             Kind::File => format!("{} File", extension.to_uppercase()),
             Kind::Folder => "File folder".into(),
@@ -809,7 +884,11 @@ impl Model {
         }
         self.type_ranks.clear();
         self.content += 1;
-        Urgency::Soon
+        // The person is looking at the made-up name. Only where a snapshot is much work it waits for its turn.
+        match self.publish_took < QUICK_PUBLISH {
+            true => Urgency::Now,
+            false => Urgency::Soon,
+        }
     }
 
     /// Position of each type when sorted by its text. Types with the same text share one.
@@ -1248,6 +1327,39 @@ mod tests {
             "Compressed folder"
         );
         assert_eq!(&*snapshot.row(2).unwrap().file_type.extension, "txt");
+    }
+
+    #[test]
+    fn a_new_type_is_told_at_once_unless_that_is_much_work() {
+        let mut model = filled(vec![Entry::file("a.zip", 1)], view(SortBy::Name));
+        let mut told = |name: &str, took: Duration| {
+            model.publish_took = took;
+            model.handle(Message::TypeNames(vec![("zip".into(), name.into())]))
+        };
+        assert_eq!(told("Compressed folder", Duration::ZERO), Urgency::Now);
+        assert_eq!(told("Compressed folder", Duration::ZERO), Urgency::None);
+        assert_eq!(told("Archive", QUICK_PUBLISH), Urgency::Soon);
+    }
+
+    #[test]
+    fn names_of_types_do_not_pile_up() {
+        let types = TypeNames::default();
+        let learn = |extension: String, name: &str| {
+            assert!(types.learn(0, &[(extension.into(), name.into())]));
+        };
+        for day in 0..3 * MOST_TYPE_NAMES {
+            learn(format!("log{day}"), "Log");
+            assert!(types.0.lock().names.len() <= MOST_TYPE_NAMES);
+        }
+        assert!(
+            types
+                .get(&format!("log{}", 3 * MOST_TYPE_NAMES - 1))
+                .is_some()
+        );
+        learn("long".into(), &"x".repeat(LONGEST_TYPE_NAME));
+        assert_eq!(types.get("long"), None);
+        types.forget();
+        assert_eq!(types.0.lock().names.capacity(), 0);
     }
 
     #[test]

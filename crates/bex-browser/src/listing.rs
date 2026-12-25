@@ -1,11 +1,13 @@
 //! One open folder in a tab: its rows, what is selected, and where the list is scrolled to.
 
 use std::{
+    ops::Range,
     rc::Rc,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
+    time::Duration,
 };
 
 use bex_core::{
@@ -22,15 +24,18 @@ use futures::{
     channel::mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 use gpui::{
-    App, AppContext as _, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
+    App, AppContext as _, Context, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{rows::Row, search::Tally, shared::Shared};
+use crate::{icons::IconHandle, rows::Row, search::Tally, shared::Shared, tab::FilesTab};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
 /// More selected names than this are not remembered for Back.
 const KEPT_NAMES: usize = 2000;
+/// How long rows of a folder on another computer have to stay on the screen until their own icons are fetched. Longer than
+/// a step takes for somebody who passes through folders, or a turn of the wheel for somebody who scrolls.
+const IN_VIEW_FOR: Duration = Duration::from_millis(200);
 
 /// What happened on another thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +129,14 @@ impl Opened {
     }
 }
 
+/// Rows that wait for their own icon, which is on another computer.
+struct Lingering {
+    /// The rows on the screen.
+    range: Range<usize>,
+    missing: Vec<IconHandle>,
+    _task: Task<()>,
+}
+
 pub(crate) struct Listing {
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
@@ -142,6 +155,8 @@ pub(crate) struct Listing {
     pub stale: bool,
     /// Types whose name Windows was asked for.
     types_asked: usize,
+    /// Rows without their own icon that have just come into view.
+    lingering: Option<Lingering>,
     watching: Arc<Watching>,
     watch: Option<Registration>,
     /// Watching was tried again, together with reading the folder.
@@ -182,6 +197,7 @@ impl Listing {
             unwatched: watch.is_none(),
             stale: false,
             types_asked: 0,
+            lingering: None,
             watching,
             watch,
             tried_again: false,
@@ -212,6 +228,7 @@ impl Listing {
             unwatched: false,
             stale: false,
             types_asked: 0,
+            lingering: None,
             tried_again: false,
             drive_gone: false,
             watching: Arc::new(Watching {
@@ -481,32 +498,99 @@ impl Listing {
         handle.set_offset(point(handle.offset().x, -offset));
     }
 
-    /// Asks Windows what it calls the types that have appeared since the last time.
+    /// Gives the types that have appeared since the last time the names Windows has for them. It is asked for those that
+    /// nobody has seen since Bex started.
     pub fn name_types(&mut self, cx: &App) {
         let types = self.snapshot.types();
-        let new: Vec<Arc<str>> = types
-            .iter()
-            .skip(self.types_asked)
+        if self.types_asked == types.len() {
+            return;
+        }
+        let services = &Shared::of(cx).services;
+        let dirs = services.dirs.clone();
+        let (mut known, mut new) = (Vec::new(), Vec::new());
+        for file_type in types.iter().skip(self.types_asked) {
             // Bex says "Folder", and so does Windows.
-            .filter(|file_type| !file_type.kind.is_container())
-            .map(|file_type| file_type.extension.clone())
-            .collect();
+            if file_type.kind.is_container() {
+                continue;
+            }
+            let extension = file_type.extension.clone();
+            match dirs.type_names().get(&extension) {
+                Some(name) if name == file_type.name => {}
+                // Another folder has asked since this type was seen here.
+                Some(name) => known.push((extension, name)),
+                None => new.push(extension),
+            }
+        }
         self.types_asked = types.len();
+        if !known.is_empty() {
+            self.dir.set_type_names(known);
+        }
         if new.is_empty() {
             return;
         }
         let dir = self.dir.downgrade();
-        Shared::of(cx).services.platform.shell.type_names(
+        let round = dirs.type_names().round();
+        services.platform.shell.type_names(
             new,
             Box::new(move |names| match names {
                 Ok(names) => {
-                    if let Some(dir) = dir.upgrade() {
+                    // After a change of the file associations everybody asks again.
+                    if dirs.type_names().learn(round, &names)
+                        && let Some(dir) = dir.upgrade()
+                    {
                         dir.set_type_names(names);
                     }
                 }
                 Err(error) => log::debug!("no type names: {error}"),
             }),
         );
+    }
+
+    /// File associations changed, and [`TypeNames`](bex_core::dir::TypeNames) has forgotten the names: asks for all of
+    /// them again.
+    pub fn name_types_again(&mut self, cx: &App) {
+        self.types_asked = 0;
+        self.name_types(cx);
+    }
+
+    /// Fetches the icons that files on other computers have of their own for the rows on the screen, once these have
+    /// stayed there for a moment: every one of them is several questions to the server. Called whenever the rows are drawn.
+    /// `rows` are those at `range`.
+    pub fn fetch_icons_later(
+        &mut self,
+        range: Range<usize>,
+        rows: &[Rc<Row>],
+        cx: &mut Context<FilesTab>,
+    ) {
+        let missing = rows.iter().filter(|row| row.icon.is_later());
+        let missing: Vec<IconHandle> = missing.map(|row| row.icon.clone()).collect();
+        if missing.is_empty() {
+            self.lingering = None;
+            return;
+        }
+        if let Some(lingering) = &mut self.lingering
+            && lingering.range == range
+        {
+            lingering.missing = missing;
+            return;
+        }
+        let wait = cx.background_executor().timer(IN_VIEW_FOR);
+        let task = cx.spawn(async move |tab, cx| {
+            wait.await;
+            tab.update(cx, |tab, cx| {
+                let lingering = tab.shown_mut().and_then(|now| now.lingering.take());
+                if let Some(Lingering { missing, .. }) = lingering {
+                    let (tab, icons) = (cx.entity_id(), Shared::of(cx).icons.clone());
+                    icons.update(cx, |icons, _| icons.fetch(tab, missing));
+                }
+            })
+            .ok();
+        });
+        self.lingering = Some(Lingering {
+            range,
+            missing,
+            _task: task,
+        });
     }
 
     /// Frees the memory on another thread: letting go of half a million names takes a while.

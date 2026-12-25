@@ -55,6 +55,8 @@ impl Row {
 pub(crate) struct Preparing<'a> {
     pub platform: &'a Services,
     pub icons: &'a mut Icons,
+    /// The letters of network drives.
+    pub network_drives: &'a [char],
     /// Physical pixels of an icon.
     pub icon_size: u32,
     pub show_extensions: bool,
@@ -73,13 +75,22 @@ impl Preparing<'_> {
                 self.within,
             )
         };
+        let far = item.folder.local().is_some_and(|folder| {
+            let drive = folder.drive_letter();
+            folder.is_unc() || drive.is_some_and(|letter| self.network_drives.contains(&letter))
+        });
+        let icon = icon_of(&item);
+        let icon = match far {
+            true => self.icons.get_later(icon, self.icon_size),
+            false => self.icons.get(icon, self.icon_size),
+        };
         Rc::new(Row {
             name: text("name"),
             modified: text("modified"),
             type_name: text("type"),
             size: text("size"),
             folder: text("folder"),
-            icon: self.icons.get(icon_of(&item), self.icon_size),
+            icon,
             hidden: item.attrs.contains(Attrs::HIDDEN),
             id: RefCell::default(),
         })
