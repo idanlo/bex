@@ -54,6 +54,8 @@ pub type Meanwhile = dyn FnMut(&Location) + Send;
 pub type Everything = Vec<(String, Option<Vec<u8>>)>;
 pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 
+/// On a server, where people may add files and not change them.
+pub const ONLY_TAKES: &str = r"\\files\handin";
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
 
@@ -210,7 +212,8 @@ impl FastOps for MemFast {
     }
 
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
-        match path.display().starts_with(LOCKED) {
+        let path = path.display();
+        match path.starts_with(LOCKED) || path.starts_with(ONLY_TAKES) {
             true => Err(ErrorKind::AccessDenied.into()),
             false => Ok(()),
         }

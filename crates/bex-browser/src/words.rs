@@ -249,7 +249,15 @@ pub(crate) fn problem(about: &About, problem: &Problem) -> String {
         ProblemKind::NoPermission if problem.can_elevate => {
             format!("You need administrator permission to change {name}.")
         }
+        ProblemKind::NoPermission if problem.on_server => {
+            let place = quoted(problem.error.location().unwrap_or(&problem.at));
+            format!("You don't have permission to change {place} on this server.")
+        }
         ProblemKind::NoPermission => format!("You don't have permission to change {name}."),
+        ProblemKind::MayNotReplace => {
+            let place = quoted(problem.to.as_ref().unwrap_or(&problem.at));
+            format!("You don't have permission to replace {place} on this server.")
+        }
         ProblemKind::ReadOnly => format!("{name} is read-only."),
         ProblemKind::DiskFull => {
             let place = about.to.as_ref().map(drive_of).unwrap_or_default();

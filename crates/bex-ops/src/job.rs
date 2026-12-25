@@ -535,7 +535,7 @@ fn fits(ask: &Ask, answer: &Answer, external: bool) -> bool {
         (Ask::Conflict(_), answer) => matches!(answer, Answer::Rename(_) | Answer::TryAgain),
         (Ask::Problem(problem), answer) => match answer {
             Answer::Rename(_) => matches!(problem.kind, P::BadName | P::FolderAndFile | P::Other),
-            Answer::KeepBoth => problem.kind == P::FolderAndFile,
+            Answer::KeepBoth => matches!(problem.kind, P::FolderAndFile | P::MayNotReplace),
             Answer::ChangeAnyway => problem.kind == P::ReadOnly,
             Answer::GoOn => problem.kind == P::LosesData,
             Answer::DeletePermanently => problem.kind == P::NoRecycleBin,
@@ -560,6 +560,7 @@ fn apply(work: Work, answer: &Answer) -> Work {
     match answer {
         Answer::Replace => item_ref.replace = true,
         Answer::KeepBoth => {
+            item_ref.replace = false;
             item_ref.naming = Naming::Number(1);
             item_ref.rename_target();
         }
