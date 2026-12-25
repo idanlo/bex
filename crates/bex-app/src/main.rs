@@ -18,6 +18,7 @@
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` or `no-preview` for the preview pane, `no-offer` to start without the card of the first start |
 //! | `BEX_NO_EARLY_WINDOW` | `1` starts without the empty window that is there before Bex can draw, for measuring |
 //! | `BEX_NO_BOX` | `1` shows no message box when no window can be opened, for scripts. The log and the exit code 1 say it |
+//! | `BEX_NO_A11Y` | `1` starts Bex without its elements for screen readers and test tools, to measure speed. Obeyed only together with `BEX_DATA_DIR`. Such a program makes every picture dearer once it has asked, see `docs/testing/vm.md` |
 //! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
@@ -34,6 +35,8 @@ mod place;
 mod services;
 mod tabs;
 
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::{
     cell::OnceCell,
     path::{Path, PathBuf},
@@ -547,7 +550,35 @@ fn open_gallery(failed: Failure, cx: &mut App) {
 #[cfg(windows)]
 fn application() -> anyhow::Result<Application> {
     let platform = gpui_platform_windows::WindowsPlatform::new(false)?;
-    Ok(Application::with_platform(std::rc::Rc::new(platform)))
+    let platform = std::rc::Rc::new(platform);
+    Ok(if without_accessibility() {
+        Application::new_inaccessible(platform)
+    } else {
+        Application::with_platform(platform)
+    })
+}
+
+/// `BEX_NO_A11Y`.
+#[cfg(windows)]
+fn without_accessibility() -> bool {
+    let switch = std::env::var_os("BEX_NO_A11Y");
+    let without = is_measuring_run(
+        switch.as_deref(),
+        std::env::var_os("BEX_DATA_DIR").as_deref(),
+    );
+    if without {
+        log::warn!("BEX_NO_A11Y: no screen reader and no test tool can read this Bex");
+    } else if switch.is_some() {
+        log::warn!("BEX_NO_A11Y is not obeyed: that takes the value 1, and BEX_DATA_DIR too");
+    }
+    without
+}
+
+/// Whether to start without accessibility. The switch alone is not enough: set for a whole PC by mistake, it would leave a
+/// blind person with a Bex that says nothing and no way to find out why. A test run always has a data folder of its own.
+#[cfg(any(windows, test))]
+fn is_measuring_run(switch: Option<&OsStr>, data_folder: Option<&OsStr>) -> bool {
+    switch.is_some_and(|value| value == "1") && data_folder.is_some_and(|dir| !dir.is_empty())
 }
 
 /// For development on the Mac. Bex is a Windows program.
@@ -555,4 +586,24 @@ fn application() -> anyhow::Result<Application> {
 #[allow(clippy::unnecessary_wraps, reason = "it can fail on Windows")]
 fn application() -> anyhow::Result<Application> {
     Ok(gpui_platform::application())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without this, a variable set for a whole PC makes every Bex there silent for a screen reader.
+    #[test]
+    fn accessibility_goes_off_only_in_a_test_run() {
+        let off = |switch: Option<&str>, folder: Option<&str>| {
+            is_measuring_run(switch.map(OsStr::new), folder.map(OsStr::new))
+        };
+        let folder = Some(r"C:\dev\run\x\data");
+        assert!(off(Some("1"), folder));
+        assert!(!off(Some("1"), None));
+        assert!(!off(Some("1"), Some("")));
+        for other in [None, Some(""), Some("0"), Some("true")] {
+            assert!(!off(other, folder), "{other:?}");
+        }
+    }
 }

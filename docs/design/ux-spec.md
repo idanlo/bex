@@ -912,6 +912,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 
 A box with choices is as wide as its longest one, and at least 176. If that leaves less than 320 for the name and the sentence, the box goes below them. So no choice is ever cut off while there is room.
 
+"Copy diagnostic info" names the version of Bex and of Windows, the size of the window, the background, the graphics card, and what the pins and bookmarks need. It names no person, folder or file. One line says whether a screen reader or any other program has asked an open window of Bex for its elements, because drawing costs clearly more from then on: "Accessibility asked for by another program", "Accessibility not asked for", or "Accessibility off for this run" where a test switched it off.
+
 "File name extensions" is on, unlike in Windows, because hiding them helps malware look like documents.
 
 "Window background" is about the strip with the tabs. "Automatic" is Mica where Windows is known to draw it, and a plain colour everywhere else: before Windows 11 22H2, on Windows Server, in a Remote Desktop session, with a contrast theme, without transparency effects and with battery saver (a PC that is plugged in may not tell Bex about energy saver; Windows then draws a plain colour of its own). Bex follows a change of any of these while it runs. "Solid" is the plain colour everywhere, for a PC that says it draws Mica and doesn't. The window is never see-through.

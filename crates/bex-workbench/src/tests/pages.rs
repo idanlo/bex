@@ -119,6 +119,48 @@ fn copying_the_diagnostics_shows(cx: &mut TestAppContext) {
     assert_eq!(fixture.width("settings.copydiagnostics"), before);
 }
 
+/// Such a program makes Bex slower, and only this line tells which PCs have one.
+#[gpui::test]
+fn the_diagnostics_say_whether_somebody_reads_the_window(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.run("settings.open");
+    fixture.click("settings.nav:about");
+    let copied = |fixture: &mut Fixture| {
+        fixture.click("settings.copydiagnostics");
+        let copied = (fixture.cx).update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard));
+        copied.and_then(|item| item.text()).unwrap_or_default()
+    };
+    let before = copied(&mut fixture);
+    assert!(
+        before.contains("\nAccessibility not asked for\n"),
+        "{before}"
+    );
+    fixture.cx.simulate_accessibility_activation();
+    let after = copied(&mut fixture);
+    assert!(
+        after.contains("\nAccessibility asked for by another program\n"),
+        "{after}"
+    );
+}
+
+/// The program may have asked while another window was in front.
+#[gpui::test]
+fn the_diagnostics_know_the_other_windows(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.run("settings.open");
+    fixture.click("settings.nav:about");
+    let mut other = fixture.cx.add_empty_window();
+    other.simulate_accessibility_activation();
+    other.update(|window, cx| window.draw(cx).clear(cx));
+    fixture.click("settings.copydiagnostics");
+    let copied = (fixture.cx).update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard));
+    let copied = copied.and_then(|item| item.text()).unwrap_or_default();
+    assert!(
+        copied.contains("Accessibility asked for by another program"),
+        "{copied}"
+    );
+}
+
 #[gpui::test]
 fn only_what_is_obeyed_is_on_the_page(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
