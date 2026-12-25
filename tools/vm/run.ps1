@@ -1,7 +1,7 @@
 # Start a staged Bex build on this VM's desktop and print its process id.
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z:\bex\tools\vm\run.ps1 -Stage <stage>
-#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus] [-Offer]
+#       [-Exe bex.exe] [-Arguments "C:\BexTest\names"] [-Env "BEX_LOG=debug,X=Y"] [-KeepData] [-NoFocus] [-Offer] [-Box]
 #
 # What it does:
 #   1. Stops any running copy of that exe.
@@ -16,6 +16,9 @@
 # at every start with an empty data folder, and it takes three rows of the list. With no-offer Bex doesn't note an answer
 # either. An older build only writes a line to its log about the word that it doesn't know.
 #
+# Without -Box, Bex shows no message box when it can't open its window (BEX_NO_BOX=1), and ends: nobody may be there to
+# press its button, and it would be taken for the window of Bex.
+#
 # The log is C:\dev\run\<stage>\data\logs\bex.log.
 param(
     [Parameter(Mandatory = $true)][string]$Stage,
@@ -24,7 +27,8 @@ param(
     [string]$Env = "",
     [switch]$KeepData,
     [switch]$NoFocus,
-    [switch]$Offer
+    [switch]$Offer,
+    [switch]$Box
 )
 $ErrorActionPreference = "Stop"
 
@@ -53,6 +57,7 @@ $allEnv = @("BEX_DATA_DIR=$data")
 foreach ($part in ($Env -split ',' | Where-Object { $_ })) {
     if ($part.Contains('=')) { $allEnv += $part } else { $allEnv[-1] += ",$part" }
 }
+if (-not $Box) { $allEnv += 'BEX_NO_BOX=1' }
 if (-not $Offer) {
     $layout = $allEnv | Where-Object { $_ -like 'BEX_LAYOUT=*' } | Select-Object -Last 1
     $allEnv = @($allEnv | Where-Object { $_ -notlike 'BEX_LAYOUT=*' })

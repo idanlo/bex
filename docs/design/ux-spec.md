@@ -633,7 +633,7 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 - Until Bex reads RAR, CAB and ISO, they are files like any other: Enter hands them to Windows, which opens or mounts them, and there is no Extract.
 - **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder.
 - **Extract here** puts the contents next to the archive, exactly as they are inside.
-- **Extract to “name\”** makes a folder with the archive's name. If the archive holds a single folder with that same name, there is no second level.
+- **Extract to “name\”** makes a folder with the archive's name without its extension, or without both for a packed TAR: “t70\” for t70.zip, t70.tar.gz and t70.tgz. The menu names the folder that is made. If the archive holds a single folder with that same name, there is no second level.
 - **Extract to…** asks for a folder, starting with the one the archive is in. It has "Show files when finished", on by default.
 - The command bar's Extract button does Extract to “name\”. Its chevron has all three.
 - Afterwards the new folder is selected. With "Extract here", the new top-level items are.
@@ -939,7 +939,7 @@ It is written when it happens, not when Bex closes. An older Bex that writes `se
 | `bex.exe` is in a temporary folder: under `%TEMP%` or `Temp` of Windows. A zip opened in File Explorer or 7-Zip starts it from there | "Win+E can open Bex once bex.exe has a place to stay." | "It runs from a temporary folder now, as it does when it is started inside a zip, and Windows may empty that. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
 | It is on a network share, by `\\server` or by a drive letter | "Win+E can open Bex once bex.exe is on this PC." | "It runs from \\files01\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
 | It is on a removable drive or a disc | "Win+E can open Bex once bex.exe is on this PC." | "It runs from USB Drive (E:) now. Win+E would do nothing while that drive is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
-| Its path has 260 characters or more | "Win+E can open Bex once bex.exe has a shorter path." | "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter one and start it there: Bex then asks again." This card can't appear yet: from such a path GPUI opens no window, and Bex ends without a word (its log says why). Seen on Windows 11 with 262 characters, while 250 work | "Show bex.exe" · "Not now" |
+| Its path has 260 characters or more | "Win+E can open Bex once bex.exe has a shorter path." | "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter one and start it there: Bex then asks again." This card can't appear yet: from such a path no window opens, and Bex says that in [a message box](#when-no-window-can-be-opened) instead. Seen on Windows 11 with 262 characters, while 250 work | "Show bex.exe" · "Not now" |
 | Another program has the key | "Win+E opens Files.App.Launcher.exe now. It can open Bex instead." Without a name: "Win+E opens another program now. It can open Bex instead." | As when File Explorer has it | "Open Bex with Win+E" · "Not now" |
 | Another copy of Bex has it | "Win+E opens another copy of Bex now. It can open this one instead." | "The other one is D:\Tools\bex.exe. This changes Windows for you only." | "Open Bex with Win+E" · "Not now" |
 | File Explorer has it | "Win+E can open Bex instead of File Explorer." | "It changes Windows for you only. The taskbar's File Explorer button opens Bex too, the one in Start doesn't. On a company PC, ask IT first: security software may report it." | "Open Bex with Win+E" · "Not now" |
@@ -1035,6 +1035,19 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. Its rows are gone for the mouse, the keys, the commands and the preview too. When it comes back, for example a USB stick, the list returns by itself.
 
 After a crash, the next start restores the tabs and shows a line under the command bar: "Bex closed unexpectedly. Your tabs are back." with "Copy details" and a close button.
+
+### When no window can be opened
+
+Then Bex says so in a message box of Windows, titled "Bex", with one button, "OK". It needs nothing of Bex's own window. After "OK" Bex ends, with the exit code 1.
+
+| Case | Text |
+| --- | --- |
+| No window came, and the path of `bex.exe` has 260 characters or more | "Bex can't open its window, because bex.exe is in a folder whose path is too long." and "Move bex.exe to a folder with a shorter path, for example C:\Tools, and start it there." It says the name that the file has |
+| Any other reason: Windows refuses something that the window needs, the graphics driver is missing something or crashes, or Bex has a fault before there is a window | "Bex couldn't open its window. The reason: A dynamic link library (DLL) initialization routine failed. (0x8007045A)" The reason is Windows' own text in one line, or "it crashed in igd10iumd64.dll (0xC0000005)". Then "Start Bex again. If this comes back, restart the PC. If that doesn't help, press Ctrl+C here to copy this message, and send it to whoever looks after your PC." and, if there is a log, "The log is in C:\Users\sam\AppData\Local\Bex\logs\bex.log" |
+
+- It comes only while no window of this start has been seen, never beside one. A start that hands its folder to the Bex that runs already is no failure.
+- It doesn't come where nobody could press "OK": in a service, a task that runs while nobody is signed in, or over SSH. `BEX_NO_BOX=1` turns it off for scripts and tests. The exit code and the log are the same.
+- A data folder that can't be made or read is no reason: Bex opens its window with the defaults.
 
 Writing rules: say what happened and what to do. No "please", no "sorry", no "oops", no exclamation marks. Name the file, drive or server. Error codes come last. A button says what it does, and the result uses the same verb.
 

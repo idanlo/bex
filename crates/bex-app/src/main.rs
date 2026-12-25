@@ -16,6 +16,7 @@
 //! | `BEX_PERF` | `1` writes the times of the start and of opening folders to the log |
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` or `no-preview` for the preview pane, `no-offer` to start without the card of the first start |
+//! | `BEX_NO_BOX` | `1` shows no message box when no window can be opened, for scripts. The log and the exit code 1 say it |
 //! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
@@ -25,6 +26,7 @@ mod front;
 #[cfg(test)]
 mod guide;
 mod look;
+mod no_window;
 mod notices;
 mod place;
 mod services;
@@ -60,7 +62,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 
-use crate::services::Services;
+use crate::{no_window::Failure, services::Services};
 
 fn main() {
     bex_platform::process::init();
@@ -68,6 +70,10 @@ fn main() {
     // Bex starts itself once more to draw some PDFs. That process ends in here.
     bex_preview::pdf::serve_if_asked();
     let folder = DataFolder::open();
+    no_window::watch(&folder, || start(folder.clone()));
+}
+
+fn start(folder: DataFolder) {
     let gallery = std::env::args()
         .skip(1)
         .any(|argument| argument == "--gallery");
@@ -103,12 +109,14 @@ fn main() {
     let application = match application() {
         Ok(application) => application,
         Err(error) => {
-            // There is no window to say it in.
             log::error!("cannot start: {error:#}");
-            logger::flush();
-            std::process::exit(1);
+            // The next start then needn't wait for this one.
+            drop(listener);
+            no_window::end(&no_window::reason(&error));
         }
     };
+    let failure = Failure::default();
+    let failed = failure.clone();
     application
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
@@ -138,12 +146,13 @@ fn main() {
                     init_saved(files.saved, cx);
                     apply_variables(cx);
                     if gallery {
-                        open_gallery(cx);
+                        open_gallery(failed, cx);
                     } else {
                         ahead.hand_over(cx);
                         // Nobody waits for it. What isn't known yet comes below.
                         init_offer(offers.try_recv().unwrap_or(Offer::Nothing), cx);
-                        let first = open_workbench(&services, files.views, &cache, launch, cx);
+                        let first =
+                            open_workbench(&services, files.views, &cache, launch, failed, cx);
                         if let Some(listener) = listener {
                             open_for_others(listener, first, cx);
                         } else {
@@ -171,6 +180,7 @@ fn main() {
     {
         log::warn!("parts of cancelled uploads stay on their S3 servers");
     }
+    failure.end();
     log::info!("Bex is done");
     logger::flush();
 }
@@ -426,12 +436,13 @@ fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, c
     notices::init(services, cx);
 }
 
-/// Opens the windows of last time. The task ends when the first one is there.
+/// Opens the windows of last time. The task ends when the first one is there. If none comes, Bex ends, and `failed` says why.
 fn open_workbench(
     services: &Services,
     views: Store<FolderViews>,
     cache: &Path,
     launch: LaunchRequest,
+    failed: Failure,
     cx: &mut App,
 ) -> Task<()> {
     init_features(services, views, cache, cx);
@@ -441,6 +452,7 @@ fn open_workbench(
             Ok(window) => window,
             Err(error) => {
                 log::error!("could not open the first window: {error:#}");
+                failed.set(&error);
                 cx.update(|cx| cx.quit());
                 return;
             }
@@ -451,6 +463,7 @@ fn open_workbench(
             .update(cx, |_, window, cx| {
                 window.on_next_frame(|_, _| {
                     perf::mark("first frame");
+                    no_window::a_window_is_here();
                     bex_platform::process::first_frame_is_here();
                 });
                 let storage = std::env::var("BEX_STORAGE").unwrap_or_default();
@@ -481,7 +494,7 @@ fn init_previews(services: &Services, cx: &mut App) {
     );
 }
 
-fn open_gallery(cx: &mut App) {
+fn open_gallery(failed: Failure, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -491,10 +504,18 @@ fn open_gallery(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, |window, cx| {
         // Its menus open in there, as in the real window.
         let overlays = OverlayStack::of(window, cx);
         cx.new(|cx| Gallery::new(window, cx).overlays(overlays))
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok(_) => no_window::a_window_is_here(),
+        Err(error) => {
+            log::error!("could not open the gallery: {error:#}");
+            failed.set(&error);
+            cx.update(|cx| cx.quit());
+        }
     })
     .detach();
 }
