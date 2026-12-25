@@ -98,7 +98,7 @@ measurement.
 - **Folder.** Radio buttons drawn as tabs, in one row that never changes. The folders lie exactly behind each other, so
   only their tabs are seen. The open tab stands 6 pixels higher than the rest and runs into the frame without a seam. The
   others are tucked behind the frame's top edge, which cuts them. The open one is in front, the others lie left over
-  right. On a wide screen the S3 picture is lower than the others, so that folder is shorter.
+  right. The four pictures have one size on a wide screen, and another on a phone, so nothing below the folder moves.
 - **Changing the tab.** Two tabs move, up and down only: the chosen one rises in 0.22 seconds, the one before sinks in
   0.16. The curve is `cubic-bezier(.25, 1, .5, 1)`, softer than `--ease`, which uses up 6 pixels in three frames. The
   frame's colour fades in 0.12 seconds, so that it is there before the tab has settled. Picture and caption change at once.

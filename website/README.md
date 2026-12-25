@@ -49,8 +49,10 @@ it and has the whole address of the page. `public/.nojekyll` tells GitHub to ser
   `apple-touch-icon.png`: the icon on the ground colour of the page, for the home screen of a phone.
 - `img/*.webp`: packed with `cwebp -lossless -z 9`. `folder`, `storage` and `terminal` are `main-window`, `storage`
   and `terminal` of `docs/screenshots`. `s3` is a bucket on a server without a certificate, so that the line about
-  certificates of `docs/screenshots/s3-location.png` is not in it, cut at 1280 by 496. `quick-look` is the Quick Look
-  window of a Bex window of 914 by 738, cut to 826 by 567, so that the file's name is in its title bar.
+  certificates of `docs/screenshots/s3-location.png` is not in it: Bex 0.1.5 in a window of 1280 by 792, cut at 760, just
+  above the status bar, which shows the address of the test server. These four are all 1280 by 760, so that nothing below
+  the window moves when a tab is chosen: keep it so. `quick-look` is the Quick Look window of a Bex window of 914 by 738,
+  cut to 826 by 567, so that the file's name is in its title bar.
 - `img/*-small.webp`: for phones, up to 640 pixels wide. They are captures of their own, of Bex 0.1.3 with its window at
   640, the narrowest it goes, at 100 percent scaling: `folder`, `storage` and `terminal` 680 high, `s3` 707,
   `quick-look` 600. The first four are cut at 652, just above the status bar (that of S3 shows the address of the test
