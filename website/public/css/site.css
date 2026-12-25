@@ -176,6 +176,8 @@ h1 img { width: .92em; }
 .tab:has(:checked) { z-index: 5; transform: none; transition-duration: .22s; }
 /* Up to the next tab, and a little above: a tab that gives way must not slip from under the pointer. */
 .tab input { position: absolute; top: -6px; left: 0; width: calc(100% + var(--gap)); height: calc(100% + 6px); margin: 0; opacity: 0; cursor: inherit; }
+/* The last one takes taps on its slope too. */
+.tab:last-child input { width: calc(100% + var(--slope-width)); }
 .tab:has(:focus-visible) span { outline: 3px solid currentColor; outline-offset: 3px; border-radius: 3px; }
 /* Keys do not wait for motion. */
 .folder:has(.tab :focus-visible) :is(.tab, .sheets) { transition: none; }
@@ -273,7 +275,8 @@ h1 img { width: .92em; }
 
 .look {
   display: grid;
-  grid-template-columns: minmax(350px, 1fr) minmax(0, 826px);
+  /* 410 pixels hold "with Quick Look" at its largest. */
+  grid-template-columns: minmax(clamp(350px, 33.5vw, 410px), 1fr) minmax(0, 826px);
   align-items: center;
   gap: 48px;
   padding-block: var(--room);
@@ -386,6 +389,8 @@ footer a { display: inline-block; padding-block: 10px; }
   .links { gap: 4px 10px; }
   .last { --tab: min(2.75rem, 46px); }
   .folder { --tab: calc(min(2.75rem, 46px) + var(--tuck)); }
+  /* Three lines. */
+  .sheet figcaption { min-height: calc(4.2em + 22px); }
   .button { padding-inline: 16px; }
   .speed dl div { flex-wrap: wrap; gap: 0 24px; }
   .tab { min-width: 2.75rem; padding: 0 4px 0 14px; font-size: min(.875rem, 4.4vw); }

@@ -73,7 +73,8 @@ that the four never pass the end of the folder; 40em (640) phone.
 it is seen with its tabs, its buttons and all its columns. Never a piece cut out of the wide window: that reads as a
 page that is broken. For the same reason both folders are as wide as the screen, 5 pixels of the frame beside the window,
 and the first tab, the captions and the text of the end folder begin on the line where all other text begins. All four
-pictures have one height and every caption has the room of two lines, so nothing below moves when the tab changes.
+pictures have one height and every caption has the room of two lines (three up to 350 pixels), so nothing below moves
+when the tab changes.
 `--room` is 56 pixels. The words stand over the bars. In the end folder a thin line parts the three paragraphs, and the
 steps for Edge, which are for the PC, are folded under "If Edge holds the file back". Without JavaScript they are simply
 there.
@@ -104,7 +105,8 @@ measurement.
   Under a press a closed tab gives way by 2 pixels; where a pointer hovers it rises half-way. Only `transform` and the
   frame's colour are in transitions, so quick taps go on from where the tabs are. Keys move nothing in time, and with
   reduced motion only the colour fades.
-- **Quick Look.** Words beside the picture, on a narrow screen above it. Only Quick Look is told there: no list of other
+- **Quick Look.** Words beside the picture, on a narrow screen above it. The heading breaks before "at a glance" or "with
+  Quick Look", never inside them; the column of words is wide enough for that. Only Quick Look is told there: no list of other
   shortcuts. Space is the one key that is drawn.
 - **Bars.** Drawn from the numbers in `index.html`, 36 pixels thick, Bex and File Explorer touching. Bright up to the
   low end of what was measured, faint up to the high end. They run once when they are first seen (on phones, each row by
