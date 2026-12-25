@@ -934,9 +934,7 @@ impl OfferCard {
                     mark => mark,
                 },
                 Some(match why {
-                    Dead::Gone => {
-                        "Win+E works again after you start bex.exe from a folder on this PC."
-                    }
+                    Dead::Gone => "Win+E works again when bex.exe is in a better place.",
                     Dead::Away => "Bex asks again when bex.exe is in a better place.",
                 }),
             ),
