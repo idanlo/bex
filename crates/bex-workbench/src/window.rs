@@ -59,9 +59,12 @@ pub(crate) fn open(
         window_min_size: Some(size(metrics::WINDOW_MIN_WIDTH, metrics::WINDOW_MIN_HEIGHT)),
         ..WindowOptions::default()
     };
+    bex_settings::perf::mark("asking for the window");
     cx.open_window(options, move |window, cx| {
+        bex_settings::perf::mark("gpui: window made");
         let workbench = cx.new(|cx| Workbench::new(window, cx));
         Workbench::fill(&workbench, &request, window, cx);
+        bex_settings::perf::mark("tabs made");
         workbench
     })
 }
