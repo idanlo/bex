@@ -614,8 +614,29 @@ fn copy_diagnostics(window: &mut Window, cx: &mut App) {
             },
         );
     }
+    text += accessibility(window, cx);
     for lines in &Registry::get(cx).diagnostics {
         text += &lines(cx);
     }
     cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
+}
+
+/// Whether a screen reader or another program asked for the elements of a window that is open now. GPUI draws everything
+/// anew in such a window until it closes, so a Bex that feels slow on one PC only is often explained by this.
+fn accessibility(window: &Window, cx: &mut App) -> &'static str {
+    if !window.is_a11y_enabled() {
+        return "Accessibility off for this run\n";
+    }
+    // This window is on loan and says nothing here.
+    let asked = window.is_a11y_active()
+        || cx.windows().into_iter().any(|other| {
+            other
+                .update(cx, |_, window, _| window.is_a11y_active())
+                .unwrap_or(false)
+        });
+    if asked {
+        "Accessibility asked for by another program\n"
+    } else {
+        "Accessibility not asked for\n"
+    }
 }

@@ -17,6 +17,7 @@
 //! | `BEX_THEME` | `light` or `dark` instead of what the settings say |
 //! | `BEX_LAYOUT` | Instead of the settings, with commas between: `top` or `side`, `collapsed` for side tabs without names, `preview` or `no-preview` for the preview pane, `no-offer` to start without the card of the first start |
 //! | `BEX_NO_BOX` | `1` shows no message box when no window can be opened, for scripts. The log and the exit code 1 say it |
+//! | `BEX_NO_A11Y` | `1` starts Bex without its elements for screen readers and test tools, to measure speed. Such a program makes every picture dearer once it has asked, see `docs/testing/vm.md` |
 //! | `BEX_STORAGE` | A place, for tests: a tab in front shows what takes up space there |
 //!
 //! What a variable asks for holds for this run and is not saved.
@@ -531,7 +532,22 @@ fn open_gallery(failed: Failure, cx: &mut App) {
 #[cfg(windows)]
 fn application() -> anyhow::Result<Application> {
     let platform = gpui_platform_windows::WindowsPlatform::new(false)?;
-    Ok(Application::with_platform(std::rc::Rc::new(platform)))
+    let platform = std::rc::Rc::new(platform);
+    Ok(if without_accessibility() {
+        Application::new_inaccessible(platform)
+    } else {
+        Application::with_platform(platform)
+    })
+}
+
+/// `BEX_NO_A11Y`.
+#[cfg(windows)]
+fn without_accessibility() -> bool {
+    let without = std::env::var_os("BEX_NO_A11Y").is_some_and(|value| value == "1");
+    if without {
+        log::warn!("BEX_NO_A11Y: no screen reader and no test tool can read this Bex");
+    }
+    without
 }
 
 /// For development on the Mac. Bex is a Windows program.
