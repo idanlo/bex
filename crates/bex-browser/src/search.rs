@@ -39,6 +39,9 @@ use walk::{Reading, Rest, Walk, folders_in};
 /// Names that were read longer ago than this answer the next letter at once, and are then compared with the disk:
 /// nobody watches all the folders below.
 const FRESH: Duration = Duration::from_secs(1);
+/// A walk that takes longer than this, as on a server, begins again with the next letter for the same reason. What it
+/// knows so far shows at once.
+const LONG: Duration = Duration::from_secs(3);
 /// The names are kept for this long after the last letter. A search that only stands there keeps its results.
 const KEPT_FOR: Duration = Duration::from_secs(60);
 /// Nobody looks through more. The first letter of a word is in half of the names of a disk.
@@ -53,7 +56,7 @@ pub(crate) struct Search {
     word: Word,
     /// Reads the names, or has read them. One for all words, as long as what it knows is right.
     walk: Option<Walk>,
-    /// The one before it, complete, while `walk` finds out what has changed since.
+    /// The one before it, ended, while `walk` finds out what has changed since.
     before: Option<Walk>,
     /// Bex has changed something since the walk began.
     outdated: Cell<bool>,
@@ -125,16 +128,19 @@ impl Search {
             None => self.before = None,
             Some(walk) => {
                 let standing = walk.standing();
+                let is_old = match standing.since {
+                    Some(since) => since.elapsed() >= FRESH,
+                    None => standing.began.is_some_and(|b| b.elapsed() >= LONG),
+                };
                 if standing.complete {
                     self.before = None;
                 }
-                match standing.since {
-                    Some(since) if since.elapsed() >= FRESH => {
-                        if standing.complete {
-                            self.before = Some(walk);
-                        }
-                    }
-                    _ => self.walk = Some(walk),
+                if !is_old {
+                    self.walk = Some(walk);
+                } else if self.before.is_none() {
+                    // One that is there already knows more than one that isn't complete.
+                    walk.end();
+                    self.before = Some(walk);
                 }
             }
         }

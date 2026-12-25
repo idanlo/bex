@@ -123,6 +123,7 @@ pub(super) struct Walk(Option<Arc<Reading>>);
 /// What a walk reads, for its threads and for whoever looks through it.
 pub(super) struct Reading {
     top: Arc<Location>,
+    began: Instant,
     options: ViewOptions,
     limit: usize,
     cancel: Cancel,
@@ -178,6 +179,8 @@ pub(super) struct Standing {
     pub complete: bool,
     /// Since when nothing has been read. `None` while something is.
     pub since: Option<Instant>,
+    /// Since when some of it is known.
+    pub began: Option<Instant>,
 }
 
 impl Walk {
@@ -191,6 +194,7 @@ impl Walk {
     ) -> Self {
         let reading = Arc::new(Reading {
             top: Arc::new(top),
+            began: Instant::now(),
             options,
             limit,
             cancel: Cancel::new(),
@@ -222,12 +226,22 @@ impl Walk {
             return Standing {
                 complete: false,
                 since: None,
+                began: None,
             };
         };
         let state = reading.state.lock();
         Standing {
             complete: state.is_complete(),
             since: state.ended.filter(|_| state.threads == 0),
+            began: Some(reading.began),
+        }
+    }
+
+    /// Reads nothing more. What it knows stays.
+    pub fn end(&self) {
+        if let Some(reading) = &self.0 {
+            reading.cancel.cancel();
+            reading.wake_all();
         }
     }
 
@@ -447,7 +461,8 @@ impl Reading {
         /// Copying the list of them must not hold up those who read.
         const MANY: usize = 2048;
         let mut state = self.state.lock();
-        while state.parts.len() <= at && state.threads > 0 && !is_over() {
+        let ends = || self.cancel.is_cancelled() || is_over();
+        while state.parts.len() <= at && state.threads > 0 && !ends() {
             self.names.wait(&mut state);
         }
         let more = state.parts.get(at..).unwrap_or_default();

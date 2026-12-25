@@ -336,6 +336,50 @@ fn the_next_letter_sees_what_others_have_done(cx: &mut TestAppContext) {
     panic!("{:?}", f.names());
 }
 
+/// On a server one walk can take minutes, and what it has read first is old by then.
+#[gpui::test]
+fn a_letter_does_not_trust_a_walk_that_takes_long(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        reports(disk);
+        disk.add_dir(&at(r"C:\work\slow"));
+    });
+    let until = |f: &mut Fixture, right: &[&str]| {
+        for _ in 0..4000 {
+            f.frames();
+            let done = f.tab.read_with(&f.cx, |tab, _| {
+                tab.ready().is_some_and(|listing| listing.is_finished())
+            });
+            let mut names = f.shown_names();
+            names.sort();
+            if done && names == right {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("{:?}", f.shown_names());
+    };
+    // One folder doesn't answer.
+    let gate = f.disk.stall(Op::List, 1);
+    f.type_into_box("rep");
+    gate.wait();
+    std::thread::sleep(Duration::from_millis(3100));
+    f.disk.add_file(&at(r"C:\work\slow\report 2.txt"), vec![]);
+    f.disk.add_file(&at(r"C:\work\sub\report 3.txt"), vec![]);
+    let calls = f.disk.calls(Op::List);
+    f.cx.simulate_input("o");
+    let now = [
+        "annual report.txt",
+        "old report.txt",
+        "report 2.txt",
+        "report 3.txt",
+        "report.txt",
+    ];
+    until(&mut f, &now);
+    assert!(f.disk.calls(Op::List) > calls, "it was read again");
+    drop(gate);
+    until(&mut f, &now);
+}
+
 #[gpui::test]
 fn the_next_letter_sees_what_bex_has_done(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", reports);
