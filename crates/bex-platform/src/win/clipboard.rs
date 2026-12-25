@@ -585,7 +585,10 @@ impl Clipboard for WindowsClipboard {
 
     fn content(&self, reply: Reply<Option<Pasted>>) {
         self.worker.post(move || {
-            let best = Open::new(Owner::NONE, WAIT_FOR_CONTENT).and_then(|open| {
+            // Windows says "access denied", which would be taken for the folder's.
+            let open = Open::new(Owner::NONE, WAIT_FOR_CONTENT)
+                .map_err(|_| Error::other("Another program is using the clipboard."));
+            let best = open.and_then(|open| {
                 best_form(has(FILES), |form| {
                     open.get_up_to(number_of(form), MOST_CONTENT)
                 })
