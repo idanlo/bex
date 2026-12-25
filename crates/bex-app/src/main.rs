@@ -111,6 +111,7 @@ fn start(folder: DataFolder) {
         Err(error) => {
             log::error!("cannot start: {error:#}");
             // The next start then needn't wait for this one.
+            #[allow(clippy::drop_non_drop, reason = "it is empty on the Mac")]
             drop(listener);
             no_window::end(&no_window::reason(&error));
         }
