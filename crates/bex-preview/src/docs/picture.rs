@@ -120,20 +120,31 @@ fn reader(bytes: &[u8]) -> Option<ImageReader<Cursor<&[u8]>>> {
 }
 
 /// Whether Windows decodes a JPEG in strips and makes it smaller on the way: a plain photo. A progressive one is unpacked as
-/// a whole, and the colours of one for printing come out differently.
+/// a whole, and so is one that has its colours one after another: that would take more memory than anybody counted. The
+/// colours of one for printing come out differently.
 fn shrinks(jpeg: &[u8]) -> bool {
     let mut at = 2;
+    let mut colours = None;
     loop {
         let Some(&[0xFF, marker, a, b]) = jpeg.get(at..at + 4) else {
             return false;
         };
         match marker {
             0xFF => at += 1,
-            // Its size, and after that how many colours there are.
-            0xC0 | 0xC1 => return matches!(jpeg.get(at + 9), Some(1 | 3)),
+            // The start of the pixels, with how many of the colours are in this part.
+            0xDA => return colours.is_some() && jpeg.get(at + 4).copied() == colours,
+            0xD9 => return false,
             0xC2..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => return false,
-            0xD9 | 0xDA => return false,
-            _ => at += 2 + usize::from(u16::from_be_bytes([a, b])),
+            _ => {
+                // Its size, and after that how many colours there are.
+                if matches!(marker, 0xC0 | 0xC1) {
+                    colours = jpeg.get(at + 9).copied().filter(|n| matches!(n, 1 | 3));
+                    if colours.is_none() {
+                        return false;
+                    }
+                }
+                at += 2 + usize::from(u16::from_be_bytes([a, b]));
+            }
         }
     }
 }
@@ -262,7 +273,14 @@ pub mod tests {
         let mut print = plain.clone();
         print[at + 9] = 4;
         assert!(!shrinks(&print));
-        for len in 0..at + 9 {
+        // One colour after another.
+        let start = plain.windows(2).position(|two| two == [0xFF, 0xDA]);
+        let start = start.unwrap();
+        let mut apart = plain.clone();
+        assert_eq!(apart[start + 4], 3);
+        apart[start + 4] = 1;
+        assert!(!shrinks(&apart));
+        for len in 0..start + 5 {
             assert!(!shrinks(&plain[..len]));
         }
     }
