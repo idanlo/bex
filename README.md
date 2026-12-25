@@ -49,10 +49,10 @@ versions took turns on the same Windows 11 virtual machine:
 
 The network drives were on test machines too, with a delay of a thousandth of a second added to each answer. With Windows'
 file memory emptied, as after a restart, the empty window came after 0.6 to 0.8 instead of 1.1 to 1.5 seconds, but Home was
-not reliably complete any sooner: about 2 seconds in both versions. Small folders, the first look at a PDF or a photo,
+not reliably complete any sooner: after 1.7 to 2.0 seconds, against 1.4 to 2.0 with 0.1.5. Small folders, the first look at a PDF or a photo,
 copying on the PC's own drive, and copying many files into one single folder of a network drive are as fast as in 0.1.5.
-Most lines were measured with builds from shortly before the finished one. What the speed costs is under
-[Known problems](#known-problems).
+All lines were measured with builds from shortly before the finished one, and none of them on Windows 10, on a spinning disk
+or with a real file server. What the speed costs is under [Known problems](#known-problems).
 
 **Beside File Explorer,** with an older version of Bex: the same folder of 100,000 files, on the same Windows 11 virtual
 machine, measured on 24 December 2026:
@@ -425,6 +425,8 @@ These can cost you a file or a change:
   find empty ones, compare the sizes; a file of zeros shows only when you open it. Version 0.1.5 has this fault too, but
   0.1.6 writes more small files at once, so a break hits more of them: 26 files in 11 breaks in our test, against 3 files
   in 9.
+- **If you change a setting or the sort order and sign out or shut the PC down in the same moment,** that change can be
+  lost. Bex writes it down a moment later.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -433,7 +435,10 @@ These can cost you a file or a change:
 These are only in the way:
 
 - **The speed of 0.1.6 costs memory:** about 100 MB instead of 77 after some use in our test. While a search is open it is
-  about 85 MB instead of 50 on drive C:, and 62 instead of 45 on a network drive.
+  about 85 MB instead of 50 on drive C:, and 62 instead of 45 on a network drive. While you go quickly through many
+  documents with pictures it can be about 240 MB instead of 162 for a moment (measured once).
+- **If you hold Down over large Word files on a network drive,** Bex can read more from it than 0.1.5 did: 29 to 43 MB
+  instead of 23 for 15 files of 22 MB.
 - **A few things come a little later than in 0.1.5:** letters typed very fast into a search of drive C: (after about 0.06
   instead of 0.02 seconds), the last photo of 24 megapixels after a held Down key (0.06 instead of 0.02), and the icons of
   programs on a network drive.
@@ -441,7 +446,8 @@ These are only in the way:
   something inside that folder yourself.
 - **The preview asks before it loads a large file:** above 128 MB on this PC and on network drives, and in S3 above 8 MB, or
   64 MB for PowerPoint. "Preview anyway" shows it. PowerPoint files, texts and archives on this PC and on network drives
-  have no such limit. A PDF on a network drive that Windows can't open asks above 64 MB already.
+  have no such limit. A PDF on a network drive that Windows can't open asks above 64 MB already. On
+  this PC a Word file counts without its pictures.
 - **When a Word or Markdown file is saved again while you look at it,** the preview can jump to its beginning. At the end of
   a log that grows, the preview stays where you are and does not run along. In a long text that grows, the pane can be
   empty for a moment.
@@ -452,6 +458,10 @@ These are only in the way:
 - **If you press Delete twice,** Bex can say that there was a problem, although the file is in the Recycle Bin as it should
   be.
 - **While Bex asks what to do because a drive is full,** the status bar still shows the free space from before the copy.
+- **If you stop a copy or move right after it began,** the total in the message can be too small, for example "Stopped after
+  3 of 406 items" when there were 526. The number of finished items is right.
+- **"This file is open in another program" stays in the preview** after that program has closed the file. Select another
+  file and come back.
 - **If the animations of Windows are switched on or off** while Bex is open, it notices only at its next start.
 - **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
