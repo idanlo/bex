@@ -4,11 +4,12 @@
 use std::{
     cell::Cell,
     ffi::c_void,
+    sync::atomic::{AtomicIsize, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
 use bex_platform::{Owner, process};
-use bex_settings::DataFolder;
+use bex_settings::{DataFolder, perf};
 use bex_ui::{ThemeChoice, ThemeMode};
 use bex_workbench::Workbench;
 use gpui::{App, Bounds, DevicePixels, Hsla, point, size};
@@ -33,10 +34,12 @@ use windows::{
         System::{
             LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
-            Threading::{GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW},
+            Threading::{GetCurrentProcessId, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW},
         },
         UI::{
-            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            Accessibility::{
+                HCF_HIGHCONTRASTON, HIGHCONTRASTW, HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
+            },
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::*,
         },
@@ -61,6 +64,8 @@ const NEVER: u32 = WM_APP + 1;
 /// How far it is. It is locked for a single call to Windows at most, also by the main thread.
 static STAGE: Mutex<Stage> = Mutex::new(Stage::None);
 static OVER: Condvar = Condvar::new();
+/// The real window, as soon as it is made.
+static REAL: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -119,14 +124,14 @@ pub fn follow(cx: &mut App) {
         if real == Owner::NONE {
             return;
         }
+        REAL.store(real.0, Relaxed);
         // The window is on the screen already, as far as anybody can see. It must not open once more.
         set_transitions(hwnd(real.0), false);
         window.on_next_frame(move |_, cx| {
             // GPUI draws and shows the window right after this, and only then are other tasks run.
             cx.spawn(async move |_| {
-                // The real one covers it already. While both can be seen, so can both shadows, one on the other. Its own
-                // thread may take a moment to destroy it.
-                set(hwnd(early), DWMWA_CLOAK, BOOL::from(true)).ok();
+                // In case Windows didn't tell it: see `Shown`.
+                hide(hwnd(early));
                 // SAFETY: only numbers are sent. A window that is gone is an error.
                 let told = unsafe {
                     PostMessageW(Some(hwnd(early)), SHOWN, WPARAM(real.0 as usize), LPARAM(0))
@@ -190,6 +195,8 @@ fn stand_in(folder: &DataFolder) -> Result<Option<String>> {
         mica: !plan.solid && bex_platform::Services::new().system.no_mica().is_none(),
     };
     let window = Early::new(&plan, look)?;
+    EARLY.set(window.0);
+    let _shown = Shown::listen();
     window.paint(&plan, look)?;
     {
         let mut stage = STAGE.lock();
@@ -199,6 +206,7 @@ fn stand_in(folder: &DataFolder) -> Result<Option<String>> {
         window.set(DWMWA_CLOAK, false)?;
         *stage = Stage::Here(window.0.0 as isize);
     }
+    perf::mark("early window");
     let since = process::age();
     let real = window.wait();
     let same = real.is_none_or(|real| window.stands_like(real));
@@ -344,9 +352,63 @@ fn set_transitions(window: HWND, on: bool) {
     }
 }
 
+/// Takes it off the screen. The real window covers it already, but while both can be seen, so can both shadows, one on
+/// the other.
+fn hide(early: HWND) {
+    set(early, DWMWA_CLOAK, BOOL::from(true)).ok();
+}
+
 thread_local! {
     /// What is left of the frame above the client area.
     static TOP: Cell<i32> = const { Cell::new(0) };
+    static EARLY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// Has Windows tell this thread when the real window comes to the screen.
+///
+/// The main thread is still in `ShowWindow` then, with everything that Windows and other programs do in there: a second
+/// and more after the PC was turned on. Only after that can it say so itself.
+struct Shown(HWINEVENTHOOK);
+
+impl Shown {
+    fn listen() -> Self {
+        // SAFETY: only windows of this process, and the procedure stays. It is called while this thread waits for
+        // messages.
+        Self(unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(shown),
+                GetCurrentProcessId(),
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        })
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: made by this thread, and not yet given back.
+            let _ = unsafe { UnhookWinEvent(self.0) };
+        }
+    }
+}
+
+unsafe extern "system" fn shown(
+    _: HWINEVENTHOOK,
+    _: u32,
+    window: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if object == OBJID_WINDOW.0 && window.0 as isize == REAL.load(Relaxed) {
+        hide(EARLY.get());
+    }
 }
 
 /// Destroyed when dropped, on the thread that made it.
