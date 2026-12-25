@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(ahead, (Cost::Heavy, 1, HEAD));
         // It is too large in any case.
         let strict = Rules {
-            largest_share: 1 << 20,
+            largest_local: 1 << 20,
             ..Rules::default()
         };
         assert_eq!(examined(17 << 20, Reach::Share, rests, &strict), head);

@@ -205,6 +205,7 @@ pub fn pdf_thread(bytes: Vec<u8>, windows_fonts: FontResolverFn, incomplete: Arc
 **Limits.**
 
 - hayro wants the whole file in memory. Above 128 MB, and for large S3 objects, use `Windows.Data.Pdf`, which reads through a random-access stream.
+- `Windows.Data.Pdf` and passwords **[measured]** (25 Dec 2026, Windows 11 24H2; 20 small files: RC4 of 40 and 128 bits, AES-128, AES-256 of revisions 5 and 6, each with no password to open it, a plain one, one with "ö" and one in Hebrew): where it says "wrong password", hayro says the same, with and without a password. AES-256 of revision 6 (PDF 2.0) it can't open at all, also when no password is needed, and answers 0x80048040; hayro opens those.
 - hayro can't be cancelled inside a page, and `RenderCache` can't be emptied. Drop the document thread when the selection changes, and see the watchdog in 8.4.
 
 ## 5. Office
@@ -624,7 +625,7 @@ At the default pane size that's about 30 images, enough to go back and forth thr
 | | Local | Network share | OneDrive placeholder | S3 |
 | --- | --- | --- | --- | --- |
 | Quick tier | Shell cache | Shell cache | Shell cache | First 64 KiB |
-| Full tier | Yes | Yes, up to 64 MB; of a tar at most 16 MB | **Only on click**: reading downloads the file | Up to 8 MB, otherwise "Load preview (120 MB)" |
+| Full tier | Yes | Yes, up to the same limit as local, 128 MB; of a tar at most 16 MB | **Only on click**: reading downloads the file | Up to 8 MB, a PowerPoint file up to 64 MB, otherwise "Preview anyway" |
 | Prefetch | Yes | No | No | No |
 
 Check `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` and `FILE_ATTRIBUTE_OFFLINE` in the listing data before opening anything.
