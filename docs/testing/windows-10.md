@@ -90,7 +90,7 @@ at the top is 2 and 23, the pins are 24 to 27, Windows+E is 28 and 29, and S3 is
 | 38 | If the tab says "Can't make a secure connection": press "Copy details" on that page | "The server ended it" or "Windows says" has a reason, and there is no button to trust anything | The pane at the left says "Not trusted" for it |
 
 **How long the first start takes, and why.** Before Windows runs a program it has never seen, it asks Microsoft's servers
-about it, and without internet it waits. On our Windows 11 test PCs that was 24 to 80 seconds, from four waits
+about it, and without internet it waits. On our Windows 11 test PCs that was 24 to 80 seconds, from five waits
 ([first-start-warning.md, section 11](../research/first-start-warning.md#11-the-wait-at-the-first-start)). Which of them
 Windows 10 has, nobody has seen: "Expected" below is reasoned from Microsoft's pages. The steps take ten minutes. They matter
 most on a PC **without** internet, and are useful on any. Ask IT first: they make three copies of `bex.exe` that Windows has not
@@ -120,19 +120,20 @@ it, do steps 39, 44 and 45 with a freshly downloaded `bex.exe` and a watch.
 
 | | Do this | Expected on Windows 10 | It says something else |
 | --- | --- | --- | --- |
-| 39 | `foreach ($n in 'wdcp.microsoft.com', 'checkappexec.microsoft.com') { $w = [Diagnostics.Stopwatch]::StartNew(); $r = Test-NetConnection $n -Port 443; "{0}: name found {1}, connected {2}, {3:N0} s" -f $n, [bool]$r.RemoteAddress, $r.TcpTestSucceeded, $w.Elapsed.TotalSeconds }` | Connected: the PC has internet, and all waits below should be short. Name not found, at once: short too. Not connected after 20 to 30 seconds: the waits below should be there | Name found, and not connected within a few seconds: the network refuses. In our test that waited as long. Write down all lines |
+| 39 | `foreach ($n in 'wdcp.microsoft.com', 'wdcpalt.microsoft.com', 'checkappexec.microsoft.com', 'sfdataservice.microsoft.com') { $w = [Diagnostics.Stopwatch]::StartNew(); $r = Test-NetConnection $n -Port 443; "{0}: name found {1}, connected {2}, {3:N0} s" -f $n, [bool]$r.RemoteAddress, $r.TcpTestSucceeded, $w.Elapsed.TotalSeconds }` | Connected: the PC has internet, and all waits below should be short. Name not found, at once: short too. Not connected after 20 to 30 seconds: the waits below should be there | Name found, and not connected within a few seconds: the network refuses. Then the waits around the blue window (steps 44 and 45) should be short, and step 42 still waits. Name not found, but only after several seconds: the name server doesn't answer, and the waits may differ from start to start. Write down all lines |
 | 40 | `Get-MpComputerStatus \| Select-Object AMRunningMode, RealTimeProtectionEnabled; Get-MpPreference \| Select-Object MAPSReporting` | `Normal`, `True`, and `2` (cloud protection on) | Another mode, or an error: another antivirus does the work, and its waits are its own. Note its name from Windows Security. `0`: cloud protection is off, so step 42 should not wait |
 | 41 | `New-Bex one; Start-Bex one` and, after closing Bex, `Start-Bex one` again | 1 to 2 seconds, then almost nothing. Windows 10 has no Smart App Control, which was the 24 seconds on our PCs | 8 seconds or more: Windows 10, or the antivirus, has a wait that we don't know. This is the most important answer on this page |
 | 42 | `New-Bex two 3; Start-Bex two` | Without internet about 10 seconds more than step 41: Defender's check of downloaded files. Perhaps a small notice "Security scan required" | No difference to step 41: Defender doesn't hold it here |
 | 43 | Close Bex, `Start-Bex two` again | Almost nothing: Defender asks once per file | It waits again |
-| 44 | Close Bex. `New-Bex three 3; explorer $to`. **Double-click** `three` in that window and start a watch. When a blue window comes, note the time, press **Run** at once, and note when Bex is there. (If it says "Windows protected your PC": More info, Run anyway) | Without internet, where step 39 took 20 to 30 seconds: about 20 seconds to the blue window, and 30 after Run. Ours: 22 and 55, with the 24 of Windows 11 in it | No blue window: note that too, and what comes instead |
-| 45 | Close Bex, double-click `three` once more, with the watch | The blue window and its waits again, without Defender's 10 seconds: about 20 before it and 20 after Run | It starts at once: then Windows 10 remembers the answer, and Windows 11 doesn't |
+| 44 | Close Bex. `New-Bex three 3; explorer $to`. **Double-click** `three` in that window and start a watch. When a blue window comes, note the time, press **Run** at once, and note when Bex is there. (If it says "Windows protected your PC": More info, Run anyway) | Without internet, where step 39 took 20 to 30 seconds: about 20 seconds to the blue window, and 30 after Run. Ours: 22 and 60, with the 24 of Windows 11 in it | No blue window: note that too, and what comes instead |
+| 45 | Close Bex, double-click `three` once more, with the watch | The blue window and its waits again, without Defender's 10 seconds: about 20 before it and 20 after Run. The 20 after Run are a question to `sfdataservice.microsoft.com`, and nobody knows whether Windows 10 asks it | It starts at once: then Windows 10 remembers the answer, and Windows 11 doesn't |
 | 46 | Close Bex. In that folder right-click `three`, Properties, tick "Unblock", OK, and double-click it | It starts at once, without a question | It still asks or waits. If there is no "Unblock", IT has hidden it |
 
-At the end close Bex, and run `Remove-Item $to -Recurse`. If Bex offered to open with Win+E, "Not now" was the right answer:
+At the end close Bex, and run `Remove-Item $to -Recurse`. If it says that a file is in use, a copy still runs: end `one`, `two` and
+`three` in the Task Manager and run it again. If Bex offered to open with Win+E, "Not now" was the right answer:
 these copies are gone now.
 
-If IT tries what [the README](../../README.md#getting-it) says about the name server, on one PC: do steps 39, 42 and 44 again
+If IT tries what [the README](../../README.md#getting-it) says about the name server, on one PC: restart that PC, then do steps 39, 42 and 44 again
 with new names in place of `two` and `three`. Expected: a few seconds each.
 
 **Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on

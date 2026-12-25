@@ -17,7 +17,7 @@ blue window asks whether they want to run it.
 5. So the smoothest way we saw is both together: the page offers the zip, and IT sets the policy. Then neither Edge nor
    Windows said anything. Without IT the zip works too, if each person unblocks it **before** unpacking it.
 6. The mark also costs time. On a PC whose network swallows what is sent to Microsoft, the first double-click on a marked
-   `bex.exe` took 80 seconds until Bex was there, and the second 54. Section 11 has every measurement, and what ends the
+   `bex.exe` took 80 seconds until Bex was there, and the second 47. Section 11 has every measurement, and what ends the
    waits. It was measured later than the rest of this note, with version 0.1.5.
 
 ## What this rests on
@@ -615,11 +615,14 @@ program it has never seen, it asks Microsoft's servers about it, and without
 internet it waits for an answer that never comes. Bex can't show anything then,
 because Windows has not started it yet. Wait, and do not click again.
 
-In our tests on Windows 11 it took 1 to 4 seconds with internet. Without internet
+In our tests on Windows 11 it took 1 to 2 seconds with internet, and about 6 for
+a file that was not unblocked, with Windows' question in between. Without internet
 it took 24 seconds for an unblocked bex.exe. For one that was not unblocked it
-took 80 seconds: 22 of nothing, then Windows' blue window, and after "Run" 55 more
-of nothing. The second start of that file took 54 seconds. So unblock it first,
-as in step 1. An unblocked file starts at once from the second time on.
+took about 80 seconds: 22 of nothing, then Windows' blue window, and after "Run"
+almost a minute of nothing. The second start of that file took 47 seconds. So
+unblock it first, as in step 1. An unblocked file starts at once from the second
+time on. If nothing has come after about two minutes, look in the Task Manager for
+bex.exe. If it is not there, start it once more, or ask your IT department.
 
 On a PC that your company manages, and on Windows 10, we expect less: no wait for
 an unblocked file. We have not seen either. The README on the web page of Bex says
@@ -628,7 +631,7 @@ how to test it, and what your IT department can do.
 
 ## 11. The wait at the first start
 
-Measured on 25 December 2026, between about 10:00 and 11:50. The question here is not what Windows asks but how long
+Measured on 25 December 2026, between about 10:00 and 11:50, and again between 15:30 and 16:45. The question here is not what Windows asks but how long
 nothing shows. The answer in one sentence: **Windows waits for Microsoft's servers before it lets the process exist.** It is
 not Bex, whose `main` runs about 30 ms after that, and only to a small part the work of a virus scan.
 
@@ -643,18 +646,20 @@ not Bex, whose `main` runs about 30 ms after that, and only to a small part the 
 - **Without internet** means one of three things, and they behave very differently. *Packets dropped*: names are found, and
   nothing that is sent gets an answer; a connection attempt gives up after 21 s. *No such name*: the name server says at
   once that the name does not exist (NXDOMAIN). *Refused*: the name leads to a place that nobody serves; it was imitated with
-  a port of the PC itself, and the refusal was not checked separately.
-- **Who:** two engineers, one after the other. [P] and [M] in the tables say which. Runs before the network adapter was
+  a port of the PC itself. A firewall that really sends a rejection was not tried.
+- **Who:** four engineers, one after the other: [P], [M], [R] and [F] in the tables. For [F] a program pressed Run, within one to
+  two seconds. Runs before the network adapter was
   restarted were thrown away, because Defender's open connection had survived the cut.
 
-The report is `start-first-start.json` in `~/.cache/bex/qa/reports`, and the scripts are in
-`~/.cache/bex/out/start-kit/first-start`. Neither is in the repository.
+The report of [P] and [M] is `start-first-start.json` in `~/.cache/bex/qa/reports`, that of [R] `fast-words-review.json`. The scripts
+are in `~/.cache/bex/out`: `start-kit/first-start`, `fast-review-words` and, for [F], `fast-repair-words`. Neither is in the repository.
 
-### The four waits
+### The five waits
 
 | Wait | How long, packets dropped | For which files | How often | Where it exists |
 | --- | --- | --- | --- | --- |
-| **SmartScreen** (`checkappexec.microsoft.com`) | About 21 s before the blue window, and about 21 s again after Run | Marked as internet, started by double-click | **At every start** | Windows 10 and 11 (Windows 10 documented, not seen) |
+| **SmartScreen**, before its window (`checkappexec.microsoft.com`, asked by `smartscreen.exe`) | About 21 s | Marked as internet, started by double-click | **At every start** | Windows 10 and 11 (Windows 10 documented, not seen) |
+| **After Run** (`sfdataservice.microsoft.com`, asked by the program that starts the file, so by Explorer after a double-click) | About 21 s | The same | **At every start** | Seen in Windows 11 24H2. Whether Windows 10 has it, we don't know: we found no page of Microsoft's that names the address |
 | **Smart App Control** | 24.3 s: three questions of 8.0 s each | Every program file without a trusted public signature, marked or not | Once per file | Windows 11 only, and off on PCs in enterprise management (documented) |
 | **Defender's cloud check** (`wdcp.microsoft.com`, `wdcpalt.microsoft.com`) | 10.6 s. Windows shows a small notice, "Security scan required … could take up to 10 seconds" | Any mark: `ZoneId` 1, 2 or 3 | Once per file | Windows 10 and 11 with Defender (Windows 10 documented, not seen) |
 | **Defender's own scan** | About 1 s for 45 MB, growing with size: 10 to 15 ms per MB with the cloud switched off, 20 to 30 ms with internet. This one is work, not waiting | Every new file | Once per file | The same |
@@ -701,7 +706,7 @@ three scans of 10.8 to 10.9 s in the same time, 8 s apart, and only 2 to 3 s of 
 | Cloud protection off: 47 KB; 25 MB; `bex.exe` and 100 MB | 3 each [P] | 0.1 s; 0.3 to 0.5 s; 1.5 to 2.2 s |
 | A new unsigned DLL, when it is loaded, also in an excluded folder | 3 [M] | 8.0 to 8.1 s each |
 
-### C. How the network says no [M]
+### C. How the network says no: started by a script, without SmartScreen [M]
 
 Three rounds, the first two rows in turns.
 
@@ -711,7 +716,11 @@ Three rounds, the first two rows in turns.
 | No such name | 0.98 to 1.46 s | 1.6 to 2.4 s | 0.1 s |
 | The name server does not answer at all [P, 3 starts] | 20.4, 1.4 and 13.3 s | Not tried | Not tried |
 
-"No such name" was said about every name, by a small name server written for the test, and not only about Microsoft's three.
+"No such name" was said about every name, by a small name server written for the test, and not only about Microsoft's names.
+
+Other answers of the name server, for a marked file, in turns [R]: `REFUSED` 2.0 to 2.1 s, "no such name" 1.7 to 2.2 s, "the name
+exists but has no address" 1.8 to 2.2 s, `SERVFAIL` 2.1 to 2.5 s (three starts each), against 35.6 s with packets dropped (one).
+So any answer that comes at once and has no address ends the waits.
 
 ### D. A real double-click [M]
 
@@ -724,8 +733,40 @@ Three rounds, the first two rows in turns.
 | No such name, new file | 0.8 s | **4.2 s** |
 
 An earlier try at the first case had the blue window at 22 s and was cut off by the script. In the second case the network
-came back 6 s before Bex appeared, so its 54 s may be a little too short. Pictures, outside the repository:
+came back 6 s before Bex appeared, and about 10 s of its 54 are the late click. Pictures, outside the repository:
 `shots/start/first-start/1-smartscreen-and-defender-scan-notice.jpg` and `2-after-run-nothing-for-the-rest.jpg`.
+
+**The same again, with Run pressed at once [F].** Every start from a fresh process, one run each, on a Mac that was busier than
+before (load 20 to 58), so the short times are longer than they would be on a quiet one. Seconds until the blue window, and until
+Bex's window:
+
+| Network | First start: blue window | Bex | Second start: blue window | Bex |
+| --- | --- | --- | --- | --- |
+| Internet (two runs) | 0.9, 1.0 | **6.2, 6.2** | 1.0, 1.0 | **4.3, 5.3** |
+| Packets dropped | 22.4 | **83.2** | 22.3 | **47.2** |
+| Refused | 3.0 | **42.5** | 3.7 | **11.1** |
+| Four names: no such name | 1.9 | **9.6** | 0.9 | **3.9** |
+| Four names: `REFUSED` | 2.6 | **11.1** | 4.0 | **8.2** |
+| Four names: exists, no address | 1.6 | **12.4** | 1.8 | **6.2** |
+| Four names: `SERVFAIL` | 1.8 | **7.9** | 0.9 | **5.4** |
+| Four names: no such name, started by Explorer | 2.1 | **9.4** | 1.9 | **6.1** |
+| Three names only, without `sfdataservice`: no such name (two runs) | 1.0, 0.8 | **28.3, 27.2** | 1.1 | **24.2** |
+| Three names only: `REFUSED` | 1.1 | **28.0** | 0.9 | **24.8** |
+| Three names only: `SERVFAIL` | 1.3 | **29.5** | Not run | |
+
+For "four names" and "three names" every other name led to an address that never answers, as in a network that drops packets.
+"Refused" means the connection was refused, for all names. [R] had the blue window after 3.8 and 2.7 s with a refused
+connection, against 22.4 s with packets dropped. With packets dropped and the start through Explorer, a third start took 35.4 s,
+with only 8 s after Run instead of 22; why is not known.
+
+**The fourth name.** The first version of this section said that SmartScreen asks its own server again after Run. It does not:
+in that time the program that starts the file asks for `sfdataservice.microsoft.com` and tries to connect there (seen in the list
+of names asked for, and in the list of open connections with their processes, for PowerShell and for Explorer). The test of
+the morning had said "no such name" about every name and so could not show it.
+
+**A program keeps the old address.** After the name server had begun to say "no such name", a PowerShell that had been running
+before still waited 22 s after Run, a minute and a half later. Explorer starts what people double-click, and it runs since the
+sign-in. So after a change at the name server, restart the PC before judging it.
 
 ### E. A public signature, packets dropped [M]
 
@@ -741,17 +782,18 @@ the same file with the signature removed. The times are until the start was allo
 
 | Measure | Ends | Leaves | How sure |
 | --- | --- | --- | --- |
-| **No mark on the file** (unblocked before the first start, or the page in Local intranet) | SmartScreen's 2 × 21 s at every start, and Defender's 10.6 s | Smart App Control's 24 s, once per file | Files without a mark were measured. The download with the policy was not repeated for this |
-| **The name server says "no such name"** for `wdcp.microsoft.com`, `wdcpalt.microsoft.com` and `checkappexec.microsoft.com`. Only for PCs without internet: elsewhere it takes cloud protection away | 79.7 to 4.2 s by double-click; 24.4 to 1.0-1.5 s without a mark; 35 to 1.6-2.4 s with one | The blue window itself | Measured, for all names at once. That later starts of a marked file get about 42 s faster is our conclusion |
-| **Defender's cloud protection off** | 24 s and 10.6 s, down to 0.5-0.7 s | SmartScreen | Measured with Defender's local setting (`MAPSReporting` 0), not with the group policy. Weakens the PC wherever it does have internet |
-| **Bex's folder excluded in Defender** | The 10.6 s | The 24 s, and SmartScreen by our conclusion | Two starts |
+| **No mark on the file** (unblocked before the first start, or the page in Local intranet) | The two waits of 21 s around the blue window at every start, and Defender's 10.6 s | Smart App Control's 24 s, once per file | Files without a mark were measured. The download with the policy was not repeated for this |
+| **The name server gives a quick answer without an address** for all four: `wdcp.microsoft.com`, `wdcpalt.microsoft.com`, `checkappexec.microsoft.com`, `sfdataservice.microsoft.com`. "No such name", `REFUSED`, `SERVFAIL` and "exists, no address" all worked. Only for PCs without internet: elsewhere it takes cloud protection away | By double-click about 80 s down to 8 to 12 s (4.2 s on a quieter Mac), and the second start from 47 to 4 to 8 s; by script 24.4 to 1.0-1.5 s without a mark, 35 to 1.6-2.5 s with one | The blue window itself | Measured with a small name server of our own, one double-click for each answer |
+| **The firewall refuses the connection** instead of dropping it | Most of the two waits around the blue window: 47 to 11 s at the second start, about 80 to 43 s at the first | Smart App Control and Defender (24 s without a mark, 33 to 34 s with one) | One double-click each, imitated |
+| **Defender's cloud protection off** | 24 s and 10.6 s, down to 0.5-0.7 s | The two waits around the blue window | Measured with Defender's local setting (`MAPSReporting` 0), not with the group policy. Weakens the PC wherever it does have internet |
+| **Bex's folder excluded in Defender** | The 10.6 s | The 24 s, and by our conclusion the two around the blue window | Two starts |
 | **A public signature** | The 24 s, probably also the 10.6 s | Probably the blue window and its waits | Seen with `plink.exe`. The 10.6 s may depend on a well-known signer. A PC that never had internet may lack the root certificate |
 
 **Trusted sites (value `2`) are second best here.** They end the blue window (section 2), but the file keeps a mark, and
 any mark costs the 10.6 s. This is a reason for the value `1`.
 
 **What does not help:** a smaller program (47 KB waits 24 s too), a zip, a share, a certificate that only the PC trusts,
-"block at first sight" off (one start), and a firewall that refuses instead of dropping (as far as it was imitated).
+and "block at first sight" off (one start).
 
 **For Bex itself:** it stays one file. On a PC with Smart App Control and no internet each new unsigned DLL cost another 8 s,
 and each new program 24 s, so a small starter in front of Bex would make the first start slower.
@@ -762,31 +804,41 @@ Reasoned, not seen:
 
 - Smart App Control is off on managed PCs and does not exist in Windows 10. So a file without a mark should start after a
   second or two.
-- A marked one should wait 10.6 s for Defender, and by double-click 2 × 21 s for SmartScreen where the network drops packets.
+- A marked one should wait 10.6 s for Defender, and by double-click 2 × 21 s around the blue window where the network drops packets:
+  about 50 s at the first start and 45 at each later one. Where the network refuses, about 40 of these go: some 20 s at the first
+  start and 10 later. Whether the second 21 s (`sfdataservice`) exist in Windows 10 is not known.
 - 1.5 + 10.6 = 12 s fits the "5 to 12 seconds" that this project wrote until 0.1.5. That is a sum, not an observation.
 - With another antivirus Defender's part should not apply, but that program may have a wait of its own.
 
-**A quick test:** `Test-NetConnection wdcp.microsoft.com -Port 443` in PowerShell. "Name resolution of … failed" at once: the waits
-should be small. "TCP connect to … failed" after 20 to 30 seconds: this PC has the problem. The same words within a few
-seconds: that is the row "Refused" of table C, where the waits stayed. What the command says was looked at on one of the test
-PCs, on a very busy Mac: under a second for a name that does not exist, 26 s for an address that never answers, and 6 s for
-a refused connection. What it means for the waits is our conclusion from table C. `docs/testing/windows-10.md`, steps 39 to 46, has the longer test.
+**A quick test:** `Test-NetConnection wdcp.microsoft.com -Port 443` in PowerShell.
+
+- "Name resolution of … failed" at once: the waits should be small.
+- The same words after several seconds: the name server does not answer, the last row of table C. An unblocked file waited
+  1 to 20 s there.
+- "TCP connect to … failed" after 20 to 30 seconds: this PC has the problem.
+- The same words within a few seconds: the connection is refused. The waits around the blue window should be short, and those
+  of Smart App Control and Defender stay.
+
+What the command says was looked at on the test PCs, on a very busy Mac: at once for a name that does not exist, also for the
+answers `REFUSED` and `SERVFAIL`; 26 s for an address that never answers; and 6 s for a refused connection. The slow name server
+was not tried with this command. What it means for the waits is our conclusion from tables C and D. `docs/testing/windows-10.md`,
+steps 39 to 46, has the longer test.
 
 ### What was not tried
 
 1. Windows 10, an Intel PC, a managed PC or one in a domain, a proxy, another antivirus.
-2. "No such name" for only the three names, and any way of setting it up on a real name server. Two traps, both from
-   documentation: an empty zone named after the host does not say "no such name" but "the name exists and has no address"
-   ([RFC 2308](https://www.rfc-editor.org/rfc/rfc2308), NODATA), and Microsoft's pages on
-   [DNS policies](https://learn.microsoft.com/en-us/windows-server/networking/dns/deploy/dns-policies-overview) do not say which
-   answer `DENY` gives. Their `IGNORE` gives none, which is the slow case.
+2. Any way of setting the answer up on a real name server. Microsoft's page of
+   [Add-DnsServerQueryResolutionPolicy](https://learn.microsoft.com/en-us/powershell/module/dnsserver/add-dnsserverqueryresolutionpolicy)
+   says that `DENY` returns `REFUSED`, and in its list of parameters that it responds with `SERV_FAIL`. Both answers worked with our
+   name server. `IGNORE` gives no answer at all, which is the slow case. An empty zone named after the host says "the name exists
+   and has no address" ([RFC 2308](https://www.rfc-editor.org/rfc/rfc2308), NODATA), which worked too.
 3. The group policy "Join Microsoft MAPS".
 4. `bex.exe` with a public certificate; allowing it by hash or certificate, which as far as we know needs Defender for
    Endpoint.
 5. Smart App Control off, on purpose: it may not be possible to put back. SmartScreen off. Real-time protection off.
 6. The same right after a restart of Windows, and whether a restart or new virus definitions bring the wait back.
 7. Defender's cloud time-out. By Microsoft's page it can only be made longer than 10 s.
-8. A second run of each double-click.
+8. More than one or two runs of each double-click. `sfdataservice.microsoft.com` alone, without the other three.
 
 ### Sources
 
