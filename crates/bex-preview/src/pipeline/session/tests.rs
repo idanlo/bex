@@ -922,6 +922,56 @@ fn lines_come_when_they_are_needed() {
     assert_eq!(stage.session.counters().started, started + 1);
 }
 
+#[test]
+fn a_file_that_was_replaced_is_loaded_anew() {
+    use bex_platform::give_way::give_way;
+    let text = |word: &str| -> String { (0..100_000).map(|n| format!("{word} {n}\n")).collect() };
+    let mut stage = Stage::new();
+    let item = stage.file_with("a.txt", text("old").as_bytes());
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    stage.settle();
+    let line = |stage: &Stage, n: u64| match stage.session.view().preview {
+        Some(Preview::Text(doc)) => doc.lines(n..n + 1)[0].as_ref().map(|l| l.text.to_string()),
+        _ => panic!("no text"),
+    };
+    assert_eq!(line(&stage, 0).as_deref(), Some("old 0"));
+
+    let path = stage.folder.path().join("a.txt");
+    give_way(|_| fs::write(&path, text("newer")).unwrap());
+    // The rest is not there any more, and the listing doesn't say so yet. Nothing of the new file is taken for the old.
+    stage.session.show_lines(90_000..90_010);
+    stage.settle();
+    assert_eq!(line(&stage, 0).as_deref(), Some("old 0"));
+    // The same item once more, as with any change of the selection, makes no difference.
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.pass(ms(10_000));
+    stage.settle();
+    assert_eq!(line(&stage, 0).as_deref(), Some("newer 0"));
+    stage.session.show_lines(90_000..90_010);
+    stage.settle();
+    assert_eq!(line(&stage, 90_000).as_deref(), Some("newer 90000"));
+}
+
+#[test]
+fn a_file_replaced_while_it_loads_shows_no_error() {
+    use bex_platform::give_way::give_way;
+    let mut stage = Stage::new();
+    let (begun, may_end) = stage.actor.gate("text.bak");
+    stage.show("text.bak");
+    begun.recv_timeout(WAIT).unwrap();
+    let path = stage.folder.path().join("text.bak");
+    give_way(|_| fs::write(&path, "another one").unwrap());
+    may_end.send(()).unwrap();
+    stage.settle();
+    assert!(stage.session.view().preview.is_none());
+    stage.pass(ms(10_000));
+    stage.settle();
+    assert_eq!(
+        (stage.state(), stage.picture()),
+        (State::Ready, Some((300, 300)))
+    );
+}
+
 fn table(stage: &Stage) -> Arc<dyn TableDoc> {
     match stage.session.view().preview {
         Some(Preview::Table(doc)) => doc.clone(),
