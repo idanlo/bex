@@ -63,7 +63,7 @@ With tabs down the side, the title bar and navigation row become one, chrome fal
 | Tabs can run down the side | Top only | Ten or more tabs are readable, and list height is worth more than width |
 | Each tab has the icon of its kind | Folder icon | A terminal, a bucket and a folder must not be confused |
 | Menus and flyouts are opaque | Acrylic | Blur costs GPU time on every frame it is visible, and GPUI's only blur uses an undocumented API |
-| No animation when navigating, selecting, or opening anything by keyboard | Short fades and slides | See section 10 |
+| No animation when navigating, selecting, opening a menu, or opening anything by keyboard | Short fades and slides | See section 10 |
 | Conflicts are one table with a choice per file | A dialog, then a second dialog of check boxes | One decision, one place, no "let me decide for each file" detour |
 | Tabs have plain bottom corners | Concave corners that flare into the toolbar | The flare is a custom path on every tab for 4 px of effect |
 
@@ -699,17 +699,16 @@ At 125%, 150% and 200%, multiply everything, then round positions to whole devic
 ## 10. Motion
 
 The question for each row is "how often, and what would be lost without it?" Anything done a hundred times a day doesn't move.
+What is done tens of times a day moves barely or not at all. An animation never keeps back what the person asked for.
 
 ### What moves
 
 | Trigger | What changes | Duration | Easing | Why |
 | --- | --- | --- | --- | --- |
-| Menu or flyout opened with the mouse | Opacity 0 to 1, 4 px from the side of its button or the pointer | `bex-duration-menu-in` 140 ms | `bex-ease-out` | Ties the menu to what was clicked |
-| The same, dismissed by clicking elsewhere | Opacity to 0 | `bex-duration-menu-out` 80 ms | `bex-ease-out` | Leaves without a blink. Input is never blocked while it fades |
-| Tooltip, first one | Opacity 0 to 1, 2 px from the target, after 500 ms of rest | `bex-duration-tooltip-in` 120 ms | `bex-ease-out` | Avoids flicker while the pointer crosses the toolbar |
+| Tooltip, first one | Opacity 0 to 1, 2 px from the target, after the delay below | `bex-duration-tooltip-in` 120 ms | `bex-ease-out` | Nobody asked for it, so it comes softly |
 | Dialog opened with the mouse | Opacity 0 to 1, dialog and smoke together | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The window changes mode. This is rare |
 | Dialog closes with the mouse | Opacity to 0 | `bex-duration-dialog-out` 100 ms | `bex-ease-out` | Faster out than in |
-| Operations flyout opens by itself | Opacity 0 to 1, 8 px up | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving |
+| Operations flyout opens by itself | Opacity 0 to 1, 8 px up | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving. Opened with a click it is there at once |
 | Folder opened in the treemap with the mouse | The folder's rectangle grows to fill the map, labels appear at the end | `bex-duration-drill` 180 ms | `bex-ease-in-out` | Shows that the new map is the inside of that rectangle. The one orchestrated moment |
 | Treemap, back up | The reverse | `bex-duration-drill-out` 140 ms | `bex-ease-in-out` | Same, faster |
 | Card of the first start, only when it comes after the first frame | Opacity 0 to 1, in place. The list has its new height at once | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving. Usually it is in the first frame, and nothing moves |
@@ -727,7 +726,9 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Hover and press on anything | Next frame. The fill changes, nothing scales |
 | Switching, opening or closing a tab | Next frame |
 | Quick Look, palette, address edit, search, rename | Next frame, both ways |
-| Any menu or dialog opened or answered by keyboard | Next frame |
+| Menu, submenu or flyout, opened with the mouse or a key | Complete in its first frame, in its place. It hangs at the pointer or its button, which says well enough where it came from |
+| The same, dismissed by a press elsewhere or a key | Gone in the next frame |
+| Dialog opened or answered by keyboard | Next frame |
 | Card of the first start: answered, undone or closed | Next frame, with the mouse too. The new text is the feedback |
 | Choosing a menu item | The menu disappears at once: the command is the feedback |
 | A second tooltip within 1 second of the last | No delay, no fade |
@@ -736,14 +737,26 @@ The question for each row is "how often, and what would be lost without it?" Any
 | Scrolling | Follows the wheel and thumb directly |
 | Storage map during a scan | Redraws at most twice a second, with no morphing between layouts |
 
+### What waits
+
+These are not animations. The pointer passes over many things on its way, and a wait keeps them from opening by accident.
+
+| Trigger | How long | Why so long |
+| --- | --- | --- |
+| Tooltip, first one | `bex-duration-tooltip-delay` 400 ms on the control | What Windows itself calls resting (`SPI_GETMOUSEHOVERTIME`). Crossing a button takes a fraction of it. With a tooltip showing, or within a second after it, the next one doesn't wait |
+| Tooltip of an item in the list | 1 second | In a list the pointer is always on something |
+| Submenu | `bex-duration-submenu-rest` 120 ms on its item, for opening it and for closing that of another item. A click doesn't wait | Going down a menu passes an item in less |
+| Stopping on another item on the way into an open submenu | `bex-duration-submenu-hold` 200 ms | Closing what the person is about to reach costs more than closing it late |
+
 ### Rules for building it
 
-- **No scale.** The brief asked for menus that grow from 96% to 100%. GPUI can transform icons but not a `div`, at the pinned commit too, so v1 uses opacity plus 4 px. If GPUI gains element transforms, use scale 0.97 to 1 from the button's corner with the same timing.
+- **No scale, and no motion for menus.** The brief asked for menus that grow from 96% to 100%, and 0.1.5 faded them in over 140 ms with 4 px of travel. Measured there, a menu that a right-click opened showed first after 32 ms and was complete only after 171, and one that a key opened was complete in its first frame. A menu is opened up to a hundred times a day, so the mouse gets what the key had.
 - `bex-ease-out` is close enough to GPUI's `ease_out_quint()`: the largest difference is 1.7% of the travel. `bex-ease-in-out` needs a cubic-bezier function; the GPUI guide has one.
-- GPUI has no exit animation. Keep the closing menu for 80 ms, but give up its focus and pointer area on the first frame.
-- Each animated frame renders the view that contains it. Put each menu, tooltip and meter in its own entity.
-- An interrupted animation continues from where it is. A menu or dialog dismissed while it opens fades from the opacity and the place it has reached: `bex_ui::motion::Entrance` remembers them.
-- **Animation effects off** in Windows: read `SPI_GETCLIENTAREAANIMATION` at startup and on `WM_SETTINGCHANGE`, and call `cx.set_reduce_motion(true)`. Every row in the first table then happens at once. The waiting bar becomes a still, full-width bar at 50% opacity.
+- GPUI has no exit animation. Keep the closing dialog for its 100 ms, but give up its focus and pointer area on the first frame.
+- Each animated frame renders the view that contains it. Put each dialog, tooltip and meter in its own entity.
+- An interrupted animation continues from where it is. A dialog dismissed while it opens fades from the opacity it has reached: `bex_ui::motion::Entrance` remembers it.
+- The durations are the constants of `bex_ui::motion`. A test there compares them with these tables, and the gallery lists them.
+- **Animation effects off** in Windows: read `SPI_GETCLIENTAREAANIMATION` at startup and on `WM_SETTINGCHANGE`, and call `cx.set_reduce_motion(true)`. Every row in the first table then happens at once. What waits still waits. The waiting bar becomes a still, full-width bar at 50% opacity.
 - The text caret blinks at `GetCaretBlinkTime` and stops after 5 seconds without input, so an idle window draws nothing.
 
 For comparison, WinUI uses 83, 167 and 250 ms with a `0, 0, 0, 1` curve, and waits 800 ms before a tooltip. **[source]** Bex is faster because these are tools, not transitions.

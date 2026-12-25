@@ -417,7 +417,7 @@ Enabled when:
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
-Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons with labels have a tooltip only when a shortcut exists.
+Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons with labels have a tooltip only when a shortcut exists. The first tooltip comes after the pointer has been on a control for 400 ms. While one shows, and for a second after it, the next control's tooltip is there at once.
 
 ## 10. List and views
 
@@ -527,8 +527,8 @@ View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z)
 
 Tabs are in [section 7](#7-tabs), navigation pane items in [section 8](#8-navigation-pane).
 
-**Working a menu.** Up and Down move and wrap, and pass greyed-out items by. Right or Enter opens a submenu, Left or Esc closes it and leaves the menu open. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 200 ms, or at once with a click. It stays open while the
-pointer crosses toward it. Clicking outside closes the menu, and that click does nothing else. A right-click outside closes it and opens the menu of what is there. In the list of a dropdown, F4 and Alt+Up or Alt+Down close it without changing the choice, as they open it.
+**Working a menu.** Up and Down move and wrap, and pass greyed-out items by. Right or Enter opens a submenu, Left or Esc closes it and leaves the menu open. The first letter of an item chooses it, or moves between items with the same letter. A submenu opens after the pointer rests for 120 ms, or at once with a click. It stays open while the
+pointer crosses toward it. A menu and a submenu are complete in their first frame and gone in the next, see the [design language](design-language.md#10-motion). Clicking outside closes the menu, and that click does nothing else. A right-click outside closes it and opens the menu of what is there. In the list of a dropdown, F4 and Alt+Up or Alt+Down close it without changing the choice, as they open it.
 
 ## 13. File operations
 

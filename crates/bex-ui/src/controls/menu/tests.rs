@@ -557,16 +557,25 @@ fn the_pointer_opens_a_submenu_after_a_moment(cx: &mut TestAppContext) {
     f.open(entries, false);
     f.hover("menu.more");
     assert_eq!(f.highlighted().as_deref(), Some("More"));
-    f.wait(150);
+    f.wait(110);
     assert!(!f.shown("menu.inside"));
-    f.wait(60);
+    f.wait(15);
     assert!(f.shown("menu.inside"));
+    let row = f.cx.debug_bounds("menu.more").expect("its item");
+    let submenu = f.cx.debug_bounds("menu.sub").expect("it is open");
+    f.wait(200);
+    assert_eq!(
+        f.cx.debug_bounds("menu.sub"),
+        Some(submenu),
+        "it is in its place in the first frame"
+    );
+    assert_eq!(submenu.top(), row.top(), "level with its item");
 
     // Straight down it goes to the next item, and the submenu closes a moment later.
     f.hover("menu.last");
     assert_eq!(f.highlighted().as_deref(), Some("Last"));
     assert!(f.shown("menu.inside"));
-    f.wait(210);
+    f.wait(125);
     assert!(!f.shown("menu.inside"));
 
     f.click("menu.more");
@@ -622,7 +631,9 @@ fn the_way_into_a_submenu_may_cross_other_items(cx: &mut TestAppContext) {
     f.move_to(more);
     f.move_to(more + point(px(30.), px(32.)));
     assert_eq!(f.highlighted().as_deref(), Some("More"));
-    f.wait(210);
+    f.wait(190);
+    assert!(f.shown("menu.in3"), "a hand may stop for a moment");
+    f.wait(20);
     assert_eq!(f.highlighted().as_deref(), Some("Next"));
     assert!(!f.shown("menu.in3"));
 }

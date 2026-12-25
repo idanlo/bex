@@ -10,10 +10,10 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation, Icon, IconName,
-    IconSource, Label, Scrollbar, TooltipExt as _, TooltipPlacement, TypeExt as _,
-    focus_ring_shadows, list_text_width, metrics,
-    motion::{self, Side},
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, Elevation,
+    ElevationExt as _, Icon, IconName, IconSource, Label, Scrollbar, TooltipExt as _,
+    TooltipPlacement, TypeExt as _, focus_ring_shadows, list_text_width, metrics,
+    motion::{SUBMENU_HOLD, SUBMENU_REST},
 };
 
 use super::{
@@ -21,10 +21,6 @@ use super::{
     lines::Lines, tidy,
 };
 
-/// How long the pointer rests on an item before its submenu opens, or before the submenu of another item closes.
-const REST: Duration = Duration::from_millis(200);
-/// How far a submenu travels while it fades in, as a menu does.
-const TRAVEL: Pixels = px(4.);
 /// Space between the shapes of two verbs, and beside the name in one.
 const VERB_GAP: Pixels = px(4.);
 const VERB_PADDING: Pixels = px(4.);
@@ -72,9 +68,6 @@ impl Spot {
 struct Submenu {
     at: Spot,
     menu: Entity<Menu>,
-    /// Counts the submenus of this menu, so that each one fades in.
-    serial: usize,
-    by_keyboard: bool,
     _events: Subscription,
 }
 
@@ -98,8 +91,7 @@ impl Global for Presenter {}
 ///
 /// `bex_workbench::show_menu` makes one and puts it above the window; nothing else is needed for a context menu or the
 /// menu of a button. The view handles the pointer and [`MenuKey`], opens its submenus, and emits [`DismissEvent`] when
-/// it wants to go. It draws everything but the shadow of the first menu, which fades in together with the overlay it is
-/// in.
+/// it wants to go. It draws everything but the shadow of the first menu, which belongs to the overlay it is in.
 pub struct Menu {
     name: SharedString,
     entries: Vec<MenuEntry>,
@@ -110,7 +102,6 @@ pub struct Menu {
     highlighted: Option<Spot>,
     highlighted_by: By,
     submenu: Option<Submenu>,
-    opened: usize,
     focus_handle: FocusHandle,
     /// As of this frame.
     has_keyboard: bool,
@@ -158,7 +149,6 @@ impl Menu {
             highlighted: None,
             highlighted_by: By::Start,
             submenu: None,
-            opened: 0,
             focus_handle: cx.focus_handle(),
             has_keyboard: false,
             still: false,
@@ -173,7 +163,7 @@ impl Menu {
         }
     }
 
-    /// It was opened with a key: the first item is highlighted, and whoever shows it does not animate it.
+    /// It was opened with a key: the first item is highlighted.
     pub fn by_keyboard(mut self, by_keyboard: bool) -> Self {
         self.by_keyboard = by_keyboard;
         if by_keyboard {
@@ -525,7 +515,7 @@ impl Menu {
                 let target = submenu.menu.read(cx).inside.bounds();
                 if self.aim.heads_for(at, target) {
                     // It has not arrived, so it may still stop on the way.
-                    self.rest_on(spot, window, cx);
+                    self.rest_on(spot, SUBMENU_HOLD, window, cx);
                     return;
                 }
             }
@@ -548,18 +538,24 @@ impl Menu {
         self.resting = None;
         cx.notify();
         if spot != owner && (owner.is_some() || spot.is_some_and(|spot| self.opens(spot))) {
-            self.rest_on(spot, window, cx);
+            self.rest_on(spot, SUBMENU_REST, window, cx);
         }
     }
 
-    /// Opens and closes submenus when the pointer stays where it is for a moment.
-    fn rest_on(&mut self, spot: Option<Spot>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens and closes submenus when the pointer stays where it is for `moment`.
+    fn rest_on(
+        &mut self,
+        spot: Option<Spot>,
+        moment: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(spot) = spot else {
             self.resting = None;
             return;
         };
         self.resting = Some(cx.spawn_in(window, async move |menu, cx| {
-            cx.background_executor().timer(REST).await;
+            cx.background_executor().timer(moment).await;
             menu.update_in(cx, |menu, window, cx| {
                 menu.resting = None;
                 if menu.submenu.as_ref().is_some_and(|open| open.at != spot) {
@@ -668,7 +664,6 @@ impl Menu {
             window.focus(&focus, cx);
         }
         self.resting = None;
-        self.opened += 1;
         self.aim = Aim::default();
         if let Some(at) = self.pointer {
             self.aim.on_owner(at);
@@ -676,8 +671,6 @@ impl Menu {
         self.submenu = Some(Submenu {
             at,
             menu,
-            serial: self.opened,
-            by_keyboard,
             _events: events,
         });
         cx.notify();
@@ -1090,20 +1083,8 @@ impl Menu {
         );
         let menu = div()
             .rounded(metrics::OVERLAY_CORNER_RADIUS)
+            .elevation(Elevation::Flyout, &theme)
             .child(open.menu.clone());
-        let shadow = Elevation::Flyout.shadows(theme.mode);
-        let menu = if open.by_keyboard {
-            menu.shadow(shadow).into_any_element()
-        } else {
-            motion::fade_in(
-                ("submenu", open.serial),
-                motion::DURATION_MENU_IN,
-                Side::Above,
-                TRAVEL,
-                shadow,
-                menu,
-            )
-        };
         anchored()
             .attach(row, Anchor::TopRight)
             .anchor(Anchor::TopLeft)
