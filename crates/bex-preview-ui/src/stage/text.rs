@@ -154,7 +154,54 @@ impl TextView {
                 Some((line, part)) => (*line, part.start),
                 None => (wrapped.made_for.2, 0),
             },
-            (None, None) => (row.min(self.rows.count), 0),
+            // Below the lines that are there may be more, which nobody has seen.
+            (None, None) => {
+                let known = self.doc.as_ref().map(|doc| doc.line_count().0);
+                (row.min(known.unwrap_or(self.rows.count)), 0)
+            }
+        }
+    }
+
+    /// Makes room for the rows, and says which of them are on the screen. `before` is how many there were when the same text
+    /// was drawn last, and whether the last one was on the screen.
+    fn settle(
+        &mut self,
+        doc: &dyn TextDoc,
+        height: Pixels,
+        room: Size<Pixels>,
+        before: Option<(u64, bool)>,
+    ) -> Range<u64> {
+        self.rows.count = match &self.wrapped {
+            Some(wrapped) => wrapped.rows.len() as u64,
+            None => doc.lines_to_scroll(),
+        };
+        self.rows.height = height;
+        self.rows.around = PADDING_Y * 2.;
+        // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
+        self.rows.view = self.for_lines(room).height;
+        let mut top = self.rows.top();
+        if let Some((had, at_end)) = before
+            && self.rows.count != had
+            && top > 0.
+        {
+            // It was a guess, and now more is known. The bar goes where these lines are, and whoever went to the end is
+            // there. Where one can only go a part at a time, that part is what was asked for, and not all of the file.
+            let to_end = at_end && doc.scrolls_to_end();
+            self.rows.scroll_to(if to_end { f64::MAX } else { top });
+            top = self.rows.top();
+        }
+        let first = top.floor() as u64;
+        first..(first + self.rows.rows_visible().ceil() as u64 + 1).min(self.rows.count.max(1))
+    }
+
+    /// Which lines to ask for, of those on the screen. Nothing is looked for that was not found yet until somebody scrolls:
+    /// there is a file with one line of two gigabytes.
+    fn asked(&mut self, doc: &dyn TextDoc, on_screen: Range<u64>) -> Range<u64> {
+        match doc.line_count() {
+            (known, false) if self.rows.top() <= 0. => {
+                on_screen.start..on_screen.end.min(known.max(on_screen.start + 1))
+            }
+            _ => on_screen,
         }
     }
 
@@ -331,29 +378,13 @@ pub(super) fn render(
     let across = room.width - PADDING_X * 2.;
     let view = &mut stage.text;
     let same = view.doc.as_ref().is_some_and(|old| Arc::ptr_eq(old, &doc));
-    let had = view.rows.count;
-    let at_end = same && view.rows.is_at_end();
+    let before = same.then(|| (view.rows.count, view.rows.is_at_end()));
     view.doc = Some(doc.clone());
     if prose {
         view.wrap(doc.as_ref(), &font, style.size, across, window);
     }
-    view.rows.count = match &view.wrapped {
-        Some(wrapped) => wrapped.rows.len() as u64,
-        None => doc.lines_to_scroll(),
-    };
-    view.rows.height = style.line_height;
-    view.rows.around = PADDING_Y * 2.;
-    // A bar at the bottom has its place under the lines. Once there was a line that needs it, it stays.
-    view.rows.view = view.for_lines(room).height;
-    let mut top = view.rows.top();
-    if same && view.rows.count != had && top > 0. {
-        // It was a guess, and now more is known. The bar goes where these lines are, and whoever went to the end is there.
-        view.rows.scroll_to(if at_end { f64::MAX } else { top });
-        top = view.rows.top();
-    }
-    let many = view.rows.rows_visible();
-    let first = top.floor() as u64;
-    let visible = first..(first + many.ceil() as u64 + 1).min(view.rows.count.max(1));
+    let visible = view.settle(doc.as_ref(), style.line_height, room, before);
+    let top = view.rows.top();
     let parts: Vec<(u64, u64, Option<Range<usize>>)> = match &view.wrapped {
         Some(wrapped) => visible
             .filter_map(|row| {
@@ -365,21 +396,19 @@ pub(super) fn render(
     };
     let from = parts.first().map_or(0, |part| part.1);
     let wanted = from..parts.last().map_or(1, |part| part.1 + 1);
+    let asked = view.asked(doc.as_ref(), wanted.clone());
+    let last = asked.end.saturating_sub(1);
     if leads {
         stage.previews.update(cx, |previews, _| {
             if let Some(session) = previews.session() {
                 // All of what is broken into rows.
                 let small = prose && complete && count <= MOST_WRAPPED.0;
-                session.show_lines(if small {
-                    0..count.max(1)
-                } else {
-                    wanted.clone()
-                });
+                session.show_lines(if small { 0..count.max(1) } else { asked });
             }
         });
     }
-    // Somebody jumped past what was counted: nothing shows until the lines there are found, and that can take a while.
-    let is_far = leads && doc.may_come(from);
+    // Somebody scrolled past what was counted: nothing shows until the lines there are found, and that can take a while.
+    let is_far = leads && doc.may_come(last);
     let lines = doc.lines(wanted);
     let view = &mut stage.text;
     view.drawn.clear();
@@ -698,7 +727,9 @@ fn collect(doc: &dyn TextDoc, from: At, to: At) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bex_preview::Fail;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    use bex_preview::{ByteSource, Fail, Reach, text::TextFile};
 
     use super::*;
 
@@ -817,6 +848,200 @@ mod tests {
         let all = collect(view.doc.as_deref().unwrap(), from, to);
         assert_eq!(all.lines().count(), 5_000);
         assert!(all.ends_with("4999\r\n"));
+    }
+
+    /// A file of nothing but `x` and the line ends at these places. Counts what is read.
+    struct Made {
+        len: u64,
+        ends: Vec<u64>,
+        reach: Reach,
+        read: AtomicU64,
+    }
+
+    impl ByteSource for Made {
+        fn len(&self) -> u64 {
+            self.len
+        }
+
+        fn local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+
+        fn read_at(&self, at: u64, buf: &mut [u8], _: &Cancel) -> std::io::Result<usize> {
+            let count = (buf.len() as u64).min(self.len.saturating_sub(at));
+            buf[..count as usize].fill(b'x');
+            let first = self.ends.partition_point(|end| *end < at);
+            for end in self.ends[first..]
+                .iter()
+                .take_while(|end| **end < at + count)
+            {
+                buf[(end - at) as usize] = b'\n';
+            }
+            self.read.fetch_add(count, Relaxed);
+            Ok(count as usize)
+        }
+
+        fn reach(&self) -> Reach {
+            self.reach
+        }
+    }
+
+    /// A view on such a file, 40 lines high, as somebody sees it who has just selected it.
+    struct Looking {
+        source: Arc<Made>,
+        file: TextFile,
+        view: TextView,
+        drawn: bool,
+    }
+
+    const MB: u64 = 1 << 20;
+
+    impl Looking {
+        fn at(reach: Reach, lengths: impl IntoIterator<Item = u64>) -> Self {
+            let mut len = 0;
+            let lengths = lengths.into_iter();
+            let ends = lengths.map(|line| {
+                len += line;
+                len - 1
+            });
+            let ends = ends.collect();
+            let source = Arc::new(Made {
+                len,
+                ends,
+                reach,
+                read: 0.into(),
+            });
+            let head = source.read_up_to(0, 64 << 10, &Cancel::new()).unwrap();
+            let file = TextFile::new(source.clone(), &head, None);
+            file.count_first(&Cancel::new(), || {}).unwrap();
+            let mut looking = Self {
+                source,
+                file,
+                view: TextView::default(),
+                drawn: false,
+            };
+            looking.draw();
+            looking
+        }
+
+        /// Draws and reads what is asked for, until nothing is.
+        fn draw(&mut self) {
+            for _ in 0..200 {
+                let before =
+                    (self.drawn).then(|| (self.view.rows.count, self.view.rows.is_at_end()));
+                let room = size(px(600.), px(800.));
+                let visible = self.view.settle(&self.file, px(20.), room, before);
+                self.drawn = true;
+                let asked = self.view.asked(&self.file, visible);
+                if !self.file.wants(asked.clone()) {
+                    return;
+                }
+                self.file.fetch(asked, &Cancel::new()).unwrap();
+            }
+            panic!("asks for ever");
+        }
+
+        fn press_end(&mut self) {
+            self.view.rows.scroll_to(f64::MAX);
+            self.draw();
+        }
+
+        fn read(&self) -> u64 {
+            self.source.read.load(Relaxed)
+        }
+
+        /// Whether the end of the file is what is on the screen, and all its lines are known.
+        fn is_at_the_end(&mut self) -> bool {
+            let lines = self.source.ends.len() as u64;
+            let fits = self.view.rows.rows_visible() > lines as f64;
+            self.file.line_count() == (lines, true)
+                && self.view.rows.count == lines
+                && (fits || self.view.rows.is_at_end())
+        }
+    }
+
+    /// The bar is as long as a guess says. Whatever that was, the last line is one that can be got to.
+    #[test]
+    fn the_end_of_every_text_can_be_reached() {
+        // Long lines and two short ones after them, and one very long line before many.
+        let export = || (0..320).map(|n| 50_000 + n % 7 * 900).chain([21, 23]);
+        let dump = || [18 * MB].into_iter().chain((0..1000).map(|_| 26));
+        let head = || [2, 18 * MB].into_iter().chain((0..1000).map(|_| 26));
+        let few = || (0..5).map(|_| 6 * MB);
+        for reach in [Reach::Local, Reach::Share] {
+            let texts: [Vec<u64>; 5] = [
+                export()
+                    .chain((0..60).map(|_| 50_000))
+                    .chain([21, 23])
+                    .collect(),
+                dump().collect(),
+                head().collect(),
+                few().collect(),
+                export().collect(),
+            ];
+            for (n, lengths) in texts.into_iter().enumerate() {
+                let mut looking = Looking::at(reach, lengths);
+                looking.press_end();
+                assert!(looking.is_at_the_end(), "{reach:?} {n}");
+            }
+        }
+        // Lines of many lengths, so that anything can be left after the last step.
+        for (reach, size) in [(Reach::Share, 200_000), (Reach::Local, 17 * MB)] {
+            for (long, turn) in [100, 1000, 5000, 20_000, 50_000]
+                .into_iter()
+                .flat_map(|long| (0..40).map(move |turn| (long, turn)))
+            {
+                let (mut lengths, mut len) = (Vec::new(), 0);
+                while len < size + turn * 7919 {
+                    lengths.push(long / 2 + (lengths.len() as u64 * 7907 + turn * 31) % long);
+                    len += lengths[lengths.len() - 1];
+                }
+                let mut looking = Looking::at(reach, lengths);
+                looking.press_end();
+                assert!(looking.is_at_the_end(), "{reach:?} {long} {turn}");
+            }
+        }
+    }
+
+    /// Not by looking at its start, but with the first turn of the wheel.
+    #[test]
+    fn a_file_of_one_line_is_not_read_to_its_end_by_itself() {
+        for (reach, most) in [
+            (Reach::Local, 18 * MB),
+            (Reach::Share, 2 * MB),
+            (Reach::Remote, 2 * MB),
+        ] {
+            for start in [None, Some(2)] {
+                let lengths = start.into_iter().chain([100 * MB, 30, 30, 30]);
+                let mut looking = Looking::at(reach, lengths);
+                assert!(looking.read() <= most, "{reach:?} {}", looking.read());
+                assert!(
+                    looking.view.rows.count > 40,
+                    "there is more, and one can scroll"
+                );
+                assert_eq!(looking.file.about_lines(), None, "nobody can say");
+                looking.view.rows.scroll_by(3.);
+                looking.draw();
+                assert!(looking.file.line_count().1, "{reach:?}");
+            }
+        }
+    }
+
+    /// In S3, whoever goes to the end gets a part of the file and not all of it.
+    #[test]
+    fn far_away_the_end_is_reached_in_parts() {
+        let mut looking = Looking::at(Reach::Remote, (0..400_000).map(|_| 100));
+        assert!(looking.read() < MB);
+        for turn in 1..20 {
+            looking.press_end();
+            let read = looking.read();
+            assert!(read < turn * 5 * MB, "{turn} {read}");
+            if looking.file.line_count().1 {
+                break;
+            }
+        }
+        looking.press_end();
+        assert!(looking.is_at_the_end());
     }
 
     #[test]

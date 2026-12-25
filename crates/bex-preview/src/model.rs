@@ -45,9 +45,16 @@ pub trait TextDoc: Send + Sync {
     }
 
     /// How many lines a view makes room for: those found so far, and more or less as many as are still to come. Showing
-    /// one that is not found yet is a matter of [`fetch`](Self::fetch). Quick.
+    /// one that is not found yet is a matter of [`fetch`](Self::fetch). Always more than were found while the rest was not
+    /// looked at, so ask for those only when somebody has scrolled: finding one more line can take the whole file. Quick.
     fn lines_to_scroll(&self) -> u64 {
         self.line_count().0
+    }
+
+    /// Whether the last of [`lines_to_scroll`](Self::lines_to_scroll) stands for the end of the file, and not only for how
+    /// far one can go at a time. Quick.
+    fn scrolls_to_end(&self) -> bool {
+        true
     }
 
     /// Whether this line may be there but was not found yet, and finding it has not failed. Quick.

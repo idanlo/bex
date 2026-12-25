@@ -45,6 +45,17 @@ pub const COUNTED_AT_FIRST: u64 = 16 << 20;
 /// memory as far as it is read.
 const FARTHER: u64 = 4 << 20;
 
+/// What is counted before anybody scrolls where that would be too much: until there are so many lines as fill a tall
+/// view, in so many bytes.
+const FILLS: (u64, u64) = (100, 1 << 20);
+
+/// As long as there may be more, a view makes room for so many lines: more than it can have on the screen, so that one can
+/// scroll and get to what comes after a very long line.
+const ROOM: u64 = 500;
+
+/// Fewer lines say nothing about how many there are.
+const FEW: u64 = 10;
+
 /// Decoded lines in memory, at most.
 const KEPT: usize = 8 << 20;
 
@@ -411,7 +422,8 @@ impl TextFile {
     /// Counts what may be counted before anybody scrolls, and calls back after each stretch.
     ///
     /// Of a file on this PC that is all, or the first [`COUNTED_AT_FIRST`] bytes. Over a network it would be a transfer
-    /// that nobody asked for, and out of an archive all of it in memory: there it is counted as far as somebody scrolls.
+    /// that nobody asked for, and out of an archive all of it in memory: there it is what [fills](FILLS) a view, and the
+    /// rest is counted as far as somebody scrolls.
     pub fn count_first(&self, cancel: &Cancel, mut counted: impl FnMut()) -> Result<(), Fail> {
         while self.counts_on() && self.count_more(cancel)? {
             counted();
@@ -422,10 +434,24 @@ impl TextFile {
     /// Whether [`count_first`](Self::count_first) has not come to its end.
     fn counts_on(&self) -> bool {
         let index = self.state.lock().index;
-        !index.complete
-            && index.counted < COUNTED_AT_FIRST
-            && self.source.reach() == Reach::Local
-            && !self.source.keeps_what_it_reads()
+        if self.source.reach() == Reach::Local && !self.source.keeps_what_it_reads() {
+            return !index.complete && index.counted < COUNTED_AT_FIRST;
+        }
+        !index.complete && index.known() < FILLS.0 && index.counted < FILLS.1
+    }
+
+    /// Bytes that were not counted yet.
+    fn left(&self, index: &Index) -> u64 {
+        self.source.len().saturating_sub(index.counted)
+    }
+
+    /// How much of them can be scrolled to.
+    fn farther(&self) -> u64 {
+        if self.source.reach() == Reach::Remote || self.source.keeps_what_it_reads() {
+            FARTHER
+        } else {
+            u64::MAX
+        }
     }
 
     /// Whether there is a colouring for this file.
@@ -445,6 +471,13 @@ impl TextFile {
             Reach::Local | Reach::CloudPlaceholder => STEP,
             Reach::Share => STEP / 4,
             Reach::Remote => BLOCK,
+        };
+        // Nothing is left over that is smaller than a step: nobody would know that there are lines in it.
+        let left = self.source.len().saturating_sub(index.counted);
+        let step = if left < 2 * step as u64 {
+            2 * step
+        } else {
+            step
         };
         let chunk = self
             .source
@@ -757,19 +790,26 @@ impl TextDoc for TextFile {
 
     fn about_lines(&self) -> Option<u64> {
         let index = self.state.lock().index;
-        if index.complete || index.lines == 0 || self.counts_on() {
+        if index.complete || index.lines < FEW || self.counts_on() {
             return None;
         }
-        Some(index.after(self.source.len() - index.counted.min(self.source.len())))
+        Some(index.after(self.left(&index)))
     }
 
     fn lines_to_scroll(&self) -> u64 {
         let index = self.state.lock().index;
-        let mut left = self.source.len().saturating_sub(index.counted);
-        if self.source.reach() == Reach::Remote || self.source.keeps_what_it_reads() {
-            left = left.min(FARTHER);
+        let lines = index.after(self.left(&index).min(self.farther()));
+        if index.complete || self.failed.load(Relaxed) || self.counts_on() {
+            return lines;
         }
-        index.after(left)
+        // Always more than are known, however few the lines so far promise: who gets there asks for them, and only then are
+        // they looked for.
+        lines.max(index.known() + 1).max(ROOM)
+    }
+
+    fn scrolls_to_end(&self) -> bool {
+        let index = self.state.lock().index;
+        index.complete || self.left(&index) <= self.farther()
     }
 
     fn may_come(&self, line: u64) -> bool {

@@ -102,12 +102,12 @@ impl WindowReader {
     fn next(&self) -> (u64, u64, usize) {
         let at = self.position;
         let twice = |w: &Window| (w.size * 2).min(LARGEST);
-        let forward = |w: &&Window| (w.end()..=w.end() + self.gap).contains(&at);
+        let forward = |w: &&Window| (w.end()..=w.end().saturating_add(self.gap)).contains(&at);
         if let Some(before) = self.windows.iter().find(forward) {
             let size = twice(before);
             return (at, size as u64, size);
         }
-        let backward = |w: &&Window| (at + 1..=at + self.gap).contains(&w.start);
+        let backward = |w: &&Window| w.start > at && w.start - at <= self.gap;
         if let Some(after) = self.windows.iter().find(backward) {
             let size = twice(after);
             let start = after.start.saturating_sub(size as u64).min(at);
@@ -122,8 +122,12 @@ impl WindowReader {
         (at, size as u64, size)
     }
 
-    /// Reads a window with the position in it. There is none if the position is past the end.
+    /// Reads a window with the position in it. There is none if the position is past the end: whoever looks there, to see
+    /// that it is the end or because a damaged file says so, reads on where it was.
     fn fill(&mut self) -> io::Result<()> {
+        if self.position >= self.source.len() {
+            return Ok(());
+        }
         let (start, len, size) = self.next();
         let len = len.min(self.source.len().saturating_sub(start)) as usize;
         // The memory of the one that was not used for longest.
@@ -147,7 +151,10 @@ impl WindowReader {
             }
         }
         bytes.truncate(done);
-        self.windows.insert(0, Window { start, bytes, size });
+        // Nothing comes of a file that was cut short meanwhile.
+        if done > 0 {
+            self.windows.insert(0, Window { start, bytes, size });
+        }
         Ok(())
     }
 }
@@ -312,6 +319,23 @@ mod tests {
             let (reads, bytes) = source.count();
             assert!(reads < 40 && bytes <= 26 * MB, "{reads} {bytes}");
         }
+    }
+
+    /// A decoder looks at the start, at the end, and reads until nothing more comes. That costs no window.
+    #[test]
+    fn the_end_of_the_file_is_no_place_to_read() {
+        let source = Counting::of(1_000_000);
+        let mut reader = WindowReader::new(source.clone(), Cancel::new());
+        for turn in 0..50 {
+            look(&mut reader, 100 * turn, 8);
+            look(&mut reader, 999_000, 1000);
+            for past in [0, 1, 70_000, u64::MAX - 1_000_000] {
+                reader.seek(SeekFrom::Start(1_000_000 + past)).unwrap();
+                assert_eq!(reader.read(&mut [0; 2]).unwrap(), 0);
+            }
+        }
+        let (reads, bytes) = source.count();
+        assert!(reads == 2 && bytes < 3 * FIRST, "{reads} {bytes}");
     }
 
     /// The last row of a bitmap comes first.
