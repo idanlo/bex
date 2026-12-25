@@ -32,22 +32,28 @@ use crate::{
 };
 
 /// A hidden folder next to where the files will go, so that moving them is one step. Deleted when this is dropped.
+///
+/// It is always one that this extraction made itself. A folder that is there already is somebody's: of another
+/// extraction, of a person who has found one and works in it, or simply one with such a name. What a Bex that was ended
+/// has left is written down, and the next start deletes it ([`unfinished`]).
 pub(crate) struct Staging {
     outer: LocalPath,
     files: LocalPath,
-    /// Says that somebody is still using it. When a Bex crashes the lock goes with it, and the next one takes the folder.
+    /// Says that somebody is still using it, to the start of another Bex and to versions before 0.1.5, which take over a
+    /// folder without one.
     lock: Option<Lock>,
     /// For the next start of Bex, in case this one is ended.
     note: Option<Note>,
     alive: Option<KeptAlive>,
 }
 
-/// How the names of lock files start.
+/// How the names of lock files start. Versions before 0.1.5 look for it.
 const LOCK: &str = "in use";
 
 impl Staging {
-    /// Creates `.<name>.bex-partial` in a folder, or takes one that a crash has left.
+    /// Makes `.<name>.bex-partial` in a folder, or `.<name> (2).bex-partial` and so on if there is one.
     pub fn create(folder: &LocalPath, name: &str) -> Result<Self> {
+        let mut denied = 0;
         for number in 1..100 {
             let name = match number {
                 1 => format!(".{name}.bex-partial"),
@@ -55,27 +61,37 @@ impl Staging {
             };
             let outer = join(folder, &name)?;
             let files = join(&outer, FILES)?;
-            let lock = match fs::create_dir(outer.to_path_buf()) {
-                Ok(()) => match lock_new(&outer) {
-                    Ok(lock) => lock,
-                    Err(e) => {
-                        let _ = fs::remove_dir(outer.to_path_buf());
+            let token = lock_name();
+            // Before there is anything to forget.
+            let note = Note::folder(&outer, &token);
+            if let Err(e) = fs::create_dir(outer.to_path_buf()) {
+                let e = Error::from(e);
+                match e.kind() {
+                    ErrorKind::AlreadyExists => continue,
+                    // Windows also says this about a name whose folder is being deleted at this very moment, by an
+                    // extraction that has just finished. If the person may not make folders here, all names are refused.
+                    ErrorKind::AccessDenied if denied < 5 => {
+                        denied += u32::from(!is_taken(&outer));
+                        continue;
+                    }
+                    _ => {
+                        note.end(&e);
                         return Err(e.at(&folder.clone().into()));
                     }
-                },
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => take_over(&outer),
-                Err(e) => return Err(Error::from(e).at(&folder.clone().into())),
-            };
-            let Some(lock) = lock else {
-                continue;
-            };
-            // From here on it is ours, and what is in it was left by a crash.
-            if !delete(&files) {
-                continue;
+                }
             }
-            let token = lock.path.file_name().map(|name| name.display());
+            let lock = match Lock::new(&outer, &token) {
+                Ok(Some(lock)) => lock,
+                Ok(None) => continue,
+                Err(e) => {
+                    if fs::remove_dir(outer.to_path_buf()).is_err() {
+                        note.leave();
+                    }
+                    return Err(e.at(&folder.clone().into()));
+                }
+            };
             let staging = Self {
-                note: token.map(|token| Note::folder(&outer, &token)),
+                note: Some(note),
                 alive: Some(KeptAlive::new(&lock.file)),
                 outer,
                 files,
@@ -98,8 +114,7 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        // Everything while it is locked. Somebody who waits for the same folder then finds it without a lock file and
-        // leaves it alone, so what is deleted here is never theirs.
+        // Everything while it is locked, so that nobody else takes it for a leftover meanwhile.
         let is_empty = delete(&self.files);
         self.alive = None;
         if let Some(lock) = self.lock.take() {
@@ -117,55 +132,21 @@ impl Drop for Staging {
     }
 }
 
-/// Locks a folder that has no lock file: one that was just made. `None` if somebody was quicker.
-fn lock_new(outer: &LocalPath) -> Result<Option<Lock>> {
-    // No name comes twice. Somebody may still hold a lock file that was deleted a moment ago, and must not take the
-    // next one for it.
+/// No name comes twice, so the next start knows a folder by it.
+fn lock_name() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let name = format!(
+    format!(
         "{LOCK} {:x}-{:x}-{:x}",
         process::id(),
         now.unwrap_or_default().as_nanos(),
         COUNT.fetch_add(1, Relaxed)
-    );
-    let path = join(outer, &name)?;
-    let file = File::create_new(path.to_path_buf())?;
-    // Shares without locks exist. There, only its age tells that a folder was left by a crash.
-    if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
-        return Ok(None);
-    }
-    let lock = Lock { path, file };
-    if lock.is_the_only_one(outer) {
-        return Ok(Some(lock));
-    }
-    let _ = fs::remove_file(lock.path.to_path_buf());
-    Ok(None)
+    )
 }
 
-/// Locks a folder that was there already. `None` if somebody uses it, or may use it.
-fn take_over(outer: &LocalPath) -> Option<Lock> {
-    let path = match &lock_files(outer).ok()?[..] {
-        [one] => join(outer, one).ok()?,
-        // Made this very moment by somebody else, or left between two steps. Only time tells.
-        [] if is_older(outer, Duration::from_secs(60)) => return lock_new(outer).ok()?,
-        _ => return None,
-    };
-    let options = File::options()
-        .read(true)
-        .write(true)
-        .open(path.to_path_buf());
-    let file = options.ok()?;
-    match file.try_lock() {
-        Ok(()) => {}
-        // This disk knows no locks. An extraction hardly takes longer than a day.
-        Err(TryLockError::Error(_)) if is_older(outer, Duration::from_secs(24 * 60 * 60)) => {}
-        Err(_) => return None,
-    }
-    // Whoever has just finished with the folder deletes the lock file and then lets go of it. Such a one protects
-    // nothing.
-    let lock = Lock { path, file };
-    lock.is_the_only_one(outer).then_some(lock)
+/// Whether there is something with this name, even if it can't be looked at.
+fn is_taken(path: &LocalPath) -> bool {
+    !fs::symlink_metadata(path.to_path_buf()).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// An open file with a lock on it. The system takes the lock back when the process ends, however it ends.
@@ -175,27 +156,15 @@ struct Lock {
 }
 
 impl Lock {
-    fn is_the_only_one(&self, outer: &LocalPath) -> bool {
-        let is_ours = |name: &String| join(outer, name).is_ok_and(|path| path == self.path);
-        lock_files(outer).is_ok_and(|files| files.len() == 1 && files.iter().all(is_ours))
+    /// Locks a folder that was just made. `None` if somebody was quicker: a Bex before 0.1.5 locks any file of this kind
+    /// that it finds unlocked, and then deletes what is in the folder.
+    fn new(outer: &LocalPath, name: &str) -> Result<Option<Self>> {
+        let path = join(outer, name)?;
+        let file = File::create_new(path.to_path_buf())?;
+        // Shares without locks exist. There the next start leaves everything where it is.
+        let is_theirs = matches!(file.try_lock(), Err(TryLockError::WouldBlock));
+        Ok((!is_theirs).then_some(Self { path, file }))
     }
-}
-
-fn lock_files(outer: &LocalPath) -> io::Result<Vec<String>> {
-    let mut files = Vec::new();
-    for child in fs::read_dir(outer.to_path_buf())? {
-        let name = child?.file_name().to_string_lossy().into_owned();
-        if name.starts_with(LOCK) {
-            files.push(name);
-        }
-    }
-    Ok(files)
-}
-
-fn is_older(folder: &LocalPath, age: Duration) -> bool {
-    fs::metadata(folder.to_path_buf())
-        .and_then(|metadata| metadata.modified())
-        .is_ok_and(|changed| changed.elapsed().is_ok_and(|elapsed| elapsed > age))
 }
 
 /// Deletes a folder with everything in it. Defender or the search indexer may still be looking at files that were just
@@ -470,10 +439,6 @@ mod tests {
         let folder = LocalPath::from_path(temp.path()).unwrap();
         let first = Staging::create(&folder, "a").unwrap();
         fs::write(first.files.to_path_buf().join("x"), "first").unwrap();
-        // However old it looks.
-        let old = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
-        let outer = File::open(first.outer.to_path_buf());
-        let _ = outer.and_then(|outer| outer.set_modified(old));
         let second = Staging::create(&folder, "a").unwrap();
         assert_eq!(names(temp.path()), [".a (2).bex-partial", ".a.bex-partial"]);
         drop(second);
@@ -483,22 +448,34 @@ mod tests {
         assert!(names(temp.path()).is_empty());
     }
 
+    /// A person may have found the folder of an extraction that was ended, and changed a document in it.
     #[test]
-    fn a_folder_that_is_being_deleted_is_left_alone() {
-        let temp = tempfile::tempdir().unwrap();
-        let folder = LocalPath::from_path(temp.path()).unwrap();
-        let first = Staging::create(&folder, "a").unwrap();
-        // Somebody opens the lock file, the owner finishes, and then they lock it.
-        let lock = first.lock.as_ref().unwrap().path.to_path_buf();
-        let theirs = File::open(&lock).unwrap();
-        fs::remove_file(&lock).unwrap();
-        assert!(matches!(theirs.try_lock(), Err(TryLockError::WouldBlock)));
-        // The lock file is missing, but the folder was just changed.
-        assert!(take_over(&first.outer).is_none());
-        drop(first);
-        assert!(names(temp.path()).is_empty());
+    fn a_folder_that_is_there_already_is_never_taken_over() {
+        for (lock, days) in [(None, 0), (None, 3), (Some("in use 1"), 0), (Some(LOCK), 3)] {
+            let temp = tempfile::tempdir().unwrap();
+            let folder = LocalPath::from_path(temp.path()).unwrap();
+            let theirs = temp.path().join(".a.bex-partial");
+            fs::create_dir_all(theirs.join(FILES)).unwrap();
+            let mine = theirs.join(FILES).join("mine.doc");
+            fs::write(&mine, "my work").unwrap();
+            if let Some(lock) = lock {
+                fs::write(theirs.join(lock), "").unwrap();
+            }
+            let old = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+            let _ = File::open(&theirs).and_then(|theirs| theirs.set_modified(old));
+            let staging = Staging::create(&folder, "a").unwrap();
+            assert_eq!(names(temp.path()), [".a (2).bex-partial", ".a.bex-partial"]);
+            drop(staging);
+            assert_eq!(names(temp.path()), [".a.bex-partial"]);
+            assert_eq!(
+                fs::read_to_string(&mine).unwrap(),
+                "my work",
+                "{lock:?} {days}"
+            );
+        }
     }
 
+    /// Two windows, or two PCs on one share, that extract the same archive.
     #[test]
     fn many_at_the_same_moment() {
         let temp = tempfile::tempdir().unwrap();

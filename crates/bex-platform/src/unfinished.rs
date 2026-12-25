@@ -445,7 +445,7 @@ pub fn tidy(folder: &Path) {
                 continue;
             }
             let done = match &left.kind {
-                Kind::Folder(token) => tidy_folder(&left.path, token),
+                Kind::Folder(token) => tidy_folder(&left.path, token, left.noted),
                 _ => tidy_file(&left, last),
             };
             match done {
@@ -501,7 +501,9 @@ fn tidy_file(left: &Left, last: Time) -> Result<bool> {
 /// moved here since, both by the clock of the disk or server it is on. What this can't tell from an unpacked file is a new
 /// one that somebody else made in this hidden folder while Bex was at work in it, or copied there from another
 /// drive. An extraction that ends in the normal way deletes that too.
-fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
+///
+/// A link is not ours either. Unpacking makes none, and nothing here follows one.
+fn tidy_folder(outer: &LocalPath, token: &str, noted: Time) -> Result<bool> {
     let join = |folder: &LocalPath, name: &str| {
         folder
             .join(name)
@@ -510,11 +512,22 @@ fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
     if !is_real_folder(outer)? {
         return Ok(false);
     }
+    let mut is_empty = true;
     for child in fs::read_dir(outer.to_path_buf())? {
         let name = child?.file_name();
         if name != token && name != FILES {
             return Ok(false);
         }
+        is_empty = false;
+    }
+    if is_empty {
+        // Bex was ended before it made the lock file, or after it deleted it.
+        let made = fs::symlink_metadata(outer.to_path_buf())?.created();
+        let is_ours = is_close(made.map_or(Time::UNKNOWN, Time::from), noted);
+        if is_ours {
+            fs::remove_dir(outer.to_path_buf())?; // only if it is still empty
+        }
+        return Ok(is_ours);
     }
     let lock_path = join(outer, token)?;
     let lock = File::options()
@@ -553,12 +566,18 @@ fn tidy_folder(outer: &LocalPath, token: &str) -> Result<bool> {
             let path = folder
                 .join(&bex_core::name::Name::from_os(&child.file_name()))
                 .ok_or(ErrorKind::TooLong)?;
-            if child.file_type()?.is_dir() {
+            let kind = child.file_type()?;
+            if kind.is_dir() {
                 folders.push(path);
                 continue;
             }
-            if !is_ours(&Held::open(&path)?.found()?) {
+            if kind.is_symlink() {
                 return Ok(false);
+            }
+            match Held::open(&path)?.found() {
+                Ok(found) if is_ours(&found) => {}
+                Err(e) if e.kind() != ErrorKind::Unsupported => return Err(e),
+                _ => return Ok(false),
             }
             files.push(path);
         }
@@ -816,11 +835,16 @@ mod tests {
         /// Something that Bex wrote down that long ago.
         fn left(&self, path: &LocalPath, size: u64, ago: Duration) {
             Note::partial(path, size, *THEN).leave();
+            self.noted(before(ago));
+        }
+
+        /// The last line is from that time.
+        fn noted(&self, noted: Time) {
             let mut lines = LINES.lock();
             let lines = lines.as_mut().unwrap();
             let id = lines.next - 1;
             let mut left = read(&lines.open[&id]).remove(0);
-            left.noted = before(ago);
+            left.noted = noted;
             lines.add(id, line(id, Some(&left)));
         }
 
@@ -1255,6 +1279,59 @@ mod tests {
             for name in ["a", "sub/x", "z"] {
                 assert!(files.to_path_buf().join(name).exists(), "{change} {name}");
             }
+        }
+    }
+
+    /// Bex was ended right after it made the folder.
+    #[test]
+    fn an_empty_folder_goes_if_bex_made_it() {
+        for (is_ours, files) in [(true, 0), (false, 0), (true, 1)] {
+            let b = Bench::new();
+            let outer = b.at(".a.bex-partial");
+            fs::create_dir(outer.to_path_buf()).unwrap();
+            for file in 0..files {
+                fs::write(outer.join(&*file.to_string()).unwrap().to_path_buf(), "").unwrap();
+            }
+            Note::folder(&outer, "in use 7").leave();
+            if !is_ours {
+                b.noted(before(Duration::from_secs(60)));
+            }
+            b.end();
+            b.tidy();
+            assert_eq!(is_there(&outer), !is_ours || files > 0, "{is_ours} {files}");
+            assert_eq!(b.lists(), 0);
+        }
+    }
+
+    /// Whoever put it there uses the folder. It is not looked at again at every start.
+    #[test]
+    fn a_link_in_an_extraction_ends_the_matter() {
+        let b = Bench::new();
+        let (_, files, _) = extraction(&b);
+        let theirs = b.at("theirs");
+        fs::create_dir(theirs.to_path_buf()).unwrap();
+        fs::write(theirs.to_path_buf().join("own.txt"), "mine").unwrap();
+        let link = files.join("sub").unwrap().join("link").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(theirs.to_path_buf(), link.to_path_buf()).unwrap();
+        // A junction, which needs no administrator.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([link.to_path_buf(), theirs.to_path_buf()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        b.end();
+        b.tidy();
+        assert_eq!(b.lists(), 0);
+        assert!(fs::symlink_metadata(link.to_path_buf()).is_ok());
+        let own = fs::read_to_string(theirs.to_path_buf().join("own.txt"));
+        assert_eq!(own.unwrap(), "mine");
+        for name in ["a", "sub/x", "z"] {
+            assert!(files.to_path_buf().join(name).exists(), "{name}");
         }
     }
 
