@@ -130,6 +130,13 @@ fn what_an_undo_brings_back_is_a_result_again(cx: &mut TestAppContext) {
     f.tab
         .read_with(&f.cx, |tab, cx| tab.find_again(&changed, cx));
     f.until_results(&FOUND);
+    // A rename that was undone: one name goes and another comes.
+    let from = at(r"C:\work\sub\old report.txt");
+    let to = at(r"C:\work\sub\my report.txt");
+    f.disk.rename(&from, &to, false).expect("renamed");
+    f.tab
+        .read_with(&f.cx, |tab, cx| tab.find_again(&changed, cx));
+    f.until_results(&[FOUND[0], FOUND[1], "my report.txt"]);
 }
 
 #[gpui::test]

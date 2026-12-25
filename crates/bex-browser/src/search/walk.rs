@@ -133,6 +133,8 @@ pub(super) struct Reading {
     folders: Condvar,
     /// There are names to look through, or none any more.
     names: Condvar,
+    /// Nobody reads any more.
+    end: Condvar,
 }
 
 #[derive(Default)]
@@ -205,6 +207,7 @@ impl Walk {
             }),
             folders: Condvar::new(),
             names: Condvar::new(),
+            end: Condvar::new(),
         });
         let first = reading.clone();
         let started = thread::Builder::new()
@@ -279,6 +282,7 @@ impl Reading {
         let _state = self.state.lock();
         self.folders.notify_all();
         self.names.notify_all();
+        self.end.notify_all();
     }
 
     /// The first thread: the folder itself, and then those below with others.
@@ -296,6 +300,7 @@ impl Reading {
                 state.failed = Some(error);
                 state.ended = Some(Instant::now());
                 self.names.notify_all();
+                self.end.notify_all();
             }
         }
     }
@@ -398,6 +403,7 @@ impl Reading {
         state.threads -= 1;
         if state.threads == 0 {
             state.ended = Some(Instant::now());
+            self.end.notify_all();
         }
         self.folders.notify_all();
         self.names.notify_all();
@@ -468,6 +474,17 @@ impl Reading {
         let more = state.parts.get(at..).unwrap_or_default();
         let more = more[..more.len().min(MANY)].to_vec();
         (!more.is_empty() && !is_over()).then_some(more)
+    }
+
+    /// Lets names gather for so long, unless no more will come or `is_over` says so.
+    pub fn gather(&self, time: Duration, is_over: impl Fn() -> bool) {
+        let until = Instant::now() + time;
+        let mut state = self.state.lock();
+        while state.threads > 0
+            && !self.cancel.is_cancelled()
+            && !is_over()
+            && !self.end.wait_until(&mut state, until).timed_out()
+        {}
     }
 
     /// Reads no more until the next word, if this one is still wanted.
@@ -608,6 +625,22 @@ mod tests {
         // Another word doesn't make it read on.
         reading.go_on();
         assert_eq!(all(reading), kept);
+    }
+
+    #[test]
+    fn gathering_ends_with_the_walk() {
+        let (disk, backends) = disk(3);
+        let gate = disk.stall(Op::List, 2);
+        let walk = walk(&backends, MEMORY);
+        let reading = walk.reading().unwrap();
+        gate.wait();
+        let since = Instant::now();
+        reading.gather(Duration::from_millis(30), || false);
+        assert!(since.elapsed() >= Duration::from_millis(30));
+        reading.gather(Duration::from_secs(60), || true);
+        drop(gate);
+        reading.gather(Duration::from_secs(60), || false);
+        assert!(since.elapsed() < Duration::from_secs(20) && walk.standing().complete);
     }
 
     #[test]

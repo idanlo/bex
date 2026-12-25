@@ -250,8 +250,8 @@ impl FilesTab {
         behind.or(self.listing.as_ref())
     }
 
-    /// An undo has changed something in these folders. What it has put back is a result again, if it was one: nobody
-    /// watches all the folders that results are in.
+    /// An undo has changed something in these folders. What it has put back is a result again, if it was one, and what it
+    /// has taken away is none any more: nobody watches all the folders that results are in.
     pub(crate) fn find_again(&self, folders: &[Location], cx: &App) {
         let (Some(search), Some(listing)) = (&self.results, &self.listing) else {
             return;
@@ -284,10 +284,11 @@ impl FilesTab {
                         ControlFlow::Continue(())
                     })
                 });
+                let all = listed.is_ok();
                 if let Err(error) = listed {
                     log::debug!("not looked through again: {error}");
                 }
-                found.push((folder, here));
+                found.push((folder, here, all));
             }
             let Some(dir) = dir.upgrade().filter(|_| !cancel.is_cancelled()) else {
                 return;
@@ -297,7 +298,22 @@ impl FilesTab {
             let there: HashSet<String> = slots
                 .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
                 .collect();
-            for (folder, mut here) in found {
+            for (folder, mut here, all) in found {
+                if all {
+                    // Undoing a rename takes a name away, and so does undoing a copy.
+                    let names: HashSet<_> = here.iter().map(|entry| &entry.name).collect();
+                    let key = folder.folder_key();
+                    let slots = shown.slots().iter();
+                    let gone = slots.filter_map(|&slot| {
+                        let is_here = shown.location_of(slot)?.parent()?.folder_key() == key;
+                        let name = shown.item(slot).filter(|_| is_here)?.name.to_name();
+                        (!names.contains(&name)).then_some(Change::Removed(name, None))
+                    });
+                    let gone: Vec<_> = gone.collect();
+                    if !gone.is_empty() {
+                        dir.apply_in(&folder, gone);
+                    }
+                }
                 here.retain(|entry| {
                     let at = folder.child(&entry.name, entry.kind);
                     at.is_some_and(|at| !there.contains(&at.to_key()))
@@ -595,6 +611,11 @@ impl Walker {
         /// thousands of times, but the first results are for now.
         const AT_ONCE: Duration = Duration::from_millis(100);
         const TOGETHER: Duration = Duration::from_millis(4);
+        /// Once the screen is full and the first moment is over, more results only change how many there are. Drawing the
+        /// window for that 20 times a second takes the processor from those who read.
+        const ONLY_MORE: Duration = Duration::from_millis(200);
+        const SCREENS: usize = 500;
+        const FIRST_MOMENT: Duration = Duration::from_millis(500);
         let (mut at, mut plain) = (0, Vec::new());
         let since = Instant::now();
         while let Some(parts) = names.next(at, || self.is_over()) {
@@ -620,7 +641,10 @@ impl Walker {
                 }
             }
             at += parts.len();
-            if parts.len() < 8 && since.elapsed() > AT_ONCE {
+            let lasts = since.elapsed();
+            if lasts > FIRST_MOMENT && self.tally.found.load(Relaxed) >= SCREENS {
+                names.gather(ONLY_MORE, || self.is_over());
+            } else if lasts > AT_ONCE && parts.len() < 8 {
                 thread::sleep(TOGETHER);
             }
         }
