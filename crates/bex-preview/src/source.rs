@@ -11,6 +11,7 @@
 //! The pipeline chooses with [`open`]. The `IStream` over any of them, for Windows' decoders, is in `win::stream`.
 
 mod backend;
+mod quiet;
 mod window;
 
 pub(crate) use backend::identity;
@@ -22,10 +23,10 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use bex_core::path::LocalPath;
@@ -35,6 +36,7 @@ use bex_platform::{
 };
 use parking_lot::RwLock;
 
+use self::quiet::{QUIET, Rests, watch};
 use crate::api::{ByteSource, Cancel, Reach};
 
 fn interrupted() -> io::Error {
@@ -110,6 +112,8 @@ impl ByteSource for MemSource {
 /// After [`release`](ByteSource::release) the next read opens the file again. If it is not the same file by then, by
 /// size and time, reading fails with `NotFound` rather than mixing two versions.
 ///
+/// It closes the file by itself when nothing has been read for three seconds: an idle Bex is in nobody's way.
+///
 /// It also closes the file when Bex itself wants to change it: see [`bex_platform::give_way`]. Nothing is mapped into
 /// memory, so a file that somebody else cuts short only ends earlier.
 pub struct FileSource {
@@ -123,16 +127,73 @@ pub struct FileSource {
     outdated: AtomicBool,
 }
 
-struct OpenFile(RwLock<Option<File>>);
+struct OpenFile {
+    slot: RwLock<Slot>,
+    last_read: LastRead,
+}
+
+struct Slot {
+    file: Option<File>,
+    /// Whether [`quiet`] will ask it to [`rest`](Rests::rest).
+    watched: bool,
+}
+
+/// When something was last read, for many readers at once.
+struct LastRead(AtomicU64);
+
+impl LastRead {
+    fn now() -> Self {
+        let last = Self(AtomicU64::new(0));
+        last.touch();
+        last
+    }
+
+    /// What the moments are counted from.
+    fn start() -> Instant {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        *START
+    }
+
+    fn touch(&self) {
+        let now = Self::start().elapsed().as_millis() as u64;
+        self.0.fetch_max(now, Relaxed);
+    }
+
+    /// When it has been quiet for long enough.
+    fn rests_at(&self) -> Instant {
+        Self::start() + Duration::from_millis(self.0.load(Relaxed)) + QUIET
+    }
+}
 
 impl GivesWay for OpenFile {
     fn give_way(&self, until: Instant) -> bool {
-        let Some(mut file) = self.0.try_write_until(until) else {
+        let Some(mut slot) = self.slot.try_write_until(until) else {
             log::debug!("a preview is still reading its file");
             return false;
         };
-        let file = file.take(); // closed after the lock is
+        let file = slot.file.take();
+        drop(slot);
         file.is_some()
+    }
+}
+
+impl Rests for OpenFile {
+    fn rest(&self, now: Instant) -> Option<Instant> {
+        // Somebody is reading at this moment.
+        let Some(mut slot) = self.slot.try_write() else {
+            return Some(now + QUIET);
+        };
+        let at = self.last_read.rests_at();
+        if slot.file.is_some() && at > now {
+            return Some(at);
+        }
+        slot.watched = false;
+        let file = slot.file.take();
+        drop(slot); // before the file: closing one on a share can take a while
+        if file.is_some() {
+            log::debug!("a previewed file is closed until more of it is needed");
+        }
+        None
     }
 }
 
@@ -170,8 +231,15 @@ impl FileSource {
     fn with(path: PathBuf, reach: Reach, asked: bool) -> io::Result<Self> {
         let _turn = may_open();
         let (file, about) = open_file(&path, asked)?;
-        let file = Arc::new(OpenFile(RwLock::new(Some(file))));
+        let file = Arc::new(OpenFile {
+            slot: RwLock::new(Slot {
+                file: Some(file),
+                watched: true,
+            }),
+            last_read: LastRead::now(),
+        });
         register(&file);
+        watch(&file);
         Ok(Self {
             file,
             path,
@@ -185,8 +253,8 @@ impl FileSource {
 
     fn reopen(&self) -> io::Result<()> {
         let _turn = may_open(); // before the lock, which whoever has the turn waits for
-        let mut slot = self.file.0.write();
-        if slot.is_none() {
+        let mut slot = self.file.slot.write();
+        if slot.file.is_none() {
             let (file, about) = open_file(&self.path, self.asked)?;
             if (about.len(), about.modified().ok()) != (self.len, self.modified) {
                 self.outdated.store(true, Relaxed);
@@ -195,7 +263,11 @@ impl FileSource {
                     "the file has changed",
                 ));
             }
-            *slot = Some(file);
+            slot.file = Some(file);
+            self.file.last_read.touch();
+            if !std::mem::replace(&mut slot.watched, true) {
+                watch(&self.file);
+            }
         }
         Ok(())
     }
@@ -215,8 +287,10 @@ impl ByteSource for FileSource {
             return Err(interrupted());
         }
         loop {
-            if let Some(file) = &*self.file.0.read() {
-                return read_file_at(file, offset, buf);
+            if let Some(file) = &self.file.slot.read().file {
+                let read = read_file_at(file, offset, buf);
+                self.file.last_read.touch();
+                return read;
             }
             self.reopen()?;
         }
@@ -227,7 +301,7 @@ impl ByteSource for FileSource {
     }
 
     fn release(&self) {
-        let file = self.file.0.write().take();
+        let file = self.file.slot.write().file.take();
         drop(file); // after the lock: closing a file on a share can take a while
     }
 
@@ -372,6 +446,67 @@ mod tests {
     }
 
     #[test]
+    fn file_source_rests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = FileSource::open(&path, Reach::Local).unwrap();
+        let cancel = Cancel::new();
+        let is_open = || source.file.slot.read().file.is_some();
+        let read = || source.read_up_to(0, 6, &cancel);
+        read().unwrap();
+        let (now, ms) = (Instant::now(), Duration::from_millis);
+
+        // Too early, and then only once more.
+        let next = source.file.rest(now + QUIET / 2).unwrap();
+        assert!(is_open());
+        assert!(next <= now + QUIET && next + ms(2000) > now + QUIET);
+        // In the middle of a read it stays, however long that takes.
+        let reading = source.file.slot.read();
+        assert!(source.file.rest(now + 10 * QUIET).is_some());
+        drop(reading);
+        assert!(is_open());
+        // Quiet. Whoever reads on doesn't notice, and it rests again.
+        for _ in 0..2 {
+            assert!(source.file.rest(Instant::now() + QUIET).is_none());
+            assert!(!is_open());
+            assert_eq!(read().unwrap(), b"abcdef");
+            assert!(is_open());
+            assert!(source.file.slot.read().watched);
+        }
+        // Another one by then is not taken for this one.
+        assert!(source.file.rest(Instant::now() + QUIET).is_none());
+        std::fs::write(&path, b"another one").unwrap();
+        assert!(read().is_err());
+        assert!(source.is_outdated());
+    }
+
+    /// With the real clock and the thread.
+    #[test]
+    fn idle_files_are_closed_and_read_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = FileSource::open(&path, Reach::Local).unwrap();
+        let cancel = Cancel::new();
+        let is_open = || source.file.slot.read().file.is_some();
+        for _ in 0..2 {
+            // Somebody who reads now and then keeps it open.
+            let end = Instant::now() + QUIET + QUIET / 3;
+            while Instant::now() < end {
+                assert_eq!(source.read_up_to(0, 6, &cancel).unwrap(), b"abcdef");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let quiet = Instant::now();
+            while is_open() {
+                assert!(quiet.elapsed() < 3 * QUIET);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(quiet.elapsed() > QUIET / 2, "{:?}", quiet.elapsed());
+        }
+    }
+
+    #[test]
     fn file_source_gives_way() {
         let _alone = ALONE.lock();
         use bex_platform::give_way::give_way;
@@ -382,11 +517,11 @@ mod tests {
         let cancel = Cancel::new();
         give_way(|was_open| {
             assert!(was_open);
-            assert!(source.file.0.read().is_none());
+            assert!(source.file.slot.read().file.is_none());
         });
         // Nothing has changed, so it reads on.
         assert_eq!(source.read_up_to(4, 10, &cancel).unwrap(), b"ef");
-        assert!(source.file.0.read().is_some());
+        assert!(source.file.slot.read().file.is_some());
 
         // A reader in the middle of its work doesn't get in between.
         std::thread::scope(|scope| {
@@ -398,7 +533,7 @@ mod tests {
             for _ in 0..50 {
                 give_way(|_| {
                     std::thread::sleep(std::time::Duration::from_micros(200));
-                    assert!(source.file.0.read().is_none());
+                    assert!(source.file.slot.read().file.is_none());
                 });
             }
             give_way(|_| std::fs::write(&path, b"another one").unwrap());

@@ -841,6 +841,38 @@ fn pages_are_drawn_where_one_looks() {
     );
 }
 
+/// Scrolling on while the file is loaded again must not mark pages of the new document as broken, or draw old ones for
+/// it.
+#[test]
+fn pages_of_the_old_document_are_not_those_of_the_new_one() {
+    let mut stage = Stage::new();
+    stage.show("pages.bak");
+    stage.settle();
+    let (begun, may_end) = stage.actor.gate("pages.bak");
+    let mut item = stage.file("pages.bak");
+    item.entry.modified = Time::from_unix(1, 0);
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.pass(ms(10_000));
+    begun.recv_timeout(WAIT).unwrap();
+    let count = stage.actor.log().len();
+    stage.session.show_pages(3..5, (300, 300));
+    stage.pass(ms(0));
+    may_end.send(()).unwrap();
+    stage.settle();
+    // Only the first page of the new one, which comes by itself.
+    assert_eq!(stage.actor.log()[count..], ["page 0 300"]);
+    let Some(Preview::Pages(pages)) = stage.session.view().preview else {
+        panic!()
+    };
+    assert!(!pages.is_broken(3) && pages.page(4).is_none());
+    stage.session.show_pages(4..5, (300, 300));
+    stage.settle();
+    let Some(Preview::Pages(pages)) = stage.session.view().preview else {
+        panic!()
+    };
+    assert!(pages.page(4).is_some());
+}
+
 #[test]
 fn drawn_pages_have_a_limit() {
     let mut stage = Stage::with(|env| env.rules.pages = 3 * 360_000);
