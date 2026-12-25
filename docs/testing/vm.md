@@ -1,9 +1,10 @@
 # The Windows VMs: run and drive Bex
 
 Bex is **built on the Mac** (`tools/build-win`, see [`../architecture.md`](../architecture.md) section 9) and run in
-Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are six
-VMs, called lanes: lane 1 is the person's own VM, and lanes 2 to 6 are copies of it for testing (5 and 6 since
-2026-12-24, with 4 GB of memory instead of 6). Take lane 1 only when no other is free, and change none of its settings. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
+Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are four
+VMs, called lanes: lane 1 is the person's own VM, and lanes 3, 5 and 6 are copies of it for testing (5 and 6 with
+4 GB of memory instead of 6; lanes 2 and 4 were deleted on 2026-12-25 to give the Mac its disk back, and
+`tools/vm/lane status` lists the lanes that exist). Take lane 1 only when no other is free, and change none of its settings. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
 `tools/vm/lane release <n>`. Never use a VM you have not acquired.
 
 Everything below was run on 2026-12-23 unless it says otherwise.
@@ -98,10 +99,18 @@ The exe cannot be relinked while it runs, so kill it before building.
 
 ## Clipboard and locks
 
-- **Lanes 2 to 6 do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
+- **The copies (lanes 3, 5 and 6) do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
   something to clean up. With it on, a copy in one VM reaches the Mac, where somebody works, and from there the other
   VMs. Lane 1 is the person's own VM and does share its clipboard: run tests that copy, cut or read the clipboard on
-  lanes 2 to 6 (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
+  a copy (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
+- **The VM images are most of what fills the Mac's disk, and they only shrink when asked.** What Windows deletes
+  comes back to the Mac after a trim, not before. `tools/vm/free-disk.ps1` (as administrator, while you hold the lane
+  and nothing of a test runs) deletes Windows' update download caches, temp folders, crash dumps, old `C:\dev\run`
+  folders and Edge versions that are no longer run; `-Clone` adds restore points and the Recycle Bin, for the copies
+  only, never lane 1. Then restart the VM (the page file, which grows to 8 to 11 GB, starts again at about 1.5 GB)
+  and run `tools/vm/trim-disk.ps1` as administrator. Copy both scripts to `C:\dev` first: the administrator has no
+  Z:. On 2026-12-25 this took one image from 45 GB to 28 GB (`du -m` on its `disk.qcow2`). The copies share most of
+  their disk blocks, so deleting one gives back only what was its own: 8 and 21 GB for the two that went.
 - **While others wait, a lane is yours for 20 minutes.** The `touch` after that gives a last 5 minutes and says so:
   finish the step, close what you started, release, and acquire again for the rest. The touch after those 5 minutes
   is refused, and the lane goes to the next in line. `tools/vm/lane status` lists who waits.
