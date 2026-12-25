@@ -413,7 +413,7 @@ The client blocks, so it needs threads, not a runtime.
 
 | Work | Where |
 | --- | --- |
-| Listing, HEAD, previews | `spawn_blocking` on GPUI `main`. I did not find its thread limit, so cap it at 8 per connection ourselves |
+| Listing, HEAD, previews | Threads of our own, at most 8 per connection. Not `spawn_blocking` on GPUI `main`: its threads never end (gpui.md, "Frames and idling") |
 | Uploads and downloads | The engine's own workers, start with 8 per connection |
 
 On crates.io 0.3.0 there is no `spawn_blocking`. Use our own threads there.

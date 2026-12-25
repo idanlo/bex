@@ -50,7 +50,7 @@ Read from both trees:
 | Row geometry from a `uniform_list` scroll handle | No | Yes |
 | "Segoe UI Variable" by family name | Not found | Found |
 | Window shown before its first frame | Yes, so it flashes | No |
-| Blocking work | Shares the async pool | `spawn_blocking` pool |
+| Blocking work | Shares the async pool | `spawn_blocking` pool, which never sleeps again: see "Frames and idling" |
 
 `docs/src/reference/release-notes.md` lists the unreleased changes. Upgrade deliberately: pick a new commit, read the notes,
 run the tests. When 0.4.0 is published with these changes, switch to it.
@@ -253,6 +253,18 @@ then nothing. **[ran]** On Windows the vsync thread then parks. **[read]**
 
 What keeps an app awake: a repeating `with_animation`, a focused caret that blinks by timer, a GIF, or calling `request_animation_frame()`
 unconditionally in `render`. Search for these first when idle CPU is above zero.
+
+What kept Bex awake until 0.1.4, found on 25 December by counting thread by thread (`tools/vm/idle-threads.ps1`). **[ran]**
+
+- **`BackgroundExecutor::spawn_blocking`.** One call, and a thread `blocking-N` wakes twice a second until the process ends;
+  three of them after the first Storage tab. The pool is the crate `blocking` 1.7.0, whose `main_loop` lets an idle thread go
+  only if there are more threads than the limit, which is never. The crate and GPUI are pinned, so Bex doesn't call it, and
+  `clippy.toml` refuses it: use `bex_core::worker::Worker`, whose thread ends. GPUI itself calls it in
+  `App::add_recent_document` on Windows, which Bex doesn't use either.
+- **A timer that asks a job how far it is, for as long as there is a job.** A copy that asks "Replace or skip files", is paused
+  or waits for another one doesn't move, perhaps overnight. The status bar was redrawn ten times a second meanwhile, dialog and
+  all: 4 s of processor time in a minute, 7% of a core. Ask what the job does before arming the next timer, and let its change
+  of state start the timer again (`Work::moves` in `crates/bex-browser/src/work.rs`).
 
 ## 4. Layout and styling
 
@@ -481,7 +493,7 @@ GIFs animate if the element has an `.id(..)`, and redraw their view for as long 
 | Awaiting and updating entities | `cx.spawn(async move \|this, cx\| ..)`: main thread, weak `this` |
 | The same, with a window | `cx.spawn_in(window, ..)` |
 | CPU work that yields | `cx.background_spawn(async move { .. })` |
-| Blocking calls: directory listings, network shares, archives | `cx.background_executor().spawn_blocking(move \|\| ..)` |
+| Blocking calls: directory listings, network shares, archives | `bex_core::worker::Worker`. Not `spawn_blocking`, whose threads never end: see "Frames and idling" |
 | A thread with COM state | `cx.background_executor().dedicated().name("bex-shell").spawn(..)` |
 
 - **Dropping a `Task` cancels it** at its next await. Store it in the entity so that navigating away cancels the old load, or `.detach()` it.

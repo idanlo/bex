@@ -11,7 +11,7 @@
 #   asked   the part of both that fell into moments in which an accessibility client was asking the window, see below
 #   Windows the processor time that Windows counts. Don't use it: it moves in steps of 15.6 ms and gives a whole step to
 #           whatever runs as the clock ticks. A thread that a timer wakes always runs just then, so GPUI's check twice
-#           a second shows as anything from 0 to 50 ms in a minute here, and it takes 9
+#           a second shows as anything from 0 to 50 ms in a minute here, and it takes 4 to 11
 #   when    the seconds in which it woke, the first dozen: a timer shows as an even row
 #
 # THE VM ITSELF ASKS THE WINDOW IN FRONT. VMPal Tools (seen with 0.83) reads the foreground window through UI Automation

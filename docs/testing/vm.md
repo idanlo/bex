@@ -142,7 +142,8 @@ only the rows it has rendered. `.accessibility_id("...")` sets the UIA Automatio
   then builds the tree on every frame: scrolling cost 63% of a core instead of 42% (debug build). `vmpal_act` reads
   the tree by default too; pass `"observe": "none"`. To measure, start a fresh process.
 - **Measure idle CPU with `run.ps1 -NoFocus`.** VMPal's own tools ask the focused window for its elements from time to
-  time, also when nobody calls `vmpal_tree`. That turns accessibility on, and the CPU time it costs looks like Bex's.
+  time, also when nobody calls `vmpal_tree`. That turns accessibility on, and the CPU time it costs looks like Bex's:
+  about 100 ms in a minute. `tools/vm/idle-threads.ps1 -Id <process id>` counts per thread and tells it apart.
 - `vmpal_tree` lists the focused window's elements. For another window, pass its `id` from the list as `window`.
 
 `vmpal_screenshot` with `"maxWidth": 1440` gives real pixels. The default of 1280 scales the picture **and the
