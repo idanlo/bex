@@ -158,13 +158,18 @@ Bex has two speeds, and every number has to say which of them it is about.
   is in front is in the slow state after about two seconds without the switch, whatever you did or didn't call.
 - Some parts of Windows ask as well: the on-screen keyboard, Magnifier, Voice Access, and the touch keyboard's process
   (`TabTip.exe`), which asks every new window for as long as it runs, also without a keyboard on the screen. The emoji
-  panel, clipboard history, Snap layouts and the search of Start did not (Windows 11 24H2, 2026-12-25).
+  panel, clipboard history, Snap layouts and the search of Start did not seem to (Windows 11 24H2, 2026-12-25). That is
+  judged by the rhythm of the requests, because a window can seldom learn who asked: in ten minutes of plain use 440 of
+  455 requests had no name, but all came in groups of five about every 5.6 seconds, which is VMPal Tools. `TabTip.exe` did
+  not run by itself in that VM.
 - To measure the slow state, start without the switch and call `vmpal_tree` once before the first key.
 - Compare two builds in the same state only. A build from before the switch (0.1.5 and older) ignores it. Then compare
   both in the slow state, or say that the older one was probably asked.
 - Settings, About, "Copy diagnostic info" says which state it is: "Accessibility not asked for", "Accessibility asked for by
   another program", or "Accessibility off for this run".
-- With the switch nothing in the window can be found by name, and no screen reader works. It is not for people.
+- With the switch nothing in the window can be found by name, and no screen reader works. It is not for people. So Bex obeys
+  it only together with `BEX_DATA_DIR`, which `run.ps1` always sets: a `BEX_NO_A11Y` that was set for a whole PC by mistake
+  silences nobody. The log says when it was not obeyed.
 
 `vmpal_screenshot` with `"maxWidth": 1440` gives real pixels. The default of 1280 scales the picture **and the
 coordinates of every other tool** until the next screenshot. `region` zooms in; use `"format": "png"` to judge text.
