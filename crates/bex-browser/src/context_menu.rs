@@ -482,6 +482,7 @@ fn item_menu(
             &[
                 "files.compress",
                 "files.copy_path",
+                "files.copy_network_path",
                 "files.properties",
                 "-",
                 "files.more_options",
@@ -606,6 +607,7 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
             "terminal.open_here",
             "storage.show",
             "files.copy_path",
+            "files.copy_network_path",
             "-",
             "files.properties",
             "-",

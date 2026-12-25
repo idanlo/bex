@@ -532,23 +532,24 @@ Order matters more than length: people find items by position. An item that can'
 
 | Target | Menu |
 | --- | --- |
-| **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Properties (Alt+Enter) — Show more options (Shift+right-click) |
-| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Properties — Show more options |
+| **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Copy network path · Properties (Alt+Enter) — Show more options (Shift+right-click) |
+| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Archive** | As a file, with a group after Open with: Extract here · Extract to “name\” · Extract to… |
 | **Program** | As a file, with "Run as administrator" (Ctrl+Shift+Enter) after Open |
 | **Picture** | As a file, with "Set as desktop background" and "Rotate right" after Open with |
-| **Several items** | [Cut, Copy, Rename, Share, Delete] — Open — Extract here · Extract each to its own folder (all archives) — Compress to ▸ · Copy as path · Properties — Show more options |
+| **Several items** | [Cut, Copy, Rename, Share, Delete] — Open — Extract here · Extract each to its own folder (all archives) — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Search result** | As its type, with "Open file location" after Open |
 | **Item in an archive** | [Copy] — Open · Quick Look — Extract to… · Properties |
 
 - Paste is in the row when the target is a folder and the clipboard has files.
 - "Open with" lists the apps Windows suggests, then "Choose another app". "Compress to" has "ZIP file", "7z file" and "TAR file".
 - "Show more options" opens Windows' own menu, including everything other programs added to it. It is slower, so it is never loaded before it is asked for.
+- "Copy network path" is there only for what is on a network drive with a letter. It copies `"\\server\share\Projects\plan.docx"` for `S:\Projects\plan.docx`, in quotes and one per line, like "Copy as path". The start is what the letter was mapped to, as Windows says it: a DFS path is followed no further. If Windows can't say, as when the drive was disconnected while the menu was open, the clipboard stays as it is and the status bar says for 8 seconds: "Nothing was copied: Windows doesn't say which network folder S: stands for."
 - Menus open within one frame. Nothing in them waits for another program.
 
 ### Empty space
 
-View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path — Properties (Alt+Enter) — Show more options
+View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
 
 ### Elsewhere
 
@@ -1050,6 +1051,7 @@ Left: counts. Right: operations, place, view buttons.
 | Terminal | "Windows PowerShell" and "128 × 41" |
 | Storage | "403 GB in 1,284,906 files" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
+| The network path can't be copied | "Nothing was copied: Windows doesn't say which network folder S: stands for." for 8 seconds |
 | "Not now" on the card of the first start | "You can open Bex with Win+E later: Settings, Startup." for 8 seconds |
 
 Right: "2 operations" with a meter, or "1 operation needs an answer" (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
@@ -1200,6 +1202,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
+| `menu.copynetworkpath` | "Copy network path" | `MenuItem` | MenuItem |
 | `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |
 | `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
 | `menu.loading`, `menu.empty` | "Loading…" after 150 ms, "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
