@@ -648,7 +648,38 @@ fn cards_say_why() {
     fs::remove_file(stage.folder.path().join("gone.bak")).unwrap();
     stage.session.show_at(stage.now, item, Vec::new());
     stage.settle();
-    assert!(matches!(stage.reason(), Some(CardReason::ReadFailed(_))));
+    assert_eq!(
+        stage.reason(),
+        Some(CardReason::ReadFailed(Unreadable::Gone))
+    );
+}
+
+/// What went wrong is told apart, and its text goes no further: see also the type of [`CardReason::ReadFailed`].
+#[test]
+fn errors_become_reasons() {
+    use bex_core::{Error, ErrorKind, Reason};
+    let of = |error: Error, in_archive| unreadable(error.into(), in_archive);
+    let read = CardReason::ReadFailed;
+    for (kind, why) in [
+        (ErrorKind::NotFound, Unreadable::Gone),
+        (ErrorKind::AccessDenied, Unreadable::NoPermission),
+        (ErrorKind::Auth, Unreadable::NoPermission),
+        (ErrorKind::InUse, Unreadable::InUse),
+        (ErrorKind::Offline, Unreadable::OutOfReach),
+        (ErrorKind::Unsupported, Unreadable::Other),
+        (ErrorKind::Other, Unreadable::Other),
+    ] {
+        let error = Error::new(kind).at(&bex_core::testing::at(r"C:\work\pack.zip\long.csv"));
+        assert_eq!(of(error, false), read(why), "{kind:?}");
+    }
+    let locked = || Error::because(Reason::NeedsPassword);
+    assert_eq!(of(locked(), true), read(Unreadable::LockedArchive));
+    let archived = Error::because(Reason::Archived);
+    assert_eq!(of(archived, false), read(Unreadable::Archived));
+    let damaged = Error::because(Reason::Damaged);
+    assert_eq!(of(damaged, false), CardReason::Damaged);
+    let plain = std::io::Error::other("the helper can't be limited");
+    assert_eq!(unreadable(plain, false), read(Unreadable::Other));
 }
 
 #[test]

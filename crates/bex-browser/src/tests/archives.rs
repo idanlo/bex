@@ -138,6 +138,30 @@ fn work_in_an_extracted_file_is_not_replaced(cx: &mut TestAppContext) {
     assert!(mine.with_file_name("summary (2).csv").exists());
 }
 
+/// Somebody replaces the archive that a tab is in, while another tab is in front.
+#[gpui::test]
+fn a_replaced_archive_is_read_again_when_its_tab_comes_back(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let mut f = Fixture::with_archive(cx, real.path(), "november.zip", NOVEMBER);
+    let file = local(&real.path().join("november.zip"));
+    f.go(file.enter_archive());
+    assert_eq!(f.names(), ["readme.txt", "summary.csv"]);
+    let other = include_bytes!("archives/other.zip");
+    let switch = |f: &mut Fixture, active| {
+        f.act(|tab, window, cx| tab.set_active(active, window, cx));
+    };
+    switch(&mut f, false);
+    fs::write(real.path().join("november.zip"), other).expect("the other archive");
+    f.disk.add_file(&file, other.to_vec());
+    switch(&mut f, true);
+    f.until("the new list is there", |tab| {
+        tab.listing
+            .as_ref()
+            .is_some_and(|listing| listing.snapshot.len() == 1)
+    });
+    assert_eq!(f.names(), ["december.txt"]);
+}
+
 #[gpui::test]
 fn files_are_copied_out_of_an_archive(cx: &mut TestAppContext) {
     let real = tempfile::tempdir().expect("a folder");

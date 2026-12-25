@@ -743,7 +743,7 @@ impl FilesTab {
         if let Some(listing) = &self.listing
             && self.active
             && listing.unwatched
-            && matches!(listing.location(), Location::Local(_))
+            && (matches!(listing.location(), Location::Local(_)) || listing.is_in_archive())
             && listing.is_finished()
         {
             self.refresh(cx);

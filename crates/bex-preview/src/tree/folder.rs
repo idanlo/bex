@@ -120,6 +120,7 @@ fn list(
                 size: entry.size,
                 packed: None,
                 modified: entry.modified,
+                ..About::default()
             };
             let listed = parent.is_none() || tree.nodes.len() < MOST_BELOW;
             let id = if listed {

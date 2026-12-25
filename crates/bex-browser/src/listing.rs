@@ -230,6 +230,21 @@ impl Listing {
         self.dir.location()
     }
 
+    /// A folder in an archive on a disk or share. Nobody watches the archive's file.
+    pub fn is_in_archive(&self) -> bool {
+        if self.tally.is_some() {
+            return false; // results can't be read again, only searched for
+        }
+        let mut at = self.location();
+        while let Location::Archive { file, .. } = at {
+            at = file;
+        }
+        matches!(
+            (self.location(), at),
+            (Location::Archive { .. }, Location::Local(_))
+        )
+    }
+
     /// It could not be read, and says so where the rows would be.
     pub fn has_failed(&self) -> bool {
         matches!(self.snapshot.state(), LoadState::Failed(_))
@@ -242,7 +257,9 @@ impl Listing {
 
     /// The tab came to the front, or went to the back.
     pub fn set_active(&mut self, active: bool, cx: &App) {
-        self.watching.active.store(active, Relaxed);
+        let was_active = self.watching.active.swap(active, Relaxed);
+        // The archive may be another file by now. Reading it again costs a look at its size and time if it isn't.
+        self.stale |= active && !was_active && self.is_in_archive();
         if active && std::mem::take(&mut self.stale) {
             self.watch_again(cx);
             self.dir.refresh();
@@ -279,7 +296,7 @@ impl Listing {
     }
 
     /// Takes over what the model has published. Returns whether the selection or the focus is another one now, or the
-    /// item with the focus has changed: what shows it has to look again.
+    /// item with the focus or the size of the selected ones has changed: what shows it has to look again.
     pub fn take_snapshot(&mut self, row_height: Pixels) -> bool {
         let now = self.dir.snapshot();
         if now.sequence() == self.snapshot.sequence() {
@@ -300,6 +317,7 @@ impl Listing {
             self.tried_again = false;
         }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
+        let sizes = self.selection.summary(&before);
         let seen = |snapshot: &Snapshot| {
             let item = snapshot.item(focus?)?;
             Some((item.name.to_name(), item.size, item.modified))
@@ -318,7 +336,10 @@ impl Listing {
             // Rows still go in above it while it loads.
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
         }
-        changed || selected != self.selection.len() || focus != self.selection.focus()
+        changed
+            || selected != self.selection.len()
+            || focus != self.selection.focus()
+            || sizes != self.selection.summary(&self.snapshot)
     }
 
     /// The folder has just gone away, with a share or a drive. A message stands where the rows were, so nothing may find

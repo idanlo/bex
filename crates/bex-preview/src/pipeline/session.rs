@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     api::{Bitmap, Cancel, Cost, Fact, Fail, FileKind, Key, Reach, Tier},
-    model::{CardAction, CardReason, InfoCard, Sheet},
+    model::{CardAction, CardReason, InfoCard, Sheet, Unreadable},
     source,
 };
 
@@ -1674,13 +1674,10 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
         ),
         Fail::Blocked(TOO_LONG | "time") => (CardReason::TookTooLong, &[]),
         Fail::Blocked(rule) => (CardReason::Blocked(rule.into()), &[ShowAsHex]),
-        Fail::Io(e) if is_locked(&e, task) => (
-            CardReason::ReadFailed(
-                "Its archive is protected. Open the file to enter the password.".into(),
-            ),
-            &[],
-        ),
-        Fail::Io(e) => (CardReason::ReadFailed(e.to_string().into()), &[]),
+        Fail::Io(e) => {
+            let in_archive = matches!(task.item.location, Location::Archive { .. });
+            (unreadable(e, in_archive), &[])
+        }
     };
     InfoCard {
         reason: Some(reason),
@@ -1689,13 +1686,20 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
     }
 }
 
-/// Whether it is the archive around the file that wants a password. The list asks for it, not the preview.
-fn is_locked(error: &std::io::Error, task: &Task) -> bool {
-    let ours = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<bex_core::Error>());
-    matches!(task.item.location, Location::Archive { .. })
-        && ours.is_some_and(|e| e.kind() == bex_core::ErrorKind::Auth)
+/// What an error at reading means for a person. Its text says nothing to anybody but us, and is in the log.
+fn unreadable(error: std::io::Error, in_archive: bool) -> CardReason {
+    use bex_core::{ErrorKind, Reason};
+    let error = bex_core::Error::from(error);
+    CardReason::ReadFailed(match (error.reason(), error.kind()) {
+        (Some(Reason::Damaged), _) => return CardReason::Damaged,
+        (Some(Reason::Archived), _) => Unreadable::Archived,
+        (_, ErrorKind::NotFound) => Unreadable::Gone,
+        (_, ErrorKind::Auth) if in_archive => Unreadable::LockedArchive,
+        (_, ErrorKind::AccessDenied | ErrorKind::Auth) => Unreadable::NoPermission,
+        (_, ErrorKind::InUse) => Unreadable::InUse,
+        (_, ErrorKind::Offline) => Unreadable::OutOfReach,
+        _ => Unreadable::Other,
+    })
 }
 
 #[cfg(test)]

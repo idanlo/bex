@@ -36,6 +36,7 @@ pub(crate) use card::item_icon;
 use crate::{
     previews::{Pic, Place, Previews, Subject},
     web::Scroll,
+    words,
 };
 
 /// The largest zoom, and what one step of the wheel or of Ctrl+plus does.
@@ -492,17 +493,26 @@ impl Render for Stage {
                 pages
             }),
             Shown::Text(doc) => {
+                let first_part = doc.is_first_part().then(|| {
+                    let format = &Previews::environment(cx).services.format;
+                    words::first_lines(doc.line_count().0, format.as_ref())
+                });
                 let text = Self::in_room(cx, |stage, room, window, cx| {
                     text::render(stage, doc, room, window, cx)
                 });
-                match no_browser {
+                let below = match (no_browser, first_part) {
+                    (Some(why), _) => Some(("no_browser", why.into())),
+                    (_, Some(lines)) => Some(("first_only", lines)),
+                    _ => None,
+                };
+                match below {
                     None => text,
-                    Some(why) => div()
+                    Some((id, says)) => div()
                         .size_full()
                         .flex()
                         .flex_col()
                         .child(div().flex_1().min_h_0().child(text))
-                        .child(table::line_below(self, "no_browser", why.into(), cx))
+                        .child(table::line_below(self, id, says, cx))
                         .into_any_element(),
                 }
             }
@@ -532,7 +542,7 @@ impl Render for Stage {
             .control(self.id("content"), Role::Document, described)
             .on_scroll(cx.listener(Self::wheel))
             .child(content)
-            .when(state == State::Slow, |stage| {
+            .when(subject && state == State::Slow, |stage| {
                 stage.child(div().absolute().top_0().left_0().right_0().child(
                     ProgressBar::waiting(self.id("loading"), "Loading the preview"),
                 ))
