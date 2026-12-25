@@ -1431,6 +1431,8 @@ mod tests {
         t.file("b.txt", "on");
         assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "a part");
         copy_of(&from, &to, true).unwrap();
+        // The dates of files move on in steps of up to 16 ms, and the test is quicker.
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(from.to_path_buf(), "two").unwrap();
         assert_eq!(delete().unwrap_err().kind(), ErrorKind::Changed, "saved");
         assert_eq!(text(&from).as_deref(), Some("two"));
@@ -1529,6 +1531,7 @@ mod tests {
 
     #[test]
     fn a_preview_is_never_in_the_way() {
+        let _alone = crate::give_way::ALONE.lock();
         let t = Temp::new();
         let (new, old) = (t.file("new.txt", "new"), t.file("old.txt", "old"));
         let looker = Looker::at(&old);
@@ -1556,6 +1559,7 @@ mod tests {
     /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
     #[test]
     fn a_preview_is_not_in_the_way_on_a_share() {
+        let _alone = crate::give_way::ALONE.lock();
         let t = Temp::new();
         t.file("new.txt", "new");
         t.file("old.txt", "old");
@@ -1583,6 +1587,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_open_elsewhere_is_in_use() {
+        let _alone = crate::give_way::ALONE.lock();
         let t = Temp::new();
         let (new, old) = (t.file("new.txt", "new"), t.file("old.txt", "old"));
         let with = |share| {

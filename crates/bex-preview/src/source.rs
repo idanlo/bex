@@ -306,6 +306,10 @@ impl Seek for SourceReader {
     }
 }
 
+/// For tests that make files give way, which concerns those of every test.
+#[cfg(test)]
+pub(crate) static ALONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +373,7 @@ mod tests {
 
     #[test]
     fn file_source_gives_way() {
+        let _alone = ALONE.lock();
         use bex_platform::give_way::give_way;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.bin");

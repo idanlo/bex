@@ -65,6 +65,10 @@ pub fn give_way<R>(act: impl FnOnce(bool) -> R) -> R {
     act(any)
 }
 
+/// For tests that look whether something is open: any other may close it.
+#[cfg(test)]
+pub(crate) static ALONE: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -84,6 +88,7 @@ mod tests {
 
     #[test]
     fn everything_is_closed_until_it_is_done() {
+        let _alone = ALONE.lock();
         let looker = Arc::new(Looker(AtomicBool::new(true)));
         register(&looker);
         let again = give_way(|any| {
@@ -106,6 +111,7 @@ mod tests {
 
     #[test]
     fn who_has_gone_is_forgotten() {
+        let _alone = ALONE.lock();
         let looker = Arc::new(Looker(AtomicBool::new(true)));
         register(&looker);
         let gone = Arc::downgrade(&looker);

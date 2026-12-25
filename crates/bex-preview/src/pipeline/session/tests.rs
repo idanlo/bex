@@ -925,6 +925,7 @@ fn lines_come_when_they_are_needed() {
 #[test]
 fn a_file_that_was_replaced_is_loaded_anew() {
     use bex_platform::give_way::give_way;
+    let _alone = crate::source::ALONE.lock();
     let text = |word: &str| -> String { (0..100_000).map(|n| format!("{word} {n}\n")).collect() };
     let mut stage = Stage::new();
     let item = stage.file_with("a.txt", text("old").as_bytes());
@@ -955,6 +956,7 @@ fn a_file_that_was_replaced_is_loaded_anew() {
 #[test]
 fn a_file_replaced_while_it_loads_shows_no_error() {
     use bex_platform::give_way::give_way;
+    let _alone = crate::source::ALONE.lock();
     let mut stage = Stage::new();
     let (begun, may_end) = stage.actor.gate("text.bak");
     stage.show("text.bak");
