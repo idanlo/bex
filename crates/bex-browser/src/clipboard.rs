@@ -4,7 +4,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use bex_core::{Location, path::LocalPath};
 use bex_ops::{OnConflict, Request};
-use bex_platform::{Clipboard, FileIntent, FilesOnClipboard, Registration, paths_as_text};
+use bex_platform::{Clipboard, Drive, FileIntent, FilesOnClipboard, Registration, paths_as_text};
 use bex_workbench::TabItem as _;
 use futures::{
     StreamExt as _,
@@ -21,6 +21,18 @@ pub(crate) fn copy_as_path(paths: &[LocalPath], window: &Window, cx: &App) {
     if let Err(error) = clipboard.set_text(owner_of(window), &paths_as_text(paths)) {
         log::warn!("cannot copy as path: {error}");
     }
+}
+
+/// The path as other PCs find it, by what a letter was mapped to. `None` if Windows has not said that.
+fn network_path<'a>(
+    path: &LocalPath,
+    drives: impl IntoIterator<Item = &'a Drive>,
+) -> Option<LocalPath> {
+    let letter = path.drive_letter()?;
+    let mut drives = drives.into_iter();
+    let drive = drives.find(|drive| drive.root.drive_letter() == Some(letter))?;
+    let mut names = path.components();
+    names.try_fold(drive.remote.clone()?, |at, name| at.join(name))
 }
 
 /// What is on the clipboard, as far as lists show it.
@@ -183,12 +195,44 @@ impl FilesTab {
     }
 
     pub(crate) fn copy_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        copy_as_path(&self.paths_to_copy(cx), window, cx);
+    }
+
+    fn paths_to_copy(&self, cx: &App) -> Vec<LocalPath> {
         let mut paths = self.chosen_paths(cx);
         if paths.is_empty() {
             // Nothing is selected: the folder itself, as its menu says.
             paths.extend(self.place().local().cloned());
         }
-        copy_as_path(&paths, window, cx);
+        paths
+    }
+
+    /// Whether "Copy network path" is for what is shown here. Everything in a list is on the drive of its folder.
+    pub(crate) fn on_network_drive(&self, cx: &App) -> bool {
+        let path = match self.listing {
+            Some(_) => self.place().local().cloned(),
+            None => self.chosen_paths(cx).pop(),
+        };
+        path.is_some_and(|path| Shared::of(cx).places.read(cx).is_network(&path.root()))
+    }
+
+    pub(crate) fn copy_network_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.paths_to_copy(cx);
+        let Some(first) = paths.first() else {
+            return;
+        };
+        let drives = Shared::of(cx).places.read(cx).drives();
+        let drives = || drives.iter().map(|drive| &drive.drive);
+        let there: Option<Vec<_>> = paths.iter().map(|at| network_path(at, drives())).collect();
+        if let Some(there) = there {
+            return copy_as_path(&there, window, cx);
+        }
+        let text = format!(
+            "Nothing was copied: Windows doesn't say which network folder {} stands for.",
+            first.root().name_or_root().display()
+        );
+        let work = Shared::of(cx).work.clone();
+        work.update(cx, |work, cx| work.tell(text.into(), cx));
     }
 
     /// Puts the files on the clipboard into a folder.
@@ -264,7 +308,7 @@ fn locations(paths: &[LocalPath]) -> Vec<Location> {
 mod tests {
     use super::*;
     use bex_core::error::Result;
-    use bex_platform::{Changed, MemoryClipboard, Owner, Reply};
+    use bex_platform::{Changed, DriveKind, MemoryClipboard, Owner, Reply};
     use gpui::{AppContext as _, TestAppContext};
     use parking_lot::Mutex;
 
@@ -305,6 +349,49 @@ mod tests {
         }
         fn on_change(&self, changed: Changed) -> Result<Registration> {
             self.memory.on_change(changed)
+        }
+    }
+
+    #[test]
+    fn a_letter_becomes_its_share() {
+        let path = |text: &str| LocalPath::parse(text).expect("a path");
+        let drive = |root, remote: Option<&str>| Drive {
+            root: path(root),
+            kind: DriveKind::Network,
+            remote: remote.map(path),
+            label: None,
+            connected: true,
+        };
+        let drives = [
+            drive(r"R:\", None),
+            drive(r"S:\", Some(r"\\files01\team")),
+            drive(r"T:\", Some(r"\\files01\team\")),
+            drive(r"U:\", Some(r"\\files01\team\North & South")),
+        ];
+        let there = |at: &str| {
+            let there = network_path(&path(at), &drives);
+            there.map(|there| there.display().into_owned())
+        };
+        for (at, expected) in [
+            (
+                r"S:\Projects\plan.docx",
+                r"\\files01\team\Projects\plan.docx",
+            ),
+            (r"s:\a b\c  d.txt", r"\\files01\team\a b\c  d.txt"),
+            (
+                "S:\\\u{5D3}\u{5D5}\u{5D7}\u{5D5}\u{5EA}\\\u{5E1}\u{5D5}\u{5E3}.pdf",
+                "\\\\files01\\team\\\u{5D3}\u{5D5}\u{5D7}\u{5D5}\u{5EA}\\\u{5E1}\u{5D5}\u{5E3}.pdf",
+            ),
+            (r"S:\odd.\end.", r"\\files01\team\odd.\end."),
+            (r"S:\", r"\\files01\team"),
+            (r"T:\", r"\\files01\team"),
+            (r"T:\x", r"\\files01\team\x"),
+            (r"U:\x", r"\\files01\team\North & South\x"),
+        ] {
+            assert_eq!(there(at).as_deref(), Some(expected), "{at}");
+        }
+        for at in [r"R:\x", r"C:\x", r"\\files01\team\x"] {
+            assert_eq!(there(at), None, "{at}");
         }
     }
 
