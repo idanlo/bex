@@ -12,37 +12,44 @@ blue window asks whether they want to run it.
 2. IT can end it for everybody by naming the page's address in the group policy "Site to Zone Assignment List" with the
    value `1` (Local intranet). Files downloaded after that carry no mark, and Bex starts without a question.
 3. One person can do the same for themselves in Internet Options, or tick **Unblock** once for each downloaded copy.
-4. Edge has a message of its own at the download. The setting does not end that one.
+4. Edge has a message of its own when `bex.exe` is downloaded. The setting does not end that one. In our tests it did not
+   come for the zip that holds the same `bex.exe`.
+5. So the smoothest way we saw is both together: the page offers the zip, and IT sets the policy. Then neither Edge nor
+   Windows said anything. Without IT the zip works too, if each person unblocks it **before** unpacking it.
 
 ## What this rests on
 
 Three kinds of statement are kept apart below: what somebody **saw**, what is **documented**, and what is **our
 conclusion** and was not tried.
 
-Seen, in two runs in the night of 25 December 2026:
+Seen, in three runs in the night of 25 December 2026:
 
 - **The first run** (one test PC) put the mark on files by hand and tried shares, signatures and several settings.
 - **The second run** (two test PCs) did the whole case with Edge: an internal-style page at
   `http://files.corp.example:8088/`, later also `https://files.corp.example:8443/`, then the real group policy.
+- **The third run** (two test PCs) tried what was still open: the zip, IP addresses, names without dots on a PC set the way
+  Windows ships it, the policy for users, and more starts for Trusted sites and for the setting made by hand.
 
 All test PCs were virtual machines with copies of one Windows 11 Pro 24H2 (build 26100.4349, ARM64, Edge 159), outside a
-company domain. "Without internet" means that firewall rules stopped `smartscreen.exe` and Edge from reaching
-Microsoft. Where nothing else is said, a thing was seen once.
+company domain. Each served the web page and the share itself. "Without internet" means that firewall rules stopped
+`smartscreen.exe` and Edge from reaching Microsoft. Where nothing else is said, a thing was seen once.
 
-**Nothing was seen on Windows 10, on an Intel PC, on a PC in a company domain, or with a file server on another
-computer.**
+**Nothing was seen on Windows 10, on an Intel PC, on a PC in a company domain, or with a web server or file server on
+another computer.**
 
 Two properties of the test PCs matter for reading the results:
 
-- Smart App Control, a protection of Windows 11, was in evaluation mode (read on two of the three PCs).
-- The intranet settings had already been switched on for the user (`AutoDetect` = 0, `IntranetName` = 1,
-  `UNCAsIntranet` = 1). An untouched PC outside a domain may treat names without dots differently.
+- Smart App Control, a protection of Windows 11, was in evaluation mode (on one of the PCs this was not read).
+- In Internet Options, "Automatically detect intranet network" had been switched off for the user, and the three boxes
+  below it were ticked (`AutoDetect` = 0, `IntranetName` = 1, `UNCAsIntranet` = 1). Windows ships with the detection
+  switched on. This matters for names without dots only. The third run switched the detection on for those.
 
 Documented: Microsoft's pages, and the [blog of Eric Lawrence](https://textslashplain.com/2024/11/15/best-practices-for-smartscreen-apprep/),
 who works on Edge and Defender at Microsoft. The blog is first-hand, but not official documentation.
 
 Names such as `03-owner-edge-list-unreachable.jpg` are pictures. They are not in the repository. Those that begin with
-a number are in `shots/warning-page` of the project's cache folder, those that begin with `c` in `shots/warning`.
+a number are in `shots/warning-page` of the project's cache folder, those that begin with `c` in `shots/warning`, and
+those written as `open/...` in `shots/warning-open` (third run).
 
 ## 1. What happens on a PC without internet
 
@@ -67,11 +74,12 @@ Seen in the second run, over http:
    > **Run** / **Don't Run**
 
 4. **After Run.** Bex starts, and the mark stays on the file. The second and the third start asked again
-   (`05-owner-second-start-asks-again.jpg`). The first run saw the same at two starts (`c3-first.png`, `c3-second.png`).
+   (`05-owner-second-start-asks-again.jpg`). The first run saw the same at two starts (`c3-first.png`, `c3-second.png`),
+   and so did the third with a `bex.exe` from the zip (section 2).
 
 Why the page counts as the internet: documented by Microsoft as [the dot rule](https://learn.microsoft.com/en-us/archive/blogs/ieinternals/the-intranet-zone).
 An address with dots in its name, or an IP address, counts as the internet until somebody says otherwise, also when the
-server stands in the same building.
+server stands in the same building. A name without dots is no sure way around it: see section 4.
 
 ## 2. What ends the blue window
 
@@ -91,16 +99,24 @@ How to write the address:
 | Entry | Covers | How we know |
 | --- | --- | --- |
 | `http://files.corp.example` or `https://files.corp.example` | Only that kind of address | Documented; Windows gave the same answer when asked for the zone. The http form was seen through download and start |
-| `files.corp.example` | Both | The same. With the value `1` only the zone was asked |
+| `files.corp.example` | Both | Windows gave that answer when asked for the zone. Seen over http through download and two starts, in the third run |
 | `*.corp.example` | `corp.example` and every name below it, which is wider than needed | Windows was asked for the zone |
+| `192.0.2.10`, an IP address | The web page and the file share at that address | Seen in the third run through download, share and copy, see below |
+| `http://192.0.2.10` or `file://192.0.2.10` | Only the web page, or only the share | Windows was asked for the zone |
+| `192.0.2.1-192.0.2.254` or `192.0.2.*` | Page and share at every address in the range, which is wider than needed | Windows was asked for the zone |
 
 No port number (the page ran on port 8088, the entry had none), no path, and no slash at the end.
 
-- **For chosen users instead of PCs:** the same policy exists under User Configuration. Seen: Windows then puts the
-  address in Local intranet. No download was made with this form.
-- **Trusted sites (value `2`)** also ended the blue window: one start, over https
-  (`12-https-trusted-started.jpg`). The file keeps a mark, with `ZoneId=2` instead of 3. The first run saw the same with a
-  mark of 2 written by hand (`c5-zone2-unreachable.png`). Section 6 says when to prefer it.
+- **A page opened by its IP address.** Seen in the third run, with the real policy and the bare address = `1`: no mark on
+  the download, and two starts without a question (`open/12-ip-policy-edge-open-file-nothing.jpg`,
+  `open/13-ip-policy-second-start-nothing.jpg`). Section 4 has the same for a share.
+- **For chosen users instead of PCs:** the same policy exists under User Configuration. Seen in the third run, with
+  `files.corp.example` = `1`: no mark, and two starts without a question (`open/30-user-policy-first-start-nothing.jpg`,
+  `open/31-user-policy-second-start-nothing.jpg`).
+- **Trusted sites (value `2`)** also ended the blue window: three starts over http in the third run
+  (`open/25-trusted-policy-first-start-nothing.jpg` to `open/27-trusted-policy-third-start-nothing.jpg`) and one over https
+  in the second (`12-https-trusted-started.jpg`). The file keeps a mark, with `ZoneId=2` instead of 3, but Windows does not
+  ask because of it. Section 6 says when to prefer it.
 - While the policy is on, users cannot assign sites themselves (documented). If the company already uses the list, add to
   it. That a second policy object with a list of its own may replace the first is our conclusion.
 
@@ -112,14 +128,39 @@ No port number (the page ran on port 8088, the entry had none), no path, and no 
 3. Copies downloaded earlier keep their mark and keep asking (`10-old-copy-still-asks.jpg`). Download them again, or
    unblock them.
 
+For a share it was enough to open a new File Explorer window (seen once, in the third run).
+
+### Together with the policy: offer the zip
+
+Bex is published as a zip too, with `bex.exe`, a README and the notices. Seen in the third run, without internet:
+
+- **Edge said nothing about the zip.** It offered "Open file" at once, in all three downloads. About `bex.exe`, from the
+  same page in the same minute, it said that it was not able to scan it (`open/01-zip-edge-download-no-message.jpg`,
+  `open/02-exe-same-moment-edge-message.jpg`).
+- **With the policy** (User Configuration, `files.corp.example` = `1`) neither the zip nor the unpacked files had a mark.
+  After "Extract All" Bex started twice without a question (`open/32-policy-and-zip-edge-nothing.jpg` to
+  `open/34-policy-and-zip-second-start-nothing.jpg`). From the click on the page to the running Bex nobody was asked
+  anything. This was done once, and not with the policy under Computer Configuration.
+- **Without the policy** the zip is marked, and File Explorer's "Extract All" passes the mark on to all three files. The
+  blue window came at both starts, also after Run (`open/03-zip-extractall-first-start-blue.jpg`,
+  `open/04-zip-extractall-second-start-blue.jpg`). So the zip has to be unblocked first, as described below.
+
+Bex itself passes the mark on as well when it unpacks a marked zip. PowerShell's `Expand-Archive` and Windows' `tar` left no
+mark, but that goes around the check, so it is not advice for colleagues. Only the marks were read in these cases; nothing
+was started.
+
 ### For one person, without IT: the same setting by hand
 
 Press Start, type "Internet Options", open it, then Security, Local intranet, Sites, Advanced. Type the page's address,
 press Add, then Close, OK, OK. Close all Edge windows, open Edge again and download again.
 
-Seen for `https://files.corp.example`: no mark, and one start without a question (`13-internet-options-by-hand.jpg`,
-`16-by-hand-started-no-dialog.jpg`). For an address with http://, or for a share, the box "Require server verification
-(https:) for all sites in this zone" must not be ticked (documented). If the lists cannot be changed, IT manages them.
+Seen for `http://files.corp.example` in the third run: no mark, and three starts without a question
+(`open/35-by-hand-intranet-list.jpg`, `open/37-by-hand-first-start-nothing.jpg` to
+`open/39-by-hand-third-start-nothing.jpg`). The second run saw the same for `https://files.corp.example` with one start
+(`13-internet-options-by-hand.jpg`, `16-by-hand-started-no-dialog.jpg`).
+
+For an address with http://, or for a share, the box "Require server verification (https:) for all sites in this zone" must
+not be ticked (documented). If the lists cannot be changed, IT manages them.
 
 ### For one copy: Unblock
 
@@ -127,6 +168,11 @@ Right-click `bex.exe`, Properties, tick **Unblock** at the bottom of the General
 mark was gone, and the next start did not ask (`06-properties-unblock.jpg`, `06b-after-unblock-no-question.jpg`). The
 first run saw the same with PowerShell's `Unblock-File` (`c8-unblock-file.png`). It is needed once for each copy and each
 new version.
+
+**A zip is unblocked in the same way, before it is unpacked.** Seen in the third run: after that neither the zip nor the
+three files from "Extract All" had a mark, and Bex started twice without a question
+(`open/05-zip-properties-unblock-ticked.jpg` to `open/07-zip-unblocked-second-start-nothing.jpg`). Whoever has unpacked it
+already can unblock `bex.exe` itself.
 
 If there is no "Unblock", the file is normally clean. A company can hide it, though, with the policy
 ["Hide mechanisms to remove zone information"](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-attachmentmanager)
@@ -139,7 +185,15 @@ shortcut. Eric Lawrence writes that most such tools do not lead to SmartScreen c
 
 ### Steps to give to a colleague
 
-**From the web page**
+**From the web page, if it offers the zip**
+
+1. Download the zip with Edge.
+2. Open the folder with the download. Right-click the zip, choose **Properties**, tick **Unblock** at the bottom and press
+   **OK**. Do this before you unpack it. If there is no "Unblock", the zip is normally clean.
+3. Right-click the zip and choose **Extract All**.
+4. Double-click `bex.exe` in the new folder. You can move it to another folder on your own disk first.
+
+**From the web page, if it offers `bex.exe` itself**
 
 1. Download `bex.exe` with Edge. If Edge says "Microsoft Defender SmartScreen was not able to scan bex.exe", move the
    mouse over that message, click the three dots, then **Keep**.
@@ -153,20 +207,23 @@ shortcut. Eric Lawrence writes that most such tools do not lead to SmartScreen c
 2. Right-click **that copy**, choose **Properties**, tick **Unblock** if it is there, and press **OK**.
 3. Start that copy, never the one on the network drive.
 
-**In both cases**
+**In all cases**
 
-- If you got a zip, unblock the zip in the same way before you unpack it.
 - Do this again for each new version.
+- If you have already unpacked a zip without unblocking it, unblock the unpacked `bex.exe` in the same way.
 - If Windows still asks when you start the copy on your own disk, and there is no "Unblock", your IT department has probably
   hidden it. Ask them.
-- When IT has added the page to the "Local intranet" zone, close all Edge windows, open Edge again and download `bex.exe`
-  again. You then no longer need "Unblock". Edge's message in step 1 still comes.
+- When IT has added the page to the "Local intranet" zone, close all Edge windows, open Edge again and download Bex again.
+  You then no longer need "Unblock". If the page offers `bex.exe` itself, Edge's message still comes.
 
 ## 3. What the setting does not cover
 
-**Edge's own message at the download.** "Was not able to scan" came in every case without internet: with the site in the
-internet zone, in Local intranet and in Trusted sites, over http and https (`08-policy-intranet-edge-restarted-still-complains.jpg`,
-`15-by-hand-edge-still-complains.jpg`). The person chooses **...**, then **Keep**, once for each download.
+**Edge's own message about `bex.exe`.** "Was not able to scan" came for `bex.exe` in every case without internet: with the
+site in the internet zone, in Local intranet and in Trusted sites, set by policy or by hand, by name or by IP address, over
+http and https (`08-policy-intranet-edge-restarted-still-complains.jpg`, `15-by-hand-edge-still-complains.jpg`,
+`open/11-ip-policy-edge-still-complains.jpg`, `open/24-trusted-policy-edge-still-complains.jpg`). The person chooses
+**...**, then **Keep**, once for each download. It did not come for the zip, with or without the policy (section 2), so
+offering the zip is the one way we have seen to avoid it.
 
 Edge has policies for this. **We have not seen any of them work.**
 
@@ -189,44 +246,55 @@ is unblocked.
 
 | Way | What happens | How we know |
 | --- | --- | --- |
-| Web page whose name has no dots, such as `http://bexfiles/` | Edge's message; then no mark, and one start without a question | Seen in the second run (`17-name-without-dots-edge.jpg`), on a PC whose intranet settings were already on |
-| Share by its short name, `\\server\share`, started there | No question | Seen once (`c7-share-computername.png`); the name was the PC's own |
-| The same, copied to the disk with File Explorer | No mark. An unmarked file on the disk starts silently | The missing mark was seen, this copy was not started. Other unmarked files were (`c1.png`, `c8-unblock-file.png`) |
+| Web page whose name has no dots, such as `http://bexfiles/` | **It depends on the PC's intranet settings.** With the automatic detection on, as Windows ships: Edge's message, a mark, and the blue window at both starts. With the detection off and the boxes below it ticked: Edge's message, no mark, one start without a question | Seen in the third run (`open/21-name-without-dots-detect-edge.jpg` to `open/23-name-without-dots-detect-second-start-blue.jpg`) and in the second (`17-name-without-dots-edge.jpg`) |
+| Share by its short name, `\\server\share`, started there | The same: with the detection on, the grey window described below at every start. With it off, no question | Seen at three starts in the third run (`open/18-short-name-share-detect-first-start-asks.jpg`, `open/19-short-name-share-detect-second-start-asks.jpg`) and at one in the first (`c7-share-computername.png`). The name was the PC's own |
+| The same, copied to the disk with File Explorer | With the detection on, **the copy is marked** and brings the blue window. With it off, no mark | Seen in the third run (`open/20-short-name-copy-detect-blue.jpg`). In the first run the missing mark was seen, the copy was not started |
 | Share by a name with dots, `\\files.company.local\share`, started there | The grey window "Open File - Security Warning" at every start, although the file has no mark | Seen at two starts (`c7-share-dotted-first.png`, `c7-share-dotted-second.png`) |
-| Share by IP address, started there | The same grey window | Seen once (`c7-share-ip.png`) |
+| Share by IP address, started there | The same grey window | Seen in the first run (`c7-share-ip.png`) and in the third (`open/10-share-by-ip-no-policy-asks.jpg`), one start each |
 | Drive letter mapped to a name with dots, started there | The same grey window | Seen once (`c7-mapped-drive-dotted.png`) |
 | Copied with File Explorer from any of these three | **The copy is marked**, although the original is not | Marks seen for all three; the copy from the mapped drive was started and showed the blue window (`c7-copy-mapped-start.png`). File Explorer does this [since summer 2024](https://textslashplain.com/2016/04/04/downloads-and-the-mark-of-the-web/), says the blog |
 | USB stick | A stick formatted with FAT32 cannot hold a mark (documented on the blog); an NTFS stick keeps the one the file had. Unblock the file before copying it | Not tried |
 | Mail or chat | Usually marked, and many programs refuse an `.exe`. Send the address of the page or share instead | Documented on the blog, not tried |
-| Zip, unpacked with File Explorer | File Explorer passes the zip's mark on to `bex.exe`. Unblock the zip before unpacking it | Documented on the blog, not tried |
+| Zip, unpacked with File Explorer | File Explorer passes the zip's mark on to `bex.exe`. Unblock the zip before unpacking it, then nothing asks | Both seen in the third run, two starts each (section 2) |
 
 The grey window says: "We can't verify who created this file. Are you sure you want to run this file?" and "This file is
 in a location outside your local network." Its buttons are **Run** and **Cancel**. It has no box to stop it from asking.
 
-**The short name counts as intranet by default only on PCs in a domain, or with a network connection that the company
-manages** ([Microsoft](https://learn.microsoft.com/en-us/archive/blogs/ieinternals/the-intranet-zone)). On other PCs even
-the short name may count as the internet. The test PCs are outside a domain, but their intranet settings were already on,
-so they do not show what an untouched PC does. Check one copy: is there an "Unblock" in its Properties?
+**The short name is not safe on every PC.** Microsoft documents that it counts as intranet by default only on PCs in a
+domain, or with a network connection that the company manages
+([the intranet zone](https://learn.microsoft.com/en-us/archive/blogs/ieinternals/the-intranet-zone)). The third run saw the
+other side: on a test PC outside a domain, on a network of the type Public, with "Automatically detect intranet network"
+ticked (`open/17-detect-intranet-ticked.jpg`), the short name counted as the internet. The first run saw no question
+because that detection had been switched off on its PC. Nobody has seen a PC in a domain. To know what a PC does, copy the
+file once with File Explorer and look: is there an "Unblock" in the copy's Properties? The reliable way is that IT lists the
+exact name or address.
 
-**The same policy helps for a share with dots in its name.** Seen in the first run: with the name in Local intranet there
-was no question from the share, from the mapped drive or for a File Explorer copy, one start each
-(`c7-share-dotted-intranet-policy.png`, `c7-mapped-intranet-policy.png`, `c7-copy-intranet-policy.png`). There the zone was
-written straight into `ZoneMap\Domains` in the registry; the real policy was seen working for the web page only. List the
-name exactly as people type it or as the mapped drive shows it. A DFS name such as `\\company.local\files` is a name of its
-own, so the name of the server behind it is probably not enough (our conclusion).
+**The same policy helps for a share.** What was seen:
 
-**An IP address in the list is doubtful for shares.** [Microsoft's page KB 303650](https://support.microsoft.com/kb/303650),
-which names Windows 10, says that listing one has no effect for a share opened by IP address, and that the server's name
-must be used. [Another Microsoft page](https://learn.microsoft.com/en-us/microsoft-365-apps/security/internet-macros-blocked),
-about Office macros, suggests the opposite. Nobody has tried it: give people the name.
+- **By IP address**, third run, with the real policy and the bare address = `1`: no question at two starts from the share,
+  and a File Explorer copy had no mark and started without a question (`open/14-ip-policy-share-first-start-nothing.jpg` to
+  `open/16-ip-policy-copy-start-nothing.jpg`). The address was the PC's own, but not 127.0.0.1.
+- **By a name with dots**, first run: no question from the share, from the mapped drive or for a File Explorer copy, one
+  start each (`c7-share-dotted-intranet-policy.png`, `c7-mapped-intranet-policy.png`, `c7-copy-intranet-policy.png`). There
+  the zone was written straight into `ZoneMap\Domains` in the registry, which is what the real policy results in.
+
+List the name exactly as people type it or as the mapped drive shows it. A DFS name such as `\\company.local\files` is a
+name of its own, so the name of the server behind it is probably not enough (our conclusion).
+
+**On Windows 10 prefer the name to the IP address.** [Microsoft's page KB 303650](https://support.microsoft.com/kb/303650),
+which names Windows 10, says that listing an IP address has no effect for a share opened by that address, and that the
+server's name must be used. On Windows 11 24H2 we saw the opposite. Whether the page is still right for Windows 10 nobody has
+tried.
 
 ## 5. What does not help
 
-- **Pressing Run.** Both windows came again at the next start (seen, section 1 and 4).
-- **Copying Bex to the PC's own disk with File Explorer, from a share with dots in its name.** The copy gets the mark
+- **Pressing Run.** Both windows came again at the next start (seen, sections 1 and 4).
+- **Copying Bex to the PC's own disk with File Explorer, from a share that counts as the internet.** The copy gets the mark
   (seen). A copy by PowerShell's `Copy-Item` got none, but that goes around the check, so it is not advice for colleagues.
+- **Packing Bex into a zip, without unblocking the zip.** The mark goes from the zip to `bex.exe` (seen). The zip avoids
+  Edge's message, not the blue window.
 - **Unblocking the file on such a share first.** The copy is marked anew. Copy first, then unblock the copy.
-- **Writing the policy's registry value `ZoneMapKey` with a script.** Both runs saw no effect. The second tried seven
+- **Writing the policy's registry value `ZoneMapKey` with a script.** The first two runs saw no effect. The second tried seven
   spellings, and for one of them also `gpupdate /force`. It has to be a real group policy, which Windows turns into entries
   under `ZoneMap\Domains`.
 - **Signing, as far as it was tried.** The first run signed a copy with a test certificate that the PC trusted. Without
@@ -239,7 +307,7 @@ about Office macros, suggests the opposite. Nobody has tried it: give people the
 
 | Case | Documented on the blog | Seen |
 | --- | --- | --- |
-| With internet, marked, unsigned, unknown file | The blue window "Windows protected your PC", with **More info** and **Run anyway** | No window, in both runs, even for a copy with changed bytes that Microsoft cannot have known (`c2-changed-bytes-first.png`, `18-control-with-internet-no-dialog.jpg`). The mark stayed. Edge did object at the download: "bex.exe isn't commonly downloaded. Make sure you trust bex.exe before you open it.", then Keep, then Keep anyway (`01-edge-with-internet.jpg`) |
+| With internet, marked, unsigned, unknown file | The blue window "Windows protected your PC", with **More info** and **Run anyway** | No window, in the first two runs, even for a copy with changed bytes that Microsoft cannot have known (`c2-changed-bytes-first.png`, `18-control-with-internet-no-dialog.jpg`). The mark stayed. Edge did object at the download: "bex.exe isn't commonly downloaded. Make sure you trust bex.exe before you open it.", then Keep, then Keep anyway (`01-edge-with-internet.jpg`) |
 | SmartScreen switched off, marked file on the disk | The older window "Open File - Security Warning" takes over | No window in four tries (`c4-first.png`, `c4-policy-off-explorer-restarted.png`, `c4-setting-off.png`) |
 
 We do not know why. Smart App Control in evaluation mode may be the reason. The blog says that SmartScreen's check of
@@ -286,18 +354,18 @@ Other settings are wider, and we do not ask for them:
 > Computer Configuration › Administrative Templates › Windows Components › Internet Explorer › Internet Control Panel › Security Page › "Site to Zone Assignment List" › Enabled.
 > Add: `[tools.company.local]` = `1` (Local intranet)
 >
-> - Write the name exactly as people open it, one line for each name in use, with no port number, no path and no slash at the end. Without http:// or https:// it covers both; with one of them it covers only that one.
-> - The same policy exists under User Configuration, if you prefer to set it for certain users instead of PCs.
+> - Write the name exactly as people open it, one line for each name in use, with no port number, no path and no slash at the end. Without http:// or https:// it covers both; with one of them it covers only that one. If people open the page by its IP address, list the address in the same way; that worked too in our test on Windows 11.
+> - The same policy under User Configuration worked in our test too, if you prefer to set it for certain users instead of PCs.
 > - Please set it as a real Group Policy. Writing the ZoneMapKey registry value directly had no effect in our test.
 > - If you already use this list, please add to it. While it is on, users cannot assign sites to zones themselves.
 > - Afterwards Edge must be closed and opened again. Copies downloaded earlier keep asking until they are downloaded again or unblocked in Properties.
 > - Value `2` (Trusted sites) also removed the dialog in our test, if you prefer no automatic Windows sign-in to that site.
 >
 > **2. Edge's own message at the download**
-> Edge still says "Microsoft Defender SmartScreen was not able to scan bex.exe" and people must choose … › Keep. The policy meant for this is Microsoft Edge › SmartScreen settings › "Force Microsoft Defender SmartScreen checks on downloads from trusted sources" › Disabled (SmartScreenForTrustedDownloadsEnabled = 0). It works only on domain-joined or managed PCs; our test PC was neither, and Edge ignored it there, so we have not seen it work. Two more Edge policies are meant for such messages, also not seen working: SmartScreenAllowListDomains (no SmartScreen check for the named site) and ExemptFileTypeDownloadWarnings (if Edge then warns about the file type .exe).
+> Edge still says "Microsoft Defender SmartScreen was not able to scan bex.exe" and people must choose … › Keep. In our test this message did not come when Bex was downloaded as a zip file. If our page offers the zip, the Edge policies below should not be needed. If it offers bex.exe itself, the policy meant for this is Microsoft Edge › SmartScreen settings › "Force Microsoft Defender SmartScreen checks on downloads from trusted sources" › Disabled (SmartScreenForTrustedDownloadsEnabled = 0). It works only on domain-joined or managed PCs; our test PC was neither, and Edge ignored it there, so we have not seen it work. Two more Edge policies are meant for such messages, also not seen working: SmartScreenAllowListDomains (no SmartScreen check for the named site) and ExemptFileTypeDownloadWarnings (if Edge then warns about the file type .exe).
 >
 > **What changes**
-> Files downloaded from that one site, not only bex.exe, no longer get the "from the internet" mark. Windows does not ask at their start, Office does not open them in Protected View, and Office's block on macros from the internet does not apply to them (with value 2 the macro block does not apply either). So please make sure only trusted people can publish on that page. SmartScreen stays on for everything else, and antivirus is unchanged.
+> Files downloaded from that one site, not only bex.exe, no longer get the "from the internet" mark. Windows does not ask at their start, Office does not open them in Protected View, and Office's block on macros from the internet does not apply to them (with value 2 the files keep a mark that says "Trusted sites"; Windows did not ask because of it in our test, and the macro block does not apply either). So please make sure only trusted people can publish on that page. SmartScreen stays on for everything else, and antivirus is unchanged.
 >
 > **Alternative**
 > Distribute bex.exe with your software deployment tool. Then neither setting should be needed.
@@ -313,15 +381,15 @@ Other settings are wider, and we do not ask for them:
 >
 > Hello,
 >
-> Colleagues copy an internal program, bex.exe (a file explorer; one file, no installer, no administrator rights, not signed), from our file share `[\\files.company.local\tools]`. Windows treats a server name with dots as the internet. So it asks at every start from the share, and File Explorer marks the copies as "from the internet", which makes them ask at every start too.
+> Colleagues copy an internal program, bex.exe (a file explorer; one file, no installer, no administrator rights, not signed), from our file share `[\\files.company.local\tools]`. Windows treats a server name with dots, or an IP address, as the internet. So it asks at every start from the share, and File Explorer marks the copies as "from the internet", which makes them ask at every start too.
 >
 > **The setting we ask for**
 > Computer Configuration › Administrative Templates › Windows Components › Internet Explorer › Internet Control Panel › Security Page › "Site to Zone Assignment List" › Enabled.
 > Add: `[files.company.local]` = `1` (Local intranet)
 >
-> - Write the name exactly as people type it, or as the mapped drive shows it, without backslashes and without the share. If we open the share through a DFS name such as `\\company.local\files`, the name of the server behind it is probably not enough. Listing company.local may cover more machines than this one, so please decide whether a short server name is the better way.
-> - If people open the server by its IP address, please give them its name instead. One Microsoft page (KB 303650) says that listing an IP address has no effect for file shares.
-> - If the server's short name (no dots) already counts as intranet on our PCs, nothing has to change for people who use it.
+> - Write the name exactly as people type it, or as the mapped drive shows it, without backslashes and without the share. If we open the share through a DFS name such as `\\company.local\files`, the name of the server behind it is probably not enough. Listing company.local may cover more machines than this one, so please decide whether listing the servers one by one is the better way.
+> - If people open the server by its IP address, list the address, without file:// or http:// in front. That worked in our test on Windows 11. For Windows 10 a Microsoft page (KB 303650) says that it has no effect for file shares, so please give people the server's name there.
+> - The server's short name (no dots) counts as intranet by itself only on some PCs: by Microsoft's description on PCs in a domain. On our test PC outside a domain it counted as the internet, and Windows asked. If it already counts as intranet on our PCs, nothing has to change for people who use it.
 > - Please set it as a real Group Policy, and add to the list if you already use it.
 > - Copies made earlier keep asking until they are copied again or unblocked in Properties.
 >
@@ -329,7 +397,7 @@ Other settings are wider, and we do not ask for them:
 > Files copied from that server, not only bex.exe, no longer get the mark, and programs started directly from it no longer bring the question. Office does not open these files in Protected View because of the mark, and Office's block on macros from the internet does not apply to them. Windows may sign in to that server automatically. So please make sure only trusted people can write there. SmartScreen stays on for everything else, and antivirus is unchanged.
 >
 > **How far we tested**
-> One Windows 11 24H2 PC outside a domain, with a share on that same PC and the zone written into the registry. We saw the real Group Policy work for a web page, not for a share. Not Windows 10, so please try one PC of each kind first.
+> Windows 11 24H2 only, on test PCs outside a domain, with a share on the same PC. We saw the real Group Policy work for a share opened by IP address. For a server name with dots we wrote the zone into the registry instead. Not Windows 10, so please try one PC of each kind first.
 >
 > Thank you
 
@@ -371,15 +439,15 @@ The two offers for open source need a licence for Bex first: the repository has 
 1. Windows 10, all of it.
 2. A PC in a company domain: the policy sent by the domain, and the two Edge policies that Edge ignored outside one.
 3. An Intel PC, and a PC that has no network at all.
-4. A file server on another computer, by its short name, its name with dots, a DFS name; and the real group policy for a
-   share.
-5. An IP address in the zone list.
-6. The short name on an untouched PC outside a domain, where Windows detects the intranet by itself.
-7. The zip: whether File Explorer passes the mark on, and whether an unblocked zip is clean. Bex is published as a zip too.
-8. A download with the policy set for users, with `files.corp.example` = `1` (no http or https), or with `*.corp.example`.
+4. A web server or file server on another computer; a DFS name; and the real group policy for a share by its name with dots.
+5. An IP address in the zone list on Windows 10, where Microsoft's page says that it does not work for shares.
+6. The short name on a PC in a domain, or on a network of the type Private. A short name written into the zone list.
+7. The zip together with the policy under Computer Configuration, with an IP address or with the setting made by hand; Bex
+   started from inside the opened zip, without unpacking it.
+8. A download with `*.corp.example` or with a range of addresses in the list.
 9. `ExemptFileTypeDownloadWarnings` and `LowRiskFileTypes`; the policy set in the Group Policy editor.
 10. The blue window for a page over https with nothing set. Windows was only asked for the zone: internet, as with http.
-11. More than one start for Trusted sites, the setting by hand, the unblocked file and the name without dots.
+11. More than one start for the unblocked `bex.exe`.
 12. Whether Windows really signs in by itself to the named site.
 13. A company's or a public certificate; the signer in the machine's Trusted Publishers; a signed copy with internet.
 14. Chrome, Firefox, mail, chat, a USB stick, IT's distribution tools.
@@ -387,7 +455,7 @@ The two offers for open source need a licence for Bex first: the repository has 
 ## 10. Sentences for the README.txt in the package
 
 For whoever builds the next package. "Old" is the text of the package 0.1.3. The new sentences follow what sections 1 to 4
-say; if one of the open points in section 9 is tried first, take its result instead.
+say, with the results of the third run; if one of the open points in section 9 is tried first, take its result instead.
 
 **STARTING IT, end of step 1.** Old:
 
@@ -429,17 +497,18 @@ the bottom, tick it and press OK, or Windows may ask at every start.
 New:
 
 ```text
-- Copied from a share by its short name (\\server\share, no dots): on a PC in your
-  company's domain there should be no question. The same goes for a USB stick, if
-  the file was unblocked before it was copied there.
+- Copied from a USB stick: normally no question, if the file was unblocked before
+  it was copied there. We have not tried it.
 
-- From a share whose name has dots (\\files.company.local\share) or is an IP
-  address, also behind a drive letter: Windows treats it as the internet. If you
-  start Bex there, "Open File - Security Warning" comes every time: press Run. If
-  you copy it from there with File Explorer, the copy is marked: unblock the copy
-  once. For a name with dots your IT department can end both, with the policy
-  "Site to Zone Assignment List" and the value 1. For an IP address that may not
-  work: use the server's name.
+- From a network share: if Windows treats the share as the internet, "Open File -
+  Security Warning" comes every time you start Bex there: press Run. If you copy
+  it from there with File Explorer, the copy is marked: unblock the copy once.
+  This is so for a server name with dots (\\files.company.local\share) and for an
+  IP address, also behind a drive letter. For a short name (\\server\share) there
+  should be no question on a PC in your company's domain. On other PCs there can
+  be one. Your IT department can end it, with the policy "Site to Zone Assignment
+  List", the server's exact name and the value 1. Its IP address worked too on
+  Windows 11. On Windows 10 it may not: use the name there.
 ```
 
 **WHAT WINDOWS MAY ASK, second point, about files that came by browser, mail or chat.** Old:
@@ -456,14 +525,17 @@ internet it did not ask in our tests on Windows 11, but do not count on that.
 If your company gives Bex out on an internal web page, your IT department can end
 the question for everybody: the policy "Site to Zone Assignment List" with the
 page's address and the value 1 (Local intranet). Then close Edge, open it again
-and download Bex again. We saw this work on Windows 11, but did not try it on
-Windows 10 or in a company domain.
+and download Bex again. We saw this work on Windows 11, for bex.exe and for this
+zip, but did not try it on Windows 10 or in a company domain.
 ```
+
+The sentence after it in 0.1.3, "To be rid of the question, unblock the zip before you unpack it", stays. The third run saw
+that it is right, and that a zip which was not unblocked makes Windows ask at every start.
 
 **WHAT WINDOWS MAY ASK, the point about Edge.** Nothing is replaced. New at its end:
 
 ```text
 Without internet Edge says "Microsoft Defender SmartScreen was not able to scan
 bex.exe" instead. Click the three dots there, then "Keep". It does not ask a
-second time.
+second time. About the zip it said nothing in our tests.
 ```

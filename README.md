@@ -182,24 +182,27 @@ trust bex.exe before you open it." and shows no button. Move the mouse over that
 **Keep**. In the next box click the small arrow beside the blue **Delete**, then **Keep anyway**. That is Edge 159 on
 Windows 11; other versions and browsers may word it differently. The zip from the release page came through Edge without
 this warning when we tried it on 24 December 2026. On a PC without internet Edge says "Microsoft Defender
-SmartScreen was not able to scan bex.exe" instead: click the three dots there, then **Keep**.
+SmartScreen was not able to scan bex.exe" instead: click the three dots there, then **Keep**. It said nothing about the
+zip there either.
 
 **If Windows stops it.** If the file came by download, mail or chat, Windows may show "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
 says "SmartScreen can't be reached right now" instead: choose **Run**. Without internet it asked at every start in our
 tests, until we unblocked the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. Unblock a zip
-before you unpack it. A company can block unsigned programs altogether. Then only the IT department can allow it.
+in the same way **before** you unpack it, or the unpacked `bex.exe` asks too. A company can block unsigned programs
+altogether. Then only the IT department can allow it.
 
 **Giving Bex to colleagues without that question.**
 
-- *From an internal web page:* the IT department adds the page's address to the group policy "Site to Zone Assignment
-  List" with the value 1 (Local intranet). Then close Edge, open it again and download Bex again. Edge's own message at
-  the download stays.
-- *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk from the
-  share's short name, such as `\\server\share`. By default that name counts as local only on PCs in the company's domain.
-  A share whose name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at
-  every start from there, and File Explorer marks the copies, so unblock the copy. The same policy helps for a server
-  name with dots. For an IP address it may not work: use the server's name.
+- *From an internal web page:* offer the zip, because Edge has a message of its own about `bex.exe`. The IT department adds
+  the page's address to the group policy "Site to Zone Assignment List" with the value 1 (Local intranet). Then close Edge,
+  open it again and download Bex again. In our test nothing asked any more, neither Edge nor Windows. Without the IT
+  department, each person unblocks the zip before unpacking it.
+- *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk. A share whose
+  name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at every start from
+  there, and File Explorer marks the copies, so unblock the copy. A short name such as `\\server\share` counts as local by
+  default only on PCs in the company's domain; on our test PC, which is in none, Windows asked there too. The same policy
+  ends this, with the server's exact name. Its IP address worked too on Windows 11. On Windows 10 it may not: use the name.
 
 We tried this on Windows 11 only, outside a company domain. The details, and a mail for the IT department, are in
 [`docs/research/first-start-warning.md`](docs/research/first-start-warning.md).
