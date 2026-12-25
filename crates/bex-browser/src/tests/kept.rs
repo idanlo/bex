@@ -276,6 +276,37 @@ fn another_file_of_the_same_name_is_asked_about(cx: &mut TestAppContext) {
     assert!(!f.asks());
 }
 
+/// The row has changed under the hands of whoever presses Delete.
+#[gpui::test]
+fn right_after_the_list_was_corrected_delete_asks(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.set_caps(Caps {
+            recycle_bin: true,
+            ..disk.caps()
+        });
+    });
+    let replace = |f: &mut Fixture| {
+        f.removes(r"C:\work\a.txt");
+        f.disk.add_file(&at(r"C:\work\a.txt"), vec![7; 5555]);
+    };
+    for (wait, asks) in [(900, true), (1100, false)] {
+        f.click(2, Modifiers::none());
+        let gate = back_to_an_old_list(&mut f, replace);
+        gate.release();
+        f.compared();
+        f.wait(wait);
+        assert_eq!(f.selected(), ["a.txt"]);
+        f.keys("delete");
+        assert_eq!(f.asks(), asks);
+        f.keys("escape");
+        f.pause();
+        f.disk.add_file(&at(r"C:\work\a.txt"), vec![1; 10]);
+        f.tab.update(&mut f.cx, |tab, cx| tab.refresh(cx));
+        f.pause();
+    }
+}
+
 #[gpui::test]
 fn a_delete_that_waits_is_taken_back(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", small);

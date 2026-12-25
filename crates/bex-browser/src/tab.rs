@@ -38,7 +38,7 @@ use crate::{
     search::Search,
     shared::Shared,
     tips::Tip,
-    work::{Expected, LateDelete, Leaving},
+    work::{Expected, LateDelete, Leaving, looks_as_in},
 };
 
 /// The id of the tab kind. It is saved in the session.
@@ -167,6 +167,8 @@ pub struct FilesTab {
     pub(crate) expected: Option<Expected>,
     pub(crate) leaving: Option<Leaving>,
     pub(crate) late_delete: Option<LateDelete>,
+    /// When the comparison of a list from memory has found something else under a selected name.
+    pub(crate) looks_new: Option<Instant>,
     /// What the status bar says about the copy that was opened last, until something else is selected.
     pub(crate) opened_copy: Option<SharedString>,
     pub(crate) renaming: Option<Renaming>,
@@ -264,6 +266,7 @@ impl FilesTab {
             expected: None,
             leaving: None,
             late_delete: None,
+            looks_new: None,
             opened_copy: None,
             renaming: None,
             second_click: None,
@@ -420,7 +423,7 @@ impl FilesTab {
         self.hide_tip(cx);
         self.pointer = mouse::Pointer::default();
         (self.expected, self.leaving) = (None, None);
-        self.late_delete = None;
+        (self.late_delete, self.looks_new) = (None, None);
         self.opened_copy = None;
         (self.renaming, self.second_click) = (None, None);
         self.sought = None;
@@ -652,7 +655,11 @@ impl FilesTab {
         let had_rows = !listing.snapshot.is_empty();
         let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
         let was_checked = listing.check == Check::Running;
+        let before = was_checked.then(|| listing.snapshot.clone());
         let moved = listing.take_snapshot(self.row_height);
+        if before.is_some_and(|before| !looks_as_in(&before, listing)) {
+            self.looks_new = Some(cx.background_executor().now());
+        }
         listing.name_types(cx);
         let (finished, empty) = (listing.is_finished(), listing.snapshot.is_empty());
         let failed = listing.has_failed();
@@ -800,6 +807,7 @@ impl FilesTab {
     /// The selection, the focus or both were changed by the person.
     pub(crate) fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.choices += 1;
+        self.looks_new = None;
         self.enters_results = false;
         self.opened_copy = None;
         self.hide_tip(cx);

@@ -46,6 +46,8 @@ const SAID: Duration = Duration::from_secs(8);
 const QUICK: Duration = Duration::from_millis(500);
 /// How often a running job is asked how far it is.
 const LOOK: Duration = Duration::from_millis(100);
+/// Whoever presses Delete this soon after a selected item has changed under their hands may not have seen it yet.
+const SEEN: Duration = Duration::from_secs(1);
 /// More new names than this are read with the whole folder.
 const FEW: usize = 200;
 
@@ -423,16 +425,21 @@ pub(crate) struct LateDelete {
 impl LateDelete {
     /// Whether exactly what was selected still is, and looks as it did.
     fn is_as_seen(&self, listing: &Listing) -> bool {
-        let as_seen = |slot: &Slot| {
-            let (was, is) = (self.seen.item(*slot), listing.snapshot.item(*slot));
-            let (Some(was), Some(is)) = (was, is) else {
-                return false;
-            };
-            let look = |item: &Item| (item.kind, item.size, item.modified, item.id);
-            listing.selection.contains(*slot) && was.name == is.name && look(&was) == look(&is)
-        };
-        self.slots.len() == listing.selection.len() && self.slots.iter().all(as_seen)
+        let selection = &listing.selection;
+        self.slots.len() == selection.len()
+            && self.slots.iter().all(|slot| selection.contains(*slot))
+            && looks_as_in(&self.seen, listing)
     }
+}
+
+/// Whether what is selected in a list looks as it did before.
+pub(crate) fn looks_as_in(before: &Snapshot, listing: &Listing) -> bool {
+    let look = |item: &Item| (item.kind, item.size, item.modified, item.id);
+    let mut selected = listing.selection.selected_rows(&listing.snapshot);
+    selected.all(|is| {
+        let was = before.item(is.slot);
+        was.is_some_and(|was| was.name == is.name && look(&was) == look(&is))
+    })
 }
 
 /// The rows that have these names, from the top down. Otherwise which of the names is not there; asked again, that one
@@ -746,7 +753,10 @@ impl FilesTab {
             });
             return;
         }
-        self.ask_and_delete(permanently, false, window, cx);
+        let now = cx.background_executor().now();
+        let just_now = |at: Instant| now.saturating_duration_since(at) < SEEN;
+        let asks = self.looks_new.is_some_and(just_now);
+        self.ask_and_delete(permanently, asks, window, cx);
     }
 
     /// Goes on with a Delete that waited for the list.
