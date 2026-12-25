@@ -70,9 +70,24 @@ pub fn turn_off() -> Result<()> {
 /// Takes back a [`turn_on`] that took the key from another copy of Bex: that one gets it again. When it isn't there any
 /// more, this is [`turn_off`].
 ///
-/// Blocks, and for long when that copy is on a server that is off.
+/// Blocks, and for long when that copy is on a server that is off. The key is turned off before that, so it holds also
+/// when Bex ends meanwhile. Whoever turns it on meanwhile keeps it.
 pub fn give_back(other: &Path) -> Result<()> {
     Key(registry()).give_back(&this_exe()?, other, presence)
+}
+
+/// Why Win+E doesn't work although the key is a Bex's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dead {
+    /// That `bex.exe` is not there any more.
+    Gone,
+    /// It is on a disk or a server that doesn't answer.
+    Away,
+}
+
+/// Whether that `bex.exe` can't be started. Blocks, and for long when it is on a server that is off.
+pub fn dead(exe: &Path) -> Option<Dead> {
+    presence(exe).dead()
 }
 
 /// What [`follow_move`] found.
@@ -82,8 +97,8 @@ pub enum Followed {
     Nothing,
     /// The key is this Bex's now, since the one before is gone.
     Taken,
-    /// The key is another Bex's, on a disk or a server that doesn't answer. So Win+E is dead at the moment.
-    OtherIsAway,
+    /// The key is another Bex's, which can't be started, and this one didn't take it.
+    Dead(Dead),
 }
 
 /// Call it at every start: when Win+E opens a `bex.exe` that is gone, this one is taken for the same, moved or renamed,
@@ -216,6 +231,16 @@ enum Presence {
     Gone,
     /// Its disk or its server doesn't answer.
     Away,
+}
+
+impl Presence {
+    fn dead(self) -> Option<Dead> {
+        match self {
+            Self::There => None,
+            Self::Gone => Some(Dead::Gone),
+            Self::Away => Some(Dead::Away),
+        }
+    }
 }
 
 fn presence(file: &Path) -> Presence {
@@ -370,10 +395,12 @@ impl<R: Registry> Key<R> {
         if self.opens(this)? != Opens::ThisBex {
             return Ok(());
         }
-        match presence(other) {
-            Presence::There => self.turn_on(other),
-            Presence::Gone | Presence::Away => self.turn_off(this),
+        self.turn_off(this)?;
+        let left = self.opens(this)?;
+        if presence(other) == Presence::There && self.opens(this)? == left {
+            self.turn_on(other)?;
         }
+        Ok(())
     }
 
     fn follow_move(
@@ -385,13 +412,13 @@ impl<R: Registry> Key<R> {
         let Some(exe) = self.bex()?.filter(|exe| !is_same(exe, this)) else {
             return Ok(Followed::Nothing);
         };
-        Ok(match presence(&exe) {
-            Presence::Gone if is_well_placed()? => {
+        Ok(match presence(&exe).dead() {
+            Some(Dead::Gone) if is_well_placed()? => {
                 self.turn_on(this)?;
                 Followed::Taken
             }
-            Presence::Gone | Presence::There => Followed::Nothing,
-            Presence::Away => Followed::OtherIsAway,
+            Some(dead) => Followed::Dead(dead),
+            None => Followed::Nothing,
         })
     }
 }
@@ -662,7 +689,7 @@ mod tests {
         assert_eq!(follow(A, gone), Followed::Nothing, "it was never turned on");
         on(registry, A);
         assert_eq!(follow(B, there), Followed::Nothing);
-        assert_eq!(follow(B, away), Followed::OtherIsAway);
+        assert_eq!(follow(B, away), Followed::Dead(Dead::Away));
         assert_eq!(opens(registry, A), Opens::ThisBex);
         assert_eq!(follow(&A.to_uppercase(), gone), Followed::Nothing);
         assert_eq!(follow(B, gone), Followed::Taken);
@@ -709,7 +736,7 @@ mod tests {
             r"D:\bex.exe",
             r"C:\Users\sam\AppData\Local\Temp\7zO1\bex.exe",
         ] {
-            assert_eq!(follow(this), Followed::Nothing, "{this}");
+            assert_eq!(follow(this), Followed::Dead(Dead::Gone), "{this}");
             assert_eq!(registry.dump(), before, "{this}");
         }
         let kept = r"C:\Programs\bex.exe";
@@ -742,6 +769,19 @@ mod tests {
             give_back(presence);
             assert_eq!(registry.dump(), before, "no dead key is left behind");
         }
+
+        // A server that is off takes its time. Bex may end meanwhile, or somebody turns it on again.
+        on(registry, A);
+        on(registry, B);
+        let answers_late = |_: &Path| {
+            assert_eq!(registry.dump(), before, "the key is off already");
+            on(registry, B);
+            Presence::There
+        };
+        Key(registry)
+            .give_back(Path::new(B), Path::new(A), answers_late)
+            .unwrap();
+        assert_eq!(opens(registry, B), Opens::ThisBex);
     }
 
     #[test]

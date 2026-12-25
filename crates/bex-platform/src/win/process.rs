@@ -11,12 +11,13 @@ use windows::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode},
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::{
-                GetCurrentProcess, GetCurrentThread, GetProcessTimes, SetThreadPriority,
-                THREAD_PRIORITY_LOWEST,
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW,
+                STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority, THREAD_PRIORITY_LOWEST,
             },
         },
-        UI::Input::KeyboardAndMouse::*,
+        UI::{Input::KeyboardAndMouse::*, Shell::SetCurrentProcessExplicitAppUserModelID},
     },
+    core::HSTRING,
 };
 
 use crate::process::Memory;
@@ -29,6 +30,35 @@ pub fn init() {
         SetErrorMode(SEM_FAILCRITICALERRORS);
         RtlSetProcessPlaceholderCompatibilityMode(EXPOSE_PLACEHOLDERS);
     }
+}
+
+pub fn leave_file_explorer_button() {
+    let mut start = STARTUPINFOW::default();
+    // SAFETY: it fills in a structure of ours. The title belongs to the process and stays.
+    let title = unsafe {
+        GetStartupInfoW(&mut start);
+        if !start.dwFlags.contains(STARTF_TITLEISLINKNAME) || start.lpTitle.is_null() {
+            return;
+        }
+        start.lpTitle.to_string().unwrap_or_default()
+    };
+    if !is_file_explorer_button(&title) {
+        return;
+    }
+    // Windows takes the path for the name of a program that has given itself none. So the windows come below a button of
+    // Bex that somebody has pinned. A name of our own would stand beside every button pinned so far.
+    if let Ok(exe) = std::env::current_exe() {
+        // Refused for a path that is too long. Then the windows stay below File Explorer's button.
+        // SAFETY: the text lives longer than the call.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(exe.as_path())) }.ok();
+    }
+}
+
+/// Whether the program was started by this link, and it is the one behind the button. Seen in English only: where the link has
+/// another name, the windows stay below File Explorer's button.
+fn is_file_explorer_button(link: &str) -> bool {
+    let link = link.to_lowercase();
+    link.ends_with(r"\user pinned\taskbar\file explorer.lnk")
 }
 
 pub fn age() -> Option<Duration> {

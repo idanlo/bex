@@ -13,6 +13,16 @@ pub fn init() {
     crate::win::process::init();
 }
 
+/// Gives Bex its own icon on the taskbar when the File Explorer button there started it, which it does while Win+E opens Bex
+/// ([`crate::win_e`]). Call it before the first window.
+///
+/// Windows puts the windows of a program below the button that started it. That was File Explorer's, and the next press of
+/// it then only showed the windows that were there. Does nothing after any other start.
+pub fn leave_file_explorer_button() {
+    #[cfg(windows)]
+    crate::win::process::leave_file_explorer_button();
+}
+
 /// Until when work that the first window can do without waits at the most.
 static HELD: Mutex<Option<Instant>> = Mutex::new(None);
 static LET_GO: Condvar = Condvar::new();

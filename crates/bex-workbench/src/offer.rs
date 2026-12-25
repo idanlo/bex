@@ -4,12 +4,12 @@
 //! [`look_again`] when the start may have changed who has the key. The main thread only ever gets the answer.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use bex_core::error::{Error, ErrorKind, Result};
-use bex_platform::win_e::{self, ExePlace, Opens};
+use bex_platform::win_e::{self, Dead, ExePlace, Opens};
 use bex_settings::{Settings, State, WinEOffer};
 use bex_ui::{
     ActiveTheme as _, BODY_STRONG, Button, ControlExt as _, Fonts, LIST, Theme, TooltipExt as _,
@@ -36,8 +36,11 @@ pub(crate) const COMMAND: &str = "offer.wine.on";
 const NAME: &str = "Open Bex with Win+E";
 /// Also among the closed sections of `state.json`, see [`mark_in`].
 const CLOSED: &str = "offer.wine";
-/// In the same list: "Not now" to [`Case::Away`].
-const CLOSED_AWAY: &str = "offer.wine.away";
+/// In the same list, with the path of the `bex.exe` that can't be started: "Not now" to [`Case::Dead`]. Only the last one is
+/// kept, and a dead key that names another one is said again.
+const CLOSED_DEAD: &str = "offer.wine.dead=";
+/// The same from a place where this Bex could not help. In a good one it can, and says so.
+const CLOSED_DEAD_HERE: &str = "offer.wine.dead-here=";
 
 /// The buttons look as if they were off only when Windows takes longer than this. A change takes a frame or two, and grey
 /// for so short is a flicker.
@@ -73,9 +76,14 @@ pub enum Offer {
 pub enum Case {
     /// The key is the program's that it names, and this Bex could have it.
     Key(Opens),
-    /// The key is that Bex's, which can't be reached. So Win+E is dead, and that is said also to somebody who has
+    /// The key is another Bex's, which can't be started. So Win+E is dead, and that is said also to somebody who has
     /// answered before.
-    Away(PathBuf),
+    Dead {
+        exe: PathBuf,
+        why: Dead,
+        /// Where this `bex.exe` is. Only in a good place it offers to open instead.
+        place: ExePlace,
+    },
     /// This `bex.exe` is somewhere from where it can't always be started.
     Place(ExePlace),
 }
@@ -83,16 +91,16 @@ pub enum Case {
 /// Finds out whether the card is to be shown at this start. For the thread that reads the settings: it blocks for
 /// microseconds, touches no file and asks no server.
 pub fn look(files: &SavedFiles, launch: &LaunchRequest) -> Offer {
-    find(files, launch, false, false)
+    find(files, launch, false, None)
 }
 
 /// The same once more, after a `bex.exe` that was moved has got its key back. Only after [`Offer::Later`], or when the Bex
-/// that has the key is away ([`win_e::Followed::OtherIsAway`]).
-pub fn look_again(files: &SavedFiles, launch: &LaunchRequest, is_away: bool) -> Offer {
-    find(files, launch, true, is_away)
+/// that has the key can't be started ([`win_e::Followed::Dead`]).
+pub fn look_again(files: &SavedFiles, launch: &LaunchRequest, dead: Option<Dead>) -> Offer {
+    find(files, launch, true, dead)
 }
 
-fn find(files: &SavedFiles, launch: &LaunchRequest, settled: bool, is_away: bool) -> Offer {
+fn find(files: &SavedFiles, launch: &LaunchRequest, settled: bool, dead: Option<Dead>) -> Offer {
     let state = files.state();
     let start = Start {
         mark: mark_in(&files.settings(), &state),
@@ -100,10 +108,17 @@ fn find(files: &SavedFiles, launch: &LaunchRequest, settled: bool, is_away: bool
         // Always false today: nothing in Bex notes a crash yet.
         crashed: state.running,
         settled,
-        is_away,
-        told_away: is_closed(&state, CLOSED_AWAY),
+        dead,
     };
-    match decide(start, win_e::opens, win_e::keys_are_off, win_e::place) {
+    let was_told = |exe: &Path, place: &ExePlace| was_told_dead(&state, exe, place);
+    let found = decide(
+        start,
+        was_told,
+        win_e::opens,
+        win_e::keys_are_off,
+        win_e::place,
+    );
+    match found {
         Decision::Offer(offer) => offer,
         Decision::Answered => {
             files.remember_offer(WinEOffer::Answered);
@@ -121,10 +136,8 @@ struct Start {
     crashed: bool,
     /// A Bex that was moved has its key back.
     settled: bool,
-    /// The Bex that has the key can't be reached.
-    is_away: bool,
-    /// That was said once, and the answer was "Not now".
-    told_away: bool,
+    /// The Bex that has the key can't be started.
+    dead: Option<Dead>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,14 +149,14 @@ enum Decision {
 
 fn decide(
     start: Start,
+    // That the key is dead was said once, and the answer was "Not now".
+    was_told: impl FnOnce(&Path, &ExePlace) -> bool,
     opens: impl FnOnce() -> Result<Opens>,
     keys_are_off: impl FnOnce() -> bool,
     place: impl FnOnce() -> Result<ExePlace>,
 ) -> Decision {
     let nothing = Decision::Offer(Offer::Nothing);
-    let is_dead = start.is_away && !start.told_away;
-    let is_answered = start.mark == WinEOffer::Answered;
-    if is_answered && !is_dead {
+    if start.mark == WinEOffer::Answered && start.dead.is_none() {
         return nothing;
     }
     let opens = match opens() {
@@ -160,23 +173,49 @@ fn decide(
     if matches!(opens, Opens::OtherBex(_)) && !start.settled {
         return Decision::Offer(Offer::Later);
     }
-    let case = match place() {
-        Ok(ExePlace::Good) => match opens {
-            Opens::OtherBex(exe) if is_dead => Case::Away(exe),
-            // It was told that Win+E is dead, or somebody else has taken the key in between.
-            _ if is_answered => return nothing,
-            opens => Case::Key(opens),
-        },
-        Ok(_) if is_answered => return nothing,
-        // It was told so, and nothing has changed.
-        Ok(_) if start.mark == WinEOffer::BadPlace => return nothing,
-        Ok(place) => Case::Place(place),
+    let place = match place() {
+        Ok(place) => place,
         Err(error) => {
             log::warn!("where bex.exe is: {error}");
             return nothing;
         }
     };
-    Decision::Offer(Offer::Card(case))
+    let case = match (start.dead, opens) {
+        // Before the answer and the place: nothing else says why Win+E does nothing.
+        (Some(why), Opens::OtherBex(exe)) if !was_told(&exe, &place) => {
+            Some(Case::Dead { exe, why, place })
+        }
+        (_, opens) => question(start.mark, place, opens),
+    };
+    Decision::Offer(case.map_or(Offer::Nothing, Offer::Card))
+}
+
+/// What there is to ask somebody who has given this answer, while Win+E works and opens something else.
+fn question(mark: WinEOffer, place: ExePlace, opens: Opens) -> Option<Case> {
+    match (mark, place) {
+        (WinEOffer::Answered, _) => None,
+        (_, ExePlace::Good) => Some(Case::Key(opens)),
+        // It was told so, and nothing has changed.
+        (WinEOffer::BadPlace, _) => None,
+        (WinEOffer::NotYet, place) => Some(Case::Place(place)),
+    }
+}
+
+fn was_told_dead(state: &State, exe: &Path, place: &ExePlace) -> bool {
+    let exe = exe.display();
+    is_closed(state, &format!("{CLOSED_DEAD}{exe}"))
+        || *place != ExePlace::Good && is_closed(state, &format!("{CLOSED_DEAD_HERE}{exe}"))
+}
+
+fn close_dead(state: &mut State, exe: &Path, place: &ExePlace) {
+    state
+        .closed_sections
+        .retain(|id| !id.starts_with(CLOSED_DEAD) && !id.starts_with(CLOSED_DEAD_HERE));
+    let name = match place {
+        ExePlace::Good => CLOSED_DEAD,
+        _ => CLOSED_DEAD_HERE,
+    };
+    close(state, &format!("{name}{}", exe.display()));
 }
 
 /// The mark. A Bex from before the card leaves out what it doesn't know when it writes `settings.json`, so "never again"
@@ -300,6 +339,15 @@ pub(crate) fn answered_in_settings(cx: &mut App) {
     }
 }
 
+/// Windows has looked for the copy of Bex that has the key.
+pub(crate) fn found(exe: &Path, dead: Option<Dead>, cx: &mut App) {
+    for workbench in Workbench::all(cx) {
+        workbench.update(cx, |workbench, cx| {
+            workbench.found_for_offer(exe, dead, cx);
+        });
+    }
+}
+
 /// What the card says now.
 #[derive(Clone, Debug, PartialEq)]
 enum Now {
@@ -339,8 +387,14 @@ impl Main {
 impl Now {
     fn main(&self) -> Option<Main> {
         match self {
-            Self::Asks(Case::Key(_) | Case::Away(_)) => Some(Main::On),
-            Self::Asks(Case::Place(_)) => Some(Main::Show),
+            Self::Asks(
+                Case::Key(_)
+                | Case::Dead {
+                    place: ExePlace::Good,
+                    ..
+                },
+            ) => Some(Main::On),
+            Self::Asks(Case::Place(_) | Case::Dead { .. }) => Some(Main::Show),
             Self::Done { .. } => Some(Main::Undo),
             // What a company has locked stays locked.
             Self::Failed {
@@ -374,9 +428,13 @@ impl Now {
                 }
                 _ => "Win+E can open Bex instead of File Explorer.".into(),
             },
-            Self::Asks(Case::Away(_)) => {
-                "Win+E doesn't work now: it opens a copy of Bex that can't be reached.".into()
+            Self::Asks(Case::Dead { why, .. }) => match why {
+                Dead::Gone => "Win+E doesn't work now: the copy of Bex that it opens is gone.",
+                Dead::Away => {
+                    "Win+E doesn't work now: it opens a copy of Bex that can't be reached."
+                }
             }
+            .into(),
             Self::Done { .. } => "Win+E opens Bex now.".into(),
             Self::Failed { undo: true, .. } => "Win+E still opens Bex.".into(),
             Self::Failed { holder, .. } => format!("Win+E still opens {}.", name(holder)),
@@ -389,7 +447,7 @@ impl Now {
             Self::Asks(Case::Place(ExePlace::Network(place) | ExePlace::Removable(place))) => {
                 Some(place.clone())
             }
-            Self::Asks(Case::Key(Opens::OtherBex(exe)) | Case::Away(exe)) => {
+            Self::Asks(Case::Key(Opens::OtherBex(exe)) | Case::Dead { exe, .. }) => {
                 Some(exe.display().to_string())
             }
             _ => None,
@@ -421,9 +479,30 @@ impl Now {
             Self::Asks(Case::Key(Opens::OtherBex(_))) => {
                 format!("The other one is {path}. This changes Windows for you only.")
             }
-            Self::Asks(Case::Away(_)) => {
+            Self::Asks(Case::Dead { why, place, .. }) => {
+                let is = match why {
+                    Dead::Gone => "was",
+                    Dead::Away => "is",
+                };
+                let here = match place {
+                    ExePlace::Good => {
+                        return format!(
+                            "That copy {is} {path}. Win+E can open this one instead. This changes Windows for you only."
+                        );
+                    }
+                    ExePlace::Temporary => "runs from a temporary folder",
+                    ExePlace::Network(_) => "runs from the network",
+                    ExePlace::Removable(_) => "runs from a removable drive",
+                    ExePlace::TooLong => "has a path that is too long for Win+E",
+                };
+                // At its start in a good place, Bex takes the key from a copy that is gone, and asks about any other.
+                let then = match why {
+                    Dead::Gone => "Win+E then opens that one",
+                    Dead::Away => "Bex then asks again",
+                };
                 format!(
-                    "That copy is {path}. Win+E can open this one instead. This changes Windows for you only."
+                    "That copy {is} {path}. This one {here}. Copy bex.exe to a folder on this PC and start it there: \
+                     {then}."
                 )
             }
             Self::Asks(Case::Key(_)) => {
@@ -474,7 +553,12 @@ impl Now {
                 holder,
                 ..
             } => holder == opens,
-            Self::Asks(Case::Away(exe)) => matches!(opens, Opens::OtherBex(other) if other == exe),
+            Self::Asks(Case::Dead { exe, .. }) => {
+                if !is_on && !matches!(opens, Opens::OtherBex(other) if other == exe) {
+                    return After::Works(opens.clone());
+                }
+                !is_on
+            }
             // Who has the key is nothing to that card, as long as it isn't this Bex.
             Self::Asks(Case::Place(_)) => !is_on,
             Self::Done { .. } | Self::Failed { undo: true, .. } => is_on,
@@ -492,6 +576,8 @@ impl Now {
 enum After {
     Same,
     Asks(Case),
+    /// It was dead, and opens this now.
+    Works(Opens),
     NothingToAsk,
 }
 
@@ -567,7 +653,7 @@ impl OfferCard {
             is_slow: false,
             said: 0,
             unread_until: None,
-            was_behind: false,
+            was_behind: is_late && !window.is_window_active(),
             focus: cx.focus_handle(),
             main: cx.focus_handle().tab_index(0).tab_stop(true),
             close: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -584,7 +670,8 @@ impl OfferCard {
         }
     }
 
-    /// Asks Windows whether what the card says still holds.
+    /// Asks Windows whether what the card says still holds. Whether the other copy of Bex is still there comes later, in
+    /// [`Self::found`].
     fn look(&mut self, cx: &mut Context<Self>) {
         let said = self.said;
         let looking = change(|| Ok(()), cx);
@@ -599,6 +686,7 @@ impl OfferCard {
                 match card.now.after(&opens) {
                     After::Same => {}
                     After::Asks(case) => card.say(Now::Asks(case), cx),
+                    After::Works(opens) => card.works_again(opens, cx),
                     After::NothingToAsk => {
                         remember(WinEOffer::Answered, cx);
                         cx.emit(OfferEvent::Closed(None));
@@ -608,6 +696,45 @@ impl OfferCard {
             .ok();
         })
         .detach();
+    }
+
+    /// The key is this copy's, and Windows has looked whether it can be started.
+    pub(crate) fn found(&mut self, exe: &Path, dead: Option<Dead>, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let place = match &self.now {
+            Now::Asks(Case::Dead {
+                exe: other, why, ..
+            }) if other == exe && dead == Some(*why) => return,
+            Now::Asks(Case::Dead { place, .. }) => place.clone(),
+            Now::Asks(Case::Place(place)) => {
+                if dead.is_none() || was_told_dead(&AppState::get(cx), exe, place) {
+                    return;
+                }
+                place.clone()
+            }
+            // The card would not be here if this bex.exe were in a bad place.
+            Now::Asks(Case::Key(_)) | Now::Done { .. } if dead.is_some() => ExePlace::Good,
+            _ => return,
+        };
+        let exe = exe.to_owned();
+        match dead {
+            Some(why) => self.say(Now::Asks(Case::Dead { exe, why, place }), cx),
+            None => self.works_again(Opens::OtherBex(exe), cx),
+        }
+    }
+
+    /// The key was dead and is not any more. Then the card has something to ask only if that was not answered before.
+    fn works_again(&mut self, opens: Opens, cx: &mut Context<Self>) {
+        let Now::Asks(Case::Dead { place, .. }) = &self.now else {
+            return;
+        };
+        let mark = mark_in(&AppSettings::get(cx), &AppState::get(cx));
+        match question(mark, place.clone(), opens) {
+            Some(case) => self.say(Now::Asks(case), cx),
+            None => cx.emit(OfferEvent::Closed(None)),
+        }
     }
 
     pub(crate) fn focus_handle(&self) -> &FocusHandle {
@@ -657,8 +784,8 @@ impl OfferCard {
         match &self.now {
             Now::Asks(Case::Key(holder)) | Now::Failed { holder, .. } => holder.clone(),
             Now::Done { before, .. } => before.clone(),
-            // A Bex that can't be reached doesn't get it back: Win+E would be dead again.
-            Now::Asks(Case::Place(_) | Case::Away(_)) => Opens::FileExplorer,
+            // A Bex that can't be started doesn't get it back: Win+E would be dead again.
+            Now::Asks(Case::Place(_) | Case::Dead { .. }) => Opens::FileExplorer,
         }
     }
 
@@ -668,6 +795,8 @@ impl OfferCard {
         }
         cx.notify();
         let before = self.before();
+        let said = self.said;
+        let gives_back = !on && matches!(before, Opens::OtherBex(_));
         let changing = change(
             move || match before {
                 _ if on => win_e::turn_on(),
@@ -676,10 +805,32 @@ impl OfferCard {
             },
             cx,
         );
-        cx.spawn(async move |card, cx| {
+        cx.spawn_in(window, async move |card, cx| {
             cx.background_executor().timer(SLOW).await;
+            let is_working = |card: &Self| card.working && card.said == said;
+            // Win+E is off already, and only the server of the other copy hasn't answered. That can take 20 seconds.
+            if gives_back
+                && card
+                    .read_with(cx, |card, _| is_working(card))
+                    .unwrap_or(false)
+            {
+                let Ok(looking) = cx.update(|_, cx| change(|| Ok(()), cx)) else {
+                    return;
+                };
+                let answer = looking.await;
+                if matches!(&answer.opens, Some(opens) if *opens != Opens::ThisBex) {
+                    card.update_in(cx, |card, window, cx| {
+                        if is_working(card) {
+                            card.changed(on, answer, false, cx);
+                            card.after_keys(by_keyboard, window, cx);
+                        }
+                    })
+                    .ok();
+                    return;
+                }
+            }
             card.update(cx, |card, cx| {
-                if card.working {
+                if is_working(card) {
                     card.is_slow = true;
                     cx.notify();
                 }
@@ -693,15 +844,24 @@ impl OfferCard {
         cx.spawn_in(window, async move |card, cx| {
             let (answer, in_downloads) = (changing.await, in_downloads.await);
             card.update_in(cx, |card, window, cx| {
-                card.changed(on, answer, in_downloads, cx);
-                // On "Close" or "Not now", where a second Enter does no harm. After Alt+E in the list it stays there.
-                if by_keyboard && card.focus.contains_focused(window, cx) {
-                    window.focus(&card.close, cx);
+                if card.said != said {
+                    // It didn't wait. The other copy may have the key back now.
+                    card.look(cx);
+                    return;
                 }
+                card.changed(on, answer, in_downloads, cx);
+                card.after_keys(by_keyboard, window, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Puts the keyboard on "Close" or "Not now", where a second Enter does no harm. After Alt+E in the list it stays there.
+    fn after_keys(&self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if by_keyboard && self.focus.contains_focused(window, cx) {
+            window.focus(&self.close, cx);
+        }
     }
 
     fn changed(&mut self, on: bool, answer: Answer, in_downloads: bool, cx: &mut Context<Self>) {
@@ -761,15 +921,30 @@ impl OfferCard {
         if !self.is_meant(by_keyboard, cx) {
             return;
         }
-        if matches!(self.now, Now::Asks(Case::Away(_))) && !is_off(cx) {
-            AppState::update(cx, |state| close(state, CLOSED_AWAY));
+        if let Now::Asks(Case::Dead { exe, place, .. }) = &self.now
+            && !is_off(cx)
+        {
+            AppState::update(cx, |state| close_dead(state, exe, place));
         }
         let (mark, then) = match &self.now {
+            Now::Asks(Case::Dead { why, place, .. }) if *place != ExePlace::Good => (
+                // An answer from before stays one.
+                match mark_in(&AppSettings::get(cx), &AppState::get(cx)) {
+                    WinEOffer::NotYet => WinEOffer::BadPlace,
+                    mark => mark,
+                },
+                Some(match why {
+                    Dead::Gone => {
+                        "Win+E works again when bex.exe was started from a folder on this PC."
+                    }
+                    Dead::Away => "Bex asks again when bex.exe is in a better place.",
+                }),
+            ),
             Now::Asks(Case::Place(_)) => (
                 WinEOffer::BadPlace,
                 Some("Bex asks again when bex.exe is in a better place."),
             ),
-            Now::Asks(Case::Key(_) | Case::Away(_)) => (
+            Now::Asks(Case::Key(_) | Case::Dead { .. }) => (
                 WinEOffer::Answered,
                 Some("You can open Bex with Win+E later: Settings, Startup."),
             ),
@@ -1052,12 +1227,11 @@ mod tests {
         has_places: false,
         crashed: false,
         settled: false,
-        is_away: false,
-        told_away: false,
+        dead: None,
     };
 
     fn found(start: Start, opens: Opens, place: ExePlace) -> Decision {
-        decide(start, || Ok(opens), || false, || Ok(place))
+        decide(start, |_, _| false, || Ok(opens), || false, || Ok(place))
     }
 
     fn other_bex() -> Opens {
@@ -1093,13 +1267,14 @@ mod tests {
         }
         let off = decide(
             FIRST,
+            |_, _| false,
             || Ok(Opens::FileExplorer),
             || true,
             || Ok(ExePlace::Good),
         );
         assert_eq!(off, nothing, "Win+E does nothing on that PC");
         let failed = || Err(Error::new(ErrorKind::AccessDenied));
-        let unread = decide(FIRST, failed, || false, || Ok(ExePlace::Good));
+        let unread = decide(FIRST, |_, _| false, failed, || false, || Ok(ExePlace::Good));
         assert_eq!(unread, nothing, "the next start asks again");
     }
 
@@ -1111,6 +1286,7 @@ mod tests {
         };
         decide(
             start,
+            |_, _| unreachable!(),
             || unreachable!(),
             || unreachable!(),
             || unreachable!(),
@@ -1159,38 +1335,79 @@ mod tests {
         assert_eq!(ask(settled), card(Case::Key(other_bex())));
     }
 
-    /// The key of a Bex on a drive that is away stays, and nothing else would ever say why Win+E is dead.
-    #[test]
-    fn a_dead_key_is_said_once_more_after_an_answer() {
-        let nothing = Decision::Offer(Offer::Nothing);
-        let away = Start {
-            settled: true,
-            is_away: true,
-            ..FIRST
-        };
-        let dead = card(Case::Away(r"D:\Tools\bex.exe".into()));
-        let answered = Start {
-            mark: WinEOffer::Answered,
-            ..away
-        };
-        for start in [away, answered] {
-            assert_eq!(found(start, other_bex(), ExePlace::Good), dead);
-            let with_a_folder = Start {
-                has_places: true,
-                ..start
-            };
-            assert_eq!(found(with_a_folder, other_bex(), ExePlace::Good), nothing);
+    fn is_dead(why: Dead, place: ExePlace) -> Case {
+        Case::Dead {
+            exe: r"D:\Tools\bex.exe".into(),
+            why,
+            place,
         }
-        assert_eq!(found(answered, other_bex(), ExePlace::Temporary), nothing);
-        assert_eq!(
-            found(answered, Opens::FileExplorer, ExePlace::Good),
-            nothing
-        );
-        let told = Start {
-            told_away: true,
-            ..answered
+    }
+
+    /// Nothing else would ever say why Win+E is dead, wherever this Bex is started from.
+    #[test]
+    fn a_dead_key_is_said_after_an_answer_and_from_a_bad_place() {
+        let nothing = Decision::Offer(Offer::Nothing);
+        let places = [
+            ExePlace::Good,
+            ExePlace::Temporary,
+            ExePlace::Network(r"\\files01\tools".into()),
+            ExePlace::Removable("CD Drive (D:)".into()),
+        ];
+        for why in [Dead::Gone, Dead::Away] {
+            for mark in [WinEOffer::NotYet, WinEOffer::BadPlace, WinEOffer::Answered] {
+                let start = Start {
+                    settled: true,
+                    dead: Some(why),
+                    mark,
+                    ..FIRST
+                };
+                for place in places.clone() {
+                    let said = card(is_dead(why, place.clone()));
+                    assert_eq!(found(start, other_bex(), place.clone()), said);
+                    let with_a_folder = Start {
+                        has_places: true,
+                        ..start
+                    };
+                    assert_eq!(found(with_a_folder, other_bex(), place), nothing);
+                }
+            }
+            let answered = Start {
+                settled: true,
+                dead: Some(why),
+                mark: WinEOffer::Answered,
+                ..FIRST
+            };
+            let taken = found(answered, Opens::FileExplorer, ExePlace::Good);
+            assert_eq!(taken, nothing);
+        }
+    }
+
+    /// "Not now" is about one copy, and from a bad place only about that place.
+    #[test]
+    fn a_dead_key_is_said_once_for_each_copy() {
+        let ask = |state: &State, exe: &str, place: ExePlace| {
+            let start = Start {
+                settled: true,
+                dead: Some(Dead::Away),
+                mark: WinEOffer::Answered,
+                ..FIRST
+            };
+            let was_told = |exe: &Path, place: &ExePlace| was_told_dead(state, exe, place);
+            let opens = || Ok(Opens::OtherBex(exe.into()));
+            let found = decide(start, was_told, opens, || false, || Ok(place));
+            found != Decision::Offer(Offer::Nothing)
         };
-        assert_eq!(found(told, other_bex(), ExePlace::Good), nothing);
+        let (t, u) = (r"T:\bex.exe", r"U:\other\bex.exe");
+        let mut state = State::default();
+        close_dead(&mut state, Path::new(t), &ExePlace::Temporary);
+        assert!(!ask(&state, t, ExePlace::Temporary));
+        assert!(ask(&state, t, ExePlace::Good), "here it can help");
+        assert!(ask(&state, u, ExePlace::Temporary));
+        close_dead(&mut state, Path::new(t), &ExePlace::Good);
+        assert_eq!(state.closed_sections, [r"offer.wine.dead=T:\bex.exe"]);
+        assert!(!ask(&state, t, ExePlace::Good));
+        assert!(!ask(&state, t, ExePlace::Temporary));
+        assert!(ask(&state, u, ExePlace::Good));
     }
 
     #[test]
@@ -1216,9 +1433,10 @@ mod tests {
         assert_eq!(failed(false).after(&explorer), After::Same);
         assert_eq!(failed(true).after(&this), After::Same);
         assert_eq!(failed(true).after(&explorer), to(explorer.clone()));
-        let away = Now::Asks(Case::Away(r"D:\Tools\bex.exe".into()));
-        assert_eq!(away.after(&other_bex()), After::Same);
-        assert_eq!(away.after(&explorer), to(explorer));
+        let dead = Now::Asks(is_dead(Dead::Away, ExePlace::Good));
+        assert_eq!(dead.after(&other_bex()), After::Same);
+        assert_eq!(dead.after(&explorer), After::Works(explorer));
+        assert_eq!(dead.after(&this), After::NothingToAsk);
         let place = Now::Asks(Case::Place(ExePlace::Temporary));
         assert_eq!(place.after(&other_bex()), After::Same);
         assert_eq!(place.after(&this), After::NothingToAsk);
@@ -1269,8 +1487,21 @@ mod tests {
              delete bex.exe, or Win+E stops working."
         );
         assert_eq!(
-            words(Now::Asks(Case::Away(r"T:\bex.exe".into()))),
-            r"Win+E doesn't work now: it opens a copy of Bex that can't be reached. | That copy is T:\bex.exe. Win+E can open this one instead. This changes Windows for you only."
+            words(Now::Asks(is_dead(Dead::Away, ExePlace::Good))),
+            r"Win+E doesn't work now: it opens a copy of Bex that can't be reached. | That copy is D:\Tools\bex.exe. Win+E can open this one instead. This changes Windows for you only."
+        );
+        assert_eq!(
+            words(Now::Asks(is_dead(Dead::Gone, ExePlace::Good))),
+            r"Win+E doesn't work now: the copy of Bex that it opens is gone. | That copy was D:\Tools\bex.exe. Win+E can open this one instead. This changes Windows for you only."
+        );
+        assert_eq!(
+            words(Now::Asks(is_dead(Dead::Gone, ExePlace::Temporary))),
+            r"Win+E doesn't work now: the copy of Bex that it opens is gone. | That copy was D:\Tools\bex.exe. This one runs from a temporary folder. Copy bex.exe to a folder on this PC and start it there: Win+E then opens that one."
+        );
+        let share = ExePlace::Network(r"\\files01\tools".into());
+        assert_eq!(
+            words(Now::Asks(is_dead(Dead::Away, share))),
+            r"Win+E doesn't work now: it opens a copy of Bex that can't be reached. | That copy is D:\Tools\bex.exe. This one runs from the network. Copy bex.exe to a folder on this PC and start it there: Bex then asks again."
         );
         let after = done(files.clone(), true);
         assert!(after.contains(
@@ -1324,7 +1555,6 @@ mod tests {
             set_mark_in_state(mark, &mut state);
             assert_eq!(mark_in(&settings, &state), mark);
         }
-        assert!(!is_closed(&state, CLOSED_AWAY));
         set_mark_in_state(WinEOffer::Answered, &mut state);
         assert_eq!(state.closed_sections, ["offer.wine"]);
         assert_eq!(mark_in(&Settings::default(), &state), WinEOffer::Answered);

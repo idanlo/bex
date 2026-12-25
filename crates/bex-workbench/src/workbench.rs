@@ -2,10 +2,12 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::Path,
     time::Duration,
 };
 
 use bex_core::{Location, Name};
+use bex_platform::win_e::Dead;
 use bex_ui::{
     ActiveTheme as _, ControlExt as _, FocusExt as _, Splitter, Theme, TooltipLayer, TypeExt as _,
     metrics,
@@ -1508,6 +1510,13 @@ impl Workbench {
                         .update(cx, |bar, cx| bar.say_about_offer(text, cx));
                 }
             }
+        }
+    }
+
+    /// Whether the copy of Bex that has Win+E can be started, for the card if there is one.
+    pub(crate) fn found_for_offer(&self, exe: &Path, dead: Option<Dead>, cx: &mut Context<Self>) {
+        if let Some(offer) = &self.offer {
+            offer.card.update(cx, |card, cx| card.found(exe, dead, cx));
         }
     }
 

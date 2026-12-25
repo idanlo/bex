@@ -3,8 +3,10 @@
 //! Windows keeps this setting, not Bex, so it is asked whenever the page comes to the front. Whoever changes it, the
 //! answer lands here, so that the row and the card never say two different things.
 
+use std::path::PathBuf;
+
 use bex_core::error::{Error, ErrorKind, Result};
-use bex_platform::win_e::{self, Opens};
+use bex_platform::win_e::{self, Dead, Opens};
 use gpui::{App, AppContext as _, Global, SharedString, Task};
 
 use crate::{SettingRow, offer, settings_rows_changed};
@@ -16,6 +18,11 @@ const NAME: &str = "Open Bex with Win+E";
 #[derive(Default)]
 struct WinE {
     opens: Option<Opens>,
+    /// Why Win+E doesn't work, when `opens` is another Bex that can't be started.
+    dead: Option<Dead>,
+    /// The copies of Bex that Windows is looking for right now. For a server that is off that takes 20 seconds, and
+    /// nobody has to ask twice.
+    looking_for: Vec<PathBuf>,
     /// Why the last change was not made.
     problem: Option<SharedString>,
     /// How often it was asked. An answer that was overtaken by a later one is old.
@@ -62,21 +69,53 @@ pub(crate) fn change(
         cx.update(|cx| {
             let known = cx.global_mut::<WinE>();
             if known.asked == number {
-                known.opens = answer.opens.clone();
+                if known.opens != answer.opens {
+                    known.opens = answer.opens.clone();
+                    known.dead = None;
+                }
                 known.problem = answer.problem.as_ref().map(explain);
                 settings_rows_changed(cx);
+            }
+            if let Some(Opens::OtherBex(exe)) = &answer.opens {
+                look_for(exe.clone(), cx);
             }
         });
         answer
     })
 }
 
+/// Whether the copy of Bex that has the key can be started. It can take long, so the row and the card are corrected when the answer is
+/// there.
+fn look_for(exe: PathBuf, cx: &mut App) {
+    let known = cx.default_global::<WinE>();
+    if known.looking_for.contains(&exe) {
+        return;
+    }
+    known.looking_for.push(exe.clone());
+    let file = exe.clone();
+    let looking = cx.background_spawn(async move { win_e::dead(&file) });
+    cx.spawn(async move |cx| {
+        let dead = looking.await;
+        cx.update(|cx| {
+            let known = cx.global_mut::<WinE>();
+            known.looking_for.retain(|other| *other != exe);
+            if matches!(&known.opens, Some(Opens::OtherBex(other)) if *other == exe) {
+                known.dead = dead;
+                settings_rows_changed(cx);
+                offer::found(&exe, dead, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 pub(crate) fn row(cx: &App) -> SettingRow {
     let known = cx.try_global::<WinE>();
     let opens = known.and_then(|known| known.opens.as_ref());
+    let dead = known.and_then(|known| known.dead);
     let problem = known.and_then(|known| known.problem.clone());
     SettingRow::new(ID, NAME)
-        .explanation(problem.unwrap_or_else(|| explanation(opens)))
+        .explanation(problem.unwrap_or_else(|| explanation(opens, dead)))
         .switch(opens == Some(&Opens::ThisBex), |on, _, cx| {
             offer::answered_in_settings(cx);
             change(if on { win_e::turn_on } else { win_e::turn_off }, cx).detach();
@@ -84,13 +123,19 @@ pub(crate) fn row(cx: &App) -> SettingRow {
 }
 
 /// The sentence below the name: what the person has to know before they change it.
-fn explanation(opens: Option<&Opens>) -> SharedString {
+fn explanation(opens: Option<&Opens>, dead: Option<Dead>) -> SharedString {
     match opens {
-        Some(Opens::OtherBex(exe)) => format!(
-            "Win+E opens another copy of Bex now: {}. Turn this on to open this one instead.",
-            exe.display()
-        )
-        .into(),
+        Some(Opens::OtherBex(exe)) => {
+            let now = match dead {
+                None => "Win+E opens another copy of Bex now",
+                Some(Dead::Gone) => "Win+E doesn't work now: the copy of Bex that it opens is gone",
+                Some(Dead::Away) => {
+                    "Win+E doesn't work now: it opens a copy of Bex that can't be reached"
+                }
+            };
+            let (exe, mark) = (exe.display(), if dead.is_some() { "," } else { ":" });
+            format!("{now}{mark} {exe}. Turn this on to open this one instead.").into()
+        }
         Some(Opens::Other(program)) => format!(
             "Win+E opens {} now. Turning this on replaces that, and turning it off puts it back.",
             if program.is_empty() {
@@ -130,20 +175,32 @@ mod tests {
 
     #[test]
     fn who_has_the_key_is_said_first() {
-        let other = explanation(Some(&Opens::Other("Files.App.Launcher.exe".into())));
+        let other = explanation(Some(&Opens::Other("Files.App.Launcher.exe".into())), None);
         assert!(other.starts_with("Win+E opens Files.App.Launcher.exe now. "));
-        let other = explanation(Some(&Opens::Other(String::new())));
+        let other = explanation(Some(&Opens::Other(String::new())), None);
         assert!(other.starts_with("Win+E opens another program now. "));
-        let copy = explanation(Some(&Opens::OtherBex(r"D:\Bex\bex.exe".into())));
+        let copy = explanation(Some(&Opens::OtherBex(r"D:\Bex\bex.exe".into())), None);
         assert!(copy.contains(r"another copy of Bex now: D:\Bex\bex.exe. "));
-        assert_eq!(explanation(None), explanation(Some(&Opens::FileExplorer)));
+        assert_eq!(
+            explanation(None, None),
+            explanation(Some(&Opens::FileExplorer), None)
+        );
+        let copy = Opens::OtherBex(r"T:\bex.exe".into());
+        assert_eq!(
+            explanation(Some(&copy), Some(Dead::Gone)),
+            r"Win+E doesn't work now: the copy of Bex that it opens is gone, T:\bex.exe. Turn this on to open this one instead."
+        );
+        assert_eq!(
+            explanation(Some(&copy), Some(Dead::Away)),
+            r"Win+E doesn't work now: it opens a copy of Bex that can't be reached, T:\bex.exe. Turn this on to open this one instead."
+        );
     }
 
     #[test]
     fn each_warning_comes_when_it_is_of_use() {
-        let off = explanation(Some(&Opens::FileExplorer));
+        let off = explanation(Some(&Opens::FileExplorer), None);
         assert!(off.contains("ask IT first"));
-        let on = explanation(Some(&Opens::ThisBex));
+        let on = explanation(Some(&Opens::ThisBex), None);
         assert!(on.contains("before you delete bex.exe, or Win+E stops working."));
     }
 }

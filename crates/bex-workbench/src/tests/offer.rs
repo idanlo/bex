@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use bex_platform::win_e::{ExePlace, Opens};
+use bex_platform::win_e::{Dead, ExePlace, Opens};
 use bex_settings::{Settings, State, WinEOffer};
 
 use super::*;
@@ -259,16 +259,80 @@ fn it_looks_again_when_the_window_comes_back(cx: &mut TestAppContext) {
     bex_platform::win_e::turn_off().unwrap();
 }
 
+fn dead(exe: &std::path::Path, place: ExePlace) -> Offer {
+    Offer::Card(Case::Dead {
+        exe: exe.into(),
+        why: Dead::Gone,
+        place,
+    })
+}
+
 #[gpui::test]
 fn a_dead_key_is_answered_for_itself(cx: &mut TestAppContext) {
-    let away = Offer::Card(Case::Away(r"T:\bex.exe".into()));
-    let mut fixture = start(away, &["a"], cx);
+    let mut fixture = start(dead(r"T:\bex.exe".as_ref(), ExePlace::Good), &["a"], cx);
     assert!(fixture.shown("offer.wine.on"));
     fixture.click("offer.close");
     let closed = fixture
         .cx
         .update(|_, cx| AppState::get(cx).closed_sections.clone());
-    assert_eq!(closed, ["offer.wine.away", "offer.wine"]);
+    assert_eq!(closed, [r"offer.wine.dead=T:\bex.exe", "offer.wine"]);
+}
+
+#[gpui::test]
+fn a_dead_key_from_a_bad_place_keeps_an_earlier_answer(cx: &mut TestAppContext) {
+    let card = dead(r"T:\bex.exe".as_ref(), ExePlace::Temporary);
+    let mut fixture = start(card, &["a"], cx);
+    fixture
+        .cx
+        .update(|_, cx| AppSettings::update(cx, |s| s.win_e_offer = WinEOffer::Answered));
+    assert!(fixture.shown("offer.wine.show") && !fixture.shown("offer.wine.on"));
+    fixture.click("offer.close");
+    assert_eq!(fixture.mark(), WinEOffer::Answered);
+    assert_eq!(
+        fixture.name_of("status.offer"),
+        "Win+E works again when bex.exe was started from a folder on this PC."
+    );
+}
+
+/// The key is copy A's, which goes away and comes back while the card is there.
+#[cfg(not(windows))]
+#[gpui::test]
+fn it_sees_the_other_copy_go_and_come_back(cx: &mut TestAppContext) {
+    let _key = only_one_has_the_key();
+    let folder = tempfile::tempdir().unwrap();
+    let a = folder.path().join("bex.exe");
+    std::fs::write(&a, "").unwrap();
+    let other = Opens::OtherBex(a.clone());
+    let mut fixture = start(Offer::Card(Case::Key(other)), &["a"], cx);
+    // Only a yes and its Undo bring copy A into this registry.
+    fixture.click("offer.wine.on");
+    fixture.click("offer.wine.undo");
+    let works = "Win+E opens another copy of Bex now. It can open this one instead.";
+    let is_dead = "Win+E doesn't work now: the copy of Bex that it opens is gone.";
+    let answer = |fixture: &mut Fixture, mark| {
+        fixture.cx.update(|_, cx| {
+            AppSettings::update(cx, |settings| settings.win_e_offer = mark);
+            AppState::update(cx, |state| state.closed_sections.clear());
+        });
+    };
+    let look = |fixture: &mut Fixture| {
+        fixture.cx.deactivate_window();
+        fixture.cx.update(|window, _| window.activate_window());
+        fixture.settle();
+        fixture.name_of("offer")
+    };
+    assert_eq!(look(&mut fixture), works);
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(look(&mut fixture), is_dead);
+    std::fs::write(&a, "").unwrap();
+    answer(&mut fixture, WinEOffer::NotYet);
+    assert_eq!(look(&mut fixture), works);
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(look(&mut fixture), is_dead);
+    std::fs::write(&a, "").unwrap();
+    answer(&mut fixture, WinEOffer::Answered);
+    look(&mut fixture);
+    assert!(!fixture.shown("offer"), "that was answered before");
 }
 
 #[cfg(not(windows))]

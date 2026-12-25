@@ -2110,12 +2110,21 @@ It holds from the next press on, and so does deleting it: no restart of Explorer
 | Opens the command | Still opens File Explorer |
 | --- | --- |
 | Win+E | File Explorer in Start; Win+X, then E |
-| The File Explorer button on the taskbar, when no File Explorer window is open | A folder from another program (`open`, `explore` and `opennewwindow` of the folder) |
+| The File Explorer button on the taskbar, when it has no window below it (see below) | A folder from another program (`open`, `explore` and `opennewwindow` of the folder) |
 | `explorer` and `explorer.exe` without an argument, also from Win+R | `explorer.exe C:\folder`, `/select,file`, `/e`, `shell:MyComputerFolder` |
 | | `SHOpenFolderAndSelectItems`, which is "Open file location" of most programs |
 | | Control Panel, the Recycle Bin, This PC, a zip (each opened with ShellExecute, as a double-click or a browser does) |
 
 So a program that wants File Explorer must name a place: `explorer.exe` alone can open Bex, and from Bex that would be windows without end. "Open in File Explorer" does (`crates/bex-workbench/src/file_explorer.rs`).
+
+**The File Explorer button and the windows below it** **[ran]**, with a test program and with Bex. The button starts the program with its own link as the title (`STARTF_TITLEISLINKNAME`, `...\User Pinned\TaskBar\File Explorer.lnk`), and Windows then puts the windows of that program below the yellow icon. The next press only shows them. `SetCurrentProcessExplicitAppUserModelID` before the first window takes them out, and each press opens one more. Which name it is given matters:
+
+| Name | |
+| --- | --- |
+| One of our own, at every start | Whoever has pinned the program before gets a second icon beside the pinned one: the pinned link doesn't know that name |
+| The path of the `.exe`, only when the button started it | What Windows takes itself for a program without a name. The windows are below the pinned icon of the program, if there is one, and otherwise have one of their own. **Bex does this** (`bex_platform::process::leave_file_explorer_button`) |
+
+In `Program Files` Windows writes the start of the path as the GUID of the folder, so a Bex pinned from there would still get a second icon after such a start **[inferred]**. A name may have 128 characters **[docs]**; from a longer path the windows stay below the yellow icon.
 
 **When the program can't be started** **[ran]**
 

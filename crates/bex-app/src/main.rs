@@ -42,7 +42,7 @@ use bex_browser::Ahead;
 use bex_core::Location;
 use bex_platform::{
     instance::{Done, Instance, Listener},
-    win_e::Followed,
+    win_e::{Dead, Followed},
 };
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
@@ -64,6 +64,7 @@ use crate::services::Services;
 
 fn main() {
     bex_platform::process::init();
+    bex_platform::process::leave_file_explorer_button();
     // Bex starts itself once more to draw some PDFs. That process ends in here.
     bex_preview::pdf::serve_if_asked();
     let folder = DataFolder::open();
@@ -255,20 +256,25 @@ fn read_files(
                 log::warn!("Win+E: {error}");
                 Followed::Nothing
             });
-            match followed {
+            let dead = match followed {
                 Followed::Taken => {
                     log::info!("Win+E opens this bex.exe now: the one before is gone");
+                    None
                 }
-                Followed::OtherIsAway => {
-                    log::info!("Win+E opens another bex.exe, which can't be reached");
+                Followed::Dead(dead) => {
+                    let why = match dead {
+                        Dead::Gone => "is gone",
+                        Dead::Away => "can't be reached",
+                    };
+                    log::info!("Win+E opens another bex.exe, which {why}");
+                    Some(dead)
                 }
-                Followed::Nothing => {}
-            }
-            let is_away = followed == Followed::OtherIsAway;
+                Followed::Nothing => None,
+            };
             if let Some(looking) = looking
-                && (looking.join().unwrap_or(false) || is_away)
+                && (looking.join().unwrap_or(false) || dead.is_some())
             {
-                tell.unbounded_send(look_for_offer_again(&saved, &launch, is_away))
+                tell.unbounded_send(look_for_offer_again(&saved, &launch, dead))
                     .ok();
             }
         });
