@@ -65,3 +65,4 @@ it and has the whole address of the page. `public/.nojekyll` tells GitHub to ser
   virtual machine software, and Windows does not let that name be changed.
 - `card.png`: the picture for links shared in chats, 1200 by 630. It is `card.html` in this folder, photographed by Chrome
   without a window (`--headless=new --hide-scrollbars --window-size=1200,630 --screenshot=...`) and cut to 192 colours.
+  The picture in use is from before 25 December 2026: its tabs stand in steps. Taken again, it shows those of the page.
