@@ -96,6 +96,12 @@ impl Package {
         self.entry(name).is_some()
     }
 
+    /// How large a part is, packed or unpacked, whichever is more. `None` if it isn't there or can't be read.
+    pub fn size(&self, name: &str) -> Option<u64> {
+        let entry = self.entry(name).filter(|entry| !entry.encrypted)?;
+        Some(entry.size.max(entry.packed))
+    }
+
     fn entry(&self, name: &str) -> Option<&Entry> {
         let name = name.trim_start_matches('/').to_ascii_lowercase();
         self.entries.get(&*name)

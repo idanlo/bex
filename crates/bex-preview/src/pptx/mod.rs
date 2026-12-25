@@ -9,6 +9,7 @@
 //! | The file: zip parts, their XML, the links between them | `package`, `xml`, `deck` |
 //! | What a slide looks like, with everything inherited decided: a `Scene` | `slide`, `text`, `table`, `chart` |
 //! | The vocabulary they share: colours, fills, outlines, fonts, list numbers | `color`, `paint`, `geometry`, `theme`, `numbers`, `scene` |
+//! | Its pictures: which it needs, decoded at the same time, and kept | `gather`, `shelf` |
 //! | Pixels, with Direct2D and DirectWrite in software | `win` |
 //!
 //! Everything but the last step runs and is tested on any system. Where Direct2D does not exist, slides are drawn as
@@ -31,11 +32,13 @@
 mod chart;
 mod color;
 mod deck;
+mod gather;
 mod geometry;
 mod numbers;
 mod package;
 mod paint;
 mod scene;
+mod shelf;
 mod slide;
 mod table;
 #[cfg(test)]

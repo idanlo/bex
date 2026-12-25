@@ -3,10 +3,7 @@
 //! Coordinates inside a shape are its own, in points; the render target's transform takes them to pixels. The
 //! transform never stretches, so lines keep their width whatever the shape went through.
 
-use std::{
-    ffi::c_void,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{ffi::c_void, sync::Arc};
 
 use windows::Win32::Graphics::{
     Direct2D::{
@@ -31,34 +28,27 @@ use windows::Win32::Graphics::{
 use windows_core::{Interface, Result as WinResult};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use super::{
-    Tools, fail,
-    metafile::Metafile,
-    pictures::{Frame, Pictures, Pixels, Size, Wanted},
-    pixels,
-};
+use super::{Tools, fail, metafile::Metafile, pictures::Frame, pixels, typeset::Set};
 use crate::{
     api::{Cancel, Fail},
     pptx::{
         color::Color,
+        gather::{By, MAX_SIDE, Ready, ShadowSheet, Team, shadow_sheet, stretched as over_shape},
         geometry::{Matrix, Outline, Path, Point, Rect, Shade, Step, arrows},
         package::Package,
         scene::{
             Cap, Fill, Fit, Gradient, GradientKind, Item, Join, Picture, Scene, Shadow, Shape,
             Stroke, TextBox,
         },
+        shelf::{Pixels, Shelf, Size, Wanted},
     },
 };
 
-/// Pixels of shadow blurred per slide. A full page of soft shadows costs a few of these; a file made to cost time
-/// runs out and gets none.
-pub const SHADOW_BUDGET: u32 = 16 << 20;
-/// Pictures are not decoded larger than this on either side.
-const MAX_SIDE: f32 = 8192.0;
-
 pub struct Canvas<'a> {
     pub tools: &'a Tools,
-    pub pictures: &'a Mutex<Pictures>,
+    pub pictures: &'a Shelf,
+    /// Those of this slide that were decoded before.
+    pub ready: &'a Ready,
     pub package: &'a Package,
     pub cancel: &'a Cancel,
     /// EMF and WMF pictures may be drawn.
@@ -110,7 +100,9 @@ pub fn color(c: Color) -> D2D1_COLOR_F {
 
 impl Canvas<'_> {
     /// Draws everything, from an empty sheet to a finished one.
-    pub fn scene(&mut self, scene: &Scene) -> Result<(), Fail> {
+    ///
+    /// `texts` are those that are laid out already, by their place among the items.
+    pub fn scene(&mut self, scene: &Scene, mut texts: Vec<Option<Set>>) -> Result<(), Fail> {
         // SAFETY: the target is alive, drawing begins here and ends below. If an error leaves early the target is
         // dropped without `EndDraw`, which discards what was drawn.
         unsafe {
@@ -130,13 +122,15 @@ impl Canvas<'_> {
             Shade::Normal,
         )?;
         let mut clipped = false;
-        for item in &scene.items {
+        for (at, item) in scene.items.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 return Err(Fail::Cancelled);
             }
             match item {
                 Item::Shape(shape) => self.shape(shape, page)?,
-                Item::Text(text) => self.text(text)?,
+                Item::Text(text) => {
+                    self.text(text, texts.get_mut(at).and_then(Option::take))?;
+                }
                 Item::Cell(rect, fill) => self.cell(*rect, fill)?,
                 Item::Clip(part) => {
                     if clipped {
@@ -163,9 +157,14 @@ impl Canvas<'_> {
         unsafe { self.target.SetTransform(&matrix(m.then(self.base))) };
     }
 
-    fn text(&mut self, text: &TextBox) -> Result<(), Fail> {
-        let set = self.tools.type_.fit(&text.body, text.frame, self.cancel);
-        let set = set.map_err(fail)?.ok_or(Fail::Cancelled)?;
+    fn text(&mut self, text: &TextBox, set: Option<Set>) -> Result<(), Fail> {
+        let set = match set {
+            Some(set) => set,
+            None => {
+                let set = self.tools.type_.fit(&text.body, text.frame, self.cancel);
+                set.map_err(fail)?.ok_or(Fail::Cancelled)?
+            }
+        };
         self.place(text.matrix);
         set.draw(self, text.frame, &text.body).map_err(fail)
     }
@@ -548,46 +547,16 @@ impl Canvas<'_> {
         picture: &Picture,
         (w, h): (f32, f32),
     ) -> Result<Option<ID2D1Brush>, Fail> {
-        let pixels = |points: f32| (points * self.scale).ceil().clamp(1.0, MAX_SIDE) as u32;
-        let mut wanted = Wanted {
-            part: picture.part.clone(),
-            region: None,
-            size: Size::Pixels(1, 1),
-            recolor: picture.recolor.clone(),
-            framed: false,
-        };
         let (found, map, extend) = match picture.fit {
             Fit::Stretch(inset) => {
-                let crop = picture.crop;
-                let shown = (1.0 - crop.l - crop.r, 1.0 - crop.t - crop.b);
-                let (dw, dh) = (w * (1.0 - inset.l - inset.r), h * (1.0 - inset.t - inset.b));
-                if shown.0 < 1e-3 || shown.1 < 1e-3 || dw <= 0.0 || dh <= 0.0 {
+                let Some((wanted, whole)) = over_shape(picture, inset, (w, h), self.scale) else {
                     return Ok(None);
-                }
-                // Where the whole picture would be, cropped parts included.
-                let (fw, fh) = (dw / shown.0, dh / shown.1);
-                let mut whole =
-                    Rect::sized(w * inset.l - crop.l * fw, h * inset.t - crop.t * fh, fw, fh);
-                // Decoding what is cropped away is only worth avoiding when it is most of the picture.
-                let [l, t] = [crop.l, crop.t].map(|side| side.clamp(0.0, 1.0));
-                let [r, b] = [1.0 - crop.r, 1.0 - crop.b].map(|side| side.clamp(0.0, 1.0));
-                if (r - l) * (b - t) < 0.5 {
-                    wanted.region = Some([l, t, r, b]);
-                    whole = Rect::new(
-                        whole.l + fw * l,
-                        whole.t + fh * t,
-                        whole.l + fw * r,
-                        whole.t + fh * b,
-                    );
-                }
-                wanted.size = Size::Pixels(pixels(whole.width()), pixels(whole.height()));
-                // Something shows beside the picture: the shape's box is larger than it.
-                wanted.framed =
-                    whole.l > 0.01 || whole.t > 0.01 || whole.r < w - 0.01 || whole.b < h - 0.01;
+                };
+                let framed = wanted.framed;
                 let found = self.pixels(wanted)?;
                 let mut size = (found.size.0 as f32, found.size.1 as f32);
                 let mut map = Matrix::IDENTITY;
-                if whole.l > 0.01 || whole.t > 0.01 || whole.r < w - 0.01 || whole.b < h - 0.01 {
+                if framed {
                     size = (size.0 - 2.0, size.1 - 2.0);
                     map = Matrix::translate(-1.0, -1.0);
                 }
@@ -605,8 +574,13 @@ impl Canvas<'_> {
                 align,
                 flip,
             } => {
-                wanted.size = Size::Scale(scale.0 * self.scale, scale.1 * self.scale);
-                let found = self.pixels(wanted)?;
+                let found = self.pixels(Wanted {
+                    part: picture.part.clone(),
+                    region: None,
+                    size: Size::Scale(scale.0 * self.scale, scale.1 * self.scale),
+                    recolor: picture.recolor.clone(),
+                    framed: false,
+                })?;
                 let tile = (found.natural.0 * scale.0, found.natural.1 * scale.1);
                 if tile.0.abs() < 0.1 || tile.1.abs() < 0.1 {
                     return Ok(None);
@@ -646,38 +620,21 @@ impl Canvas<'_> {
         brush.map(Some).map_err(fail_)
     }
 
-    /// A picture's pixels, kept from last time or decoded now.
+    /// A picture's pixels: decoded ahead, kept from last time, or decoded now.
     pub fn pixels(&self, wanted: Wanted) -> Result<Arc<Pixels>, Fail> {
-        let kept = || self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = kept().get(&wanted) {
-            return Ok(found);
+        if let Some(found) = self.ready.get(&wanted) {
+            return found.cloned().ok_or(Fail::Unsupported);
         }
-        let bytes = self.package.read(&wanted.part, self.cancel)?;
-        let size = |natural: (f32, f32)| match wanted.size {
-            Size::Pixels(w, h) => (w, h),
-            Size::Scale(x, y) => {
-                let side = |points: f32, scale: f32| {
-                    (points * scale.abs()).round().clamp(1.0, MAX_SIDE) as u32
-                };
-                (side(natural.0, x), side(natural.1, y))
-            }
-        };
-        let mut pixels = match Frame::open(&self.tools.wic, &bytes) {
-            Ok(frame) => frame.pixels(wanted.region, size(frame.natural), self.cancel)?,
-            Err(_) if self.metafiles => Metafile::open(&bytes)
-                .and_then(|file| file.pixels(wanted.region, size(file.natural)))
-                .ok_or(Fail::Unsupported)?,
-            Err(_) => return Err(Fail::Unsupported),
-        };
-        for recolor in &wanted.recolor {
-            recolor.apply(&mut pixels.bytes);
-        }
-        if wanted.framed {
-            pixels.frame();
-        }
-        let pixels = Arc::new(pixels);
-        kept().keep(wanted, pixels.clone());
-        Ok(pixels)
+        self.pictures.get(&wanted, self.cancel, || {
+            let source = Source {
+                tools: self.tools,
+                package: self.package,
+                metafiles: self.metafiles,
+            };
+            source
+                .decode(&wanted, By::Painter, self.cancel)?
+                .ok_or(Fail::Unsupported)
+        })
     }
 
     /// Draws a small picture into a box: a bullet.
@@ -728,39 +685,16 @@ impl Canvas<'_> {
 
     /// Draws the shape once more in the shadow's colour, blurred, behind where it will be.
     fn shadow(&mut self, shape: &Shape, shadow: &Shadow, page: Rect) -> Result<(), Fail> {
-        let blur = shadow.blur * self.scale;
-        let line = shape.stroke.as_ref().map_or(0.0, |stroke| stroke.width);
-        // The shape's box and the shadow's, in pixels.
-        let map = shape.matrix.then(self.base);
-        let (w, h) = shape.size;
-        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|p| map.apply(p));
-        let edge = blur + line * self.scale + 1.0;
-        let offset = (shadow.offset.0 * self.scale, shadow.offset.1 * self.scale);
-        let side = |pick: fn(f32, f32) -> f32, axis: fn(&Point) -> f32, start| {
-            corners.iter().map(axis).fold(start, pick)
-        };
-        let page = Rect::new(0.0, 0.0, page.r * self.scale, page.b * self.scale);
-        // Only what lands on the page.
-        let area = Rect::new(
-            (side(f32::min, |p| p.0, f32::MAX) - edge).max(page.l - offset.0 - blur),
-            (side(f32::min, |p| p.1, f32::MAX) - edge).max(page.t - offset.1 - blur),
-            (side(f32::max, |p| p.0, f32::MIN) + edge).min(page.r - offset.0 + blur),
-            (side(f32::max, |p| p.1, f32::MIN) + edge).min(page.b - offset.1 + blur),
-        );
-        if area.width() < 1.0 || area.height() < 1.0 {
+        let Some(ShadowSheet {
+            area,
+            coarse,
+            size,
+            offset,
+            blur,
+        }) = shadow_sheet(shape, shadow, page, self.base, self.scale)
+        else {
             return Ok(());
-        }
-        // A wide blur hides detail, so it is worked out on a smaller sheet.
-        let coarse = match blur {
-            b if b > 32.0 => 8.0,
-            b if b > 16.0 => 4.0,
-            b if b > 6.0 => 2.0,
-            _ => 1.0,
         };
-        let size = (
-            (area.width() / coarse).ceil() as u32,
-            (area.height() / coarse).ceil() as u32,
-        );
         let cost = size.0.saturating_mul(size.1);
         let Some(left) = self.shadow_budget.checked_sub(cost) else {
             return Ok(());
@@ -771,6 +705,7 @@ impl Canvas<'_> {
         let mut small = Canvas {
             tools: self.tools,
             pictures: self.pictures,
+            ready: self.ready,
             package: self.package,
             cancel: self.cancel,
             metafiles: self.metafiles,
@@ -821,6 +756,55 @@ impl Canvas<'_> {
             );
         }
         Ok(())
+    }
+}
+
+/// Where the pictures of a deck come from.
+pub struct Source<'a> {
+    pub tools: &'a Tools,
+    pub package: &'a Package,
+    /// EMF and WMF pictures may be drawn.
+    pub metafiles: bool,
+}
+
+impl Source<'_> {
+    /// Unpacks and decodes a picture. `None` if a helper has no room for one of its size.
+    pub fn decode(&self, wanted: &Wanted, by: By, cancel: &Cancel) -> Result<Option<Pixels>, Fail> {
+        let bytes = self.package.read(&wanted.part, cancel)?;
+        let size = |natural: (f32, f32)| match wanted.size {
+            Size::Pixels(w, h) => (w, h),
+            Size::Scale(x, y) => {
+                let side = |points: f32, scale: f32| {
+                    (points * scale.abs()).round().clamp(1.0, MAX_SIDE) as u32
+                };
+                (side(natural.0, x), side(natural.1, y))
+            }
+        };
+        let mut pixels = match Frame::open(&self.tools.wic, &bytes) {
+            Ok(frame) => {
+                let _room = match by {
+                    By::Painter => None,
+                    By::Helper => match Team::get().room(frame.size) {
+                        None => return Ok(None),
+                        room => room,
+                    },
+                };
+                frame.pixels(wanted.region, size(frame.natural), cancel)?
+            }
+            Err(_) if !self.metafiles => return Err(Fail::Unsupported),
+            // GDI says nothing about what it needs, so those are done one at a time.
+            Err(_) if by == By::Helper => return Ok(None),
+            Err(_) => Metafile::open(&bytes)
+                .and_then(|file| file.pixels(wanted.region, size(file.natural)))
+                .ok_or(Fail::Unsupported)?,
+        };
+        for recolor in &wanted.recolor {
+            recolor.apply(&mut pixels.bytes);
+        }
+        if wanted.framed {
+            pixels.frame();
+        }
+        Ok(Some(pixels))
     }
 }
 

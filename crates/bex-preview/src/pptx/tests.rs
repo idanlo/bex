@@ -1231,3 +1231,97 @@ fn several_threads_draw_one_deck() {
         }
     });
 }
+
+/// A picture without a pattern that could be packed: an uncompressed BMP. `said` is the size in its header.
+#[cfg(windows)]
+fn bitmap(seed: u32, said: (i32, i32)) -> Vec<u8> {
+    let (w, h) = (120, 90);
+    let mut file = Vec::from(*b"BM");
+    file.extend((54 + w * h * 3u32).to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(54u32.to_le_bytes());
+    file.extend(40u32.to_le_bytes());
+    file.extend(said.0.to_le_bytes());
+    file.extend(said.1.to_le_bytes());
+    file.extend([1, 0, 24, 0]);
+    file.extend([0; 24]);
+    let mut state = seed;
+    file.extend((0..w * h * 3).map(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    }));
+    file
+}
+
+/// Draws a deck of one slide with five pictures, the fourth of which is broken and the fifth says that it is huge.
+#[cfg(windows)]
+fn photos() -> SlideDeck {
+    let shape = |n: i32| {
+        format!(
+            "<p:pic><p:nvPicPr><p:cNvPr id='{0}' name='P'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+             <p:blipFill><a:blip r:embed='p{n}'/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
+             <p:spPr><a:xfrm><a:off x='{1}' y='0'/><a:ext cx='1600000' cy='1200000'/></a:xfrm>\
+             <a:prstGeom prst='rect'/><a:effectLst><a:outerShdw blurRad='127000' dist='12700'>\
+             <a:srgbClr val='000000'/></a:outerShdw></a:effectLst></p:spPr></p:pic>",
+            n + 10,
+            n * 1_700_000
+        )
+    };
+    let shapes: String = (0..5).map(shape).collect();
+    let title = placeholder(TITLE, &text(&words("Five pictures")));
+    let targets: Vec<_> = (0..5)
+        .map(|n| (format!("p{n}"), format!("../media/{n}.bmp")))
+        .collect();
+    let links: Vec<_> = targets
+        .iter()
+        .map(|(id, target)| (id.as_str(), "image", target.as_str()))
+        .collect();
+    let mut deck = Builder::new().slide_with(&(title + &shapes), &links);
+    for n in 0..5 {
+        let bytes = match n {
+            3 => vec![0x5A; 40_000],
+            4 => bitmap(4, (60_000, 60_000)),
+            _ => bitmap(n, (120, 90)),
+        };
+        deck.parts.push((format!("ppt/media/{n}.bmp"), bytes));
+    }
+    SlideDeck::open(Arc::new(MemSource::new(deck.zip())), &Cancel::new()).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn helpers_change_no_pixel() {
+    let draw = || {
+        let deck = photos();
+        let drawn = deck.render(0, (900, 675), &Cancel::new()).unwrap();
+        assert!(deck.simplified(0), "two of them can't be read");
+        drawn.bytes().to_vec()
+    };
+    let helped = draw();
+    // A thread that works behind everything else gets no help.
+    let alone = std::thread::spawn(move || {
+        crate::win::lower_priority();
+        draw()
+    });
+    assert!(helped == alone.join().unwrap(), "the slides differ");
+    // The first three are there: they are noise, and the sheet is one colour.
+    for n in 0..3 {
+        let x = (n * 1_700_000 + 800_000) * 900 / 9_144_000;
+        let row = &helped[(40 * 900 + x) * 4..][..40];
+        assert!(row.chunks(4).any(|pixel| pixel != &row[..4]), "picture {n}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_slide_with_photos_is_given_up_soon() {
+    let deck = photos();
+    let cancel = Cancel::new();
+    cancel.cancel();
+    assert!(matches!(
+        deck.render(0, (900, 675), &cancel),
+        Err(Fail::Cancelled)
+    ));
+    // Nothing of it stands in the way of the next one.
+    assert!(deck.render(0, (900, 675), &Cancel::new()).is_ok());
+}
