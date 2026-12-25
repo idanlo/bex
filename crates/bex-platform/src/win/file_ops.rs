@@ -540,11 +540,6 @@ impl Callback<'_> {
     /// The new file is there, and empty.
     fn begin(&mut self, file: HANDLE) -> Result<(), Failed> {
         self.remote = is_remote(file).then_some(file);
-        eprintln!(
-            "STEP begin remote={} own name={}",
-            self.remote.is_some(),
-            self.under == Under::OwnName
-        );
         if self.under != Under::OwnName
             && self.remote.is_none()
             && open(self.to, DELETE.0, FILE_FLAG_OPEN_REPARSE_POINT)
@@ -570,12 +565,7 @@ impl Callback<'_> {
             .map_or(Ok(()), spare)
             .map_err(Failed::With)?;
         if let (Under::Partial(name, replace), Some(file)) = (self.under, self.remote) {
-            let took = take_name(file, name, replace);
-            eprintln!(
-                "STEP rename by the copy's handle={:?}",
-                took.as_ref().map_err(|e| (e.kind(), e.code()))
-            );
-            self.has_its_name = took.map_err(Failed::With)?;
+            self.has_its_name = take_name(file, name, replace).map_err(Failed::With)?;
         }
         Ok(())
     }
@@ -1682,19 +1672,6 @@ mod tests {
             );
             t.file("b.bin", "old");
         }
-    }
-
-    #[test]
-    fn probe_add_only() {
-        let Ok(from) = std::env::var("PFROM") else {
-            return;
-        };
-        let from = LocalPath::parse(&from).unwrap();
-        let to = LocalPath::parse(&std::env::var("PTO").unwrap()).unwrap();
-        eprintln!(
-            "STEP result {to}: {:?}",
-            copy_of(&from, &to, false).map_err(|e| (e.kind(), e.code()))
-        );
     }
 
     #[test]
