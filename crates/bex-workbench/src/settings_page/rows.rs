@@ -337,7 +337,7 @@ const ANIMATIONS: [(Animation, &str); 2] = [
     (Animation::Off, "Off"),
 ];
 const PREVIEW_LIMITS: [(PreviewLimit, &str); 4] = [
-    (PreviewLimit::Mb100, "100 MB"),
+    (PreviewLimit::Mb128, "128 MB"),
     (PreviewLimit::Mb20, "20 MB"),
     (PreviewLimit::Gb1, "1 GB"),
     (PreviewLimit::None, "No limit"),
@@ -638,5 +638,23 @@ fn accessibility(window: &Window, cx: &mut App) -> &'static str {
         "Accessibility asked for by another program\n"
     } else {
         "Accessibility not asked for\n"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_limits_have_the_words_of_the_specification() {
+        let words = PREVIEW_LIMITS.map(|(_, name)| name).join(" \u{b7} ");
+        assert_eq!(words, "128 MB \u{b7} 20 MB \u{b7} 1 GB \u{b7} No limit");
+        // The first one in the list is the default, and every name says what the limit is.
+        assert_eq!(PREVIEW_LIMITS[0].0, PreviewLimit::default());
+        let bytes = PREVIEW_LIMITS.map(|(limit, _)| limit.bytes());
+        assert_eq!(
+            bytes,
+            [Some(128 << 20), Some(20 << 20), Some(1 << 30), None]
+        );
     }
 }

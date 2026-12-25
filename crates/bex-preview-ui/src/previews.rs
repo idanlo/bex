@@ -100,12 +100,7 @@ impl Wishes {
     }
 
     fn apply(self, pipeline: &mut Env) {
-        let usual = Rules::default();
         pipeline.rules.largest_local = self.largest;
-        // A share is slower, so its own limit is lower. Who asks for more than the usual asks for it there too.
-        if self.largest > usual.largest_local {
-            pipeline.rules.largest_share = self.largest;
-        }
         if !self.office {
             let mut providers = pipeline.providers.to_vec();
             // The one that takes any file stays, for its card.

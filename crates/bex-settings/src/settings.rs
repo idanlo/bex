@@ -93,7 +93,7 @@ impl Default for Settings {
             open_folders_from_other_apps: false,
             preview_pane: true,
             preview_pane_opened_once: true,
-            preview_limit: PreviewLimit::Mb100,
+            preview_limit: PreviewLimit::Mb128,
             preview_office: true,
             unknown_certificate: UnknownCertificate::Remember,
             fetch_certificates: true,
@@ -248,9 +248,10 @@ impl NewTab {
 pub enum PreviewLimit {
     /// 20 MB.
     Mb20,
-    /// 100 MB.
+    /// 128 MB. Up to 0.1.5 the default was 100 MB, and whoever has that in the file never chose another.
     #[default]
-    Mb100,
+    #[serde(alias = "mb100")]
+    Mb128,
     /// 1 GB.
     Gb1,
     /// Any size.
@@ -262,7 +263,7 @@ impl PreviewLimit {
     pub fn bytes(self) -> Option<u64> {
         match self {
             Self::Mb20 => Some(20 << 20),
-            Self::Mb100 => Some(100 << 20),
+            Self::Mb128 => Some(128 << 20),
             Self::Gb1 => Some(1 << 30),
             Self::None => None,
         }
@@ -272,6 +273,7 @@ impl PreviewLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DataFolder;
 
     #[test]
     fn the_file_is_readable_and_comes_back() {
@@ -283,7 +285,7 @@ mod tests {
         };
         let text = serde_json::to_string_pretty(&settings).unwrap();
         assert!(
-            text.contains(r#""theme": "dark""#) && text.contains(r#""preview_limit": "mb100""#),
+            text.contains(r#""theme": "dark""#) && text.contains(r#""preview_limit": "mb128""#),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
@@ -297,6 +299,57 @@ mod tests {
         assert!(!settings.preview_pane_opened_once, "it could be an old one");
         settings.open_preview_once();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn every_preview_limit_is_written_and_read() {
+        for (limit, word, bytes) in [
+            (PreviewLimit::Mb20, "mb20", Some(20 << 20)),
+            (PreviewLimit::Mb128, "mb128", Some(128 << 20)),
+            (PreviewLimit::Gb1, "gb1", Some(1 << 30)),
+            (PreviewLimit::None, "none", None),
+        ] {
+            assert_eq!(serde_json::to_value(limit).unwrap(), word);
+            assert_eq!(
+                serde_json::from_value::<PreviewLimit>(word.into()).unwrap(),
+                limit
+            );
+            assert_eq!(limit.bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn the_preview_limit_of_0_1_5_is_the_new_default() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.json");
+        let aside = folder.path().join("settings.corrupt.json");
+        let expected = Settings {
+            theme: Theme::Dark,
+            ..Default::default()
+        };
+        let as_0_1_5 = serde_json::to_string_pretty(&expected)
+            .unwrap()
+            .replace("mb128", "mb100");
+        assert!(as_0_1_5.contains("mb100"));
+
+        std::fs::write(&file, &as_0_1_5).unwrap();
+        let data = DataFolder::at(folder.path());
+        let store = data.store::<Settings>();
+        assert_eq!(*store.get(), expected);
+        // A file with a value that makes no sense is copied aside. This one is a good one.
+        assert!(!aside.exists());
+        store.update(|settings| settings.show_hidden = true);
+        store.flush();
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            written.contains("mb128") && !written.contains("mb100"),
+            "{written}"
+        );
+        drop(store);
+
+        // What no Bex has ever written costs only itself.
+        std::fs::write(&file, as_0_1_5.replace("mb100", "mb7")).unwrap();
+        assert_eq!(*data.store::<Settings>().get(), expected);
     }
 
     #[test]

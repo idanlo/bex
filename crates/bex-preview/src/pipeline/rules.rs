@@ -64,13 +64,13 @@ pub struct Rules {
     pub documents: usize,
     /// Bytes of drawn pages of one document.
     pub pages: usize,
-    /// The largest file on a disk that is read whole without asking. A setting: "Largest file to preview". What it is about
-    /// is in [`largest`](Self::largest).
+    /// The largest file that is read whole without asking, on a disk of this PC and on a network share alike. A setting:
+    /// "Largest file to preview". What it is about is in [`largest`](Self::largest).
     pub largest_local: u64,
-    /// The same on a network share.
-    pub largest_share: u64,
-    /// The same on S3 and other servers.
+    /// The same on S3 and other servers, and for what is only in the cloud. Never more than `largest_local`.
     pub largest_remote: u64,
+    /// The same for a PowerPoint deck on S3 and other servers.
+    pub largest_remote_deck: u64,
     /// Whether neighbours are loaded ahead at all. Off while Windows saves energy.
     pub prefetch: bool,
     /// Whether the UI's browser control is running. Then a web page is shown as fast as anything else, and its source
@@ -104,9 +104,9 @@ impl Default for Rules {
             thumbnails: 16 << 20,
             documents: 2,
             pages: 48 << 20,
-            largest_local: 100 << 20,
-            largest_share: 64 << 20,
+            largest_local: 128 << 20,
             largest_remote: 8 << 20,
+            largest_remote_deck: 64 << 20,
             prefetch: true,
             warm_browser: false,
         }
@@ -124,11 +124,14 @@ impl Rules {
             | SevenZ | Tar | CompressedTar | Rar | Iso | Cabinet | Folder | Program | Shortcut
             | InternetShortcut | Video | Audio | LegacyOffice | Metafile => u64::MAX,
             // So it is with slides: the list of the parts, and then those of each slide that is on the screen. From a
-            // server that asks for each request, though, a slide with photos is as much as many a file is.
+            // server that asks for each request, though, a slide with photos is as much as many a file is, so there it
+            // has a limit, only a higher one. Of a file that is only in the cloud reading a part fetches all of it, so
+            // there a deck is like any other file.
             Pptx if matches!(reach, Reach::Local | Reach::Share) => u64::MAX,
+            Pptx if reach == Reach::Remote => self.largest_remote_deck.min(self.largest_local),
             _ => match reach {
-                Reach::Local => self.largest_local,
-                Reach::Share => self.largest_share.min(self.largest_local),
+                // One limit for both: a network drive never previews by itself what this PC would ask about.
+                Reach::Local | Reach::Share => self.largest_local,
                 Reach::Remote | Reach::CloudPlaceholder => {
                     self.largest_remote.min(self.largest_local)
                 }
@@ -165,15 +168,51 @@ mod tests {
 
     #[test]
     fn limits() {
+        use FileKind::*;
+        use Reach::*;
+        const MB: u64 = 1 << 20;
         let rules = Rules::default();
-        assert_eq!(rules.largest(FileKind::Log, Reach::Remote), u64::MAX);
-        assert_eq!(rules.largest(FileKind::Jpeg, Reach::Remote), 8 << 20);
-        assert_eq!(rules.largest(FileKind::Pdf, Reach::Local), 100 << 20);
-        for reach in [Reach::Local, Reach::Share] {
-            assert_eq!(rules.largest(FileKind::Pptx, reach), u64::MAX);
+        let of = |kind| [Local, Share, Remote, CloudPlaceholder].map(|at| rules.largest(kind, at));
+        for kind in [
+            Jpeg, Heif, Svg, Pdf, Docx, Rtf, Xlsx, OtherSheet, Markdown, Html, Font,
+        ] {
+            assert_eq!(of(kind), [128 * MB, 128 * MB, 8 * MB, 8 * MB], "{kind:?}");
         }
-        assert_eq!(rules.largest(FileKind::Pptx, Reach::Remote), 8 << 20);
-        assert_eq!(rules.largest(FileKind::Docx, Reach::Local), 100 << 20);
-        assert_eq!(rules.largest(FileKind::Docx, Reach::Share), 64 << 20);
+        assert_eq!(of(Pptx), [u64::MAX, u64::MAX, 64 * MB, 8 * MB]);
+        for kind in [Log, Csv, Zip, CompressedTar, Video] {
+            assert_eq!(of(kind), [u64::MAX; 4], "{kind:?}");
+        }
+    }
+
+    /// Nowhere is a file loaded that this PC would ask about, and what is set for this PC doesn't raise the limits of S3.
+    #[test]
+    fn the_setting_is_a_limit_everywhere() {
+        use Reach::*;
+        let largest = |largest_local, kind| {
+            let rules = Rules {
+                largest_local,
+                ..Rules::default()
+            };
+            [Local, Share, Remote, CloudPlaceholder].map(|at| rules.largest(kind, at))
+        };
+        const MB: u64 = 1 << 20;
+        let (most, gb) = (u64::MAX, 1 << 30);
+        for (set, pdf, deck) in [
+            (3 * MB, [3 * MB; 4], [most, most, 3 * MB, 3 * MB]),
+            (
+                20 * MB,
+                [20 * MB, 20 * MB, 8 * MB, 8 * MB],
+                [most, most, 20 * MB, 8 * MB],
+            ),
+            (gb, [gb, gb, 8 * MB, 8 * MB], [most, most, 64 * MB, 8 * MB]),
+            (
+                most,
+                [most, most, 8 * MB, 8 * MB],
+                [most, most, 64 * MB, 8 * MB],
+            ),
+        ] {
+            assert_eq!(largest(set, FileKind::Pdf), pdf);
+            assert_eq!(largest(set, FileKind::Pptx), deck);
+        }
     }
 }

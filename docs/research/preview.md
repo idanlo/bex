@@ -624,7 +624,7 @@ At the default pane size that's about 30 images, enough to go back and forth thr
 | | Local | Network share | OneDrive placeholder | S3 |
 | --- | --- | --- | --- | --- |
 | Quick tier | Shell cache | Shell cache | Shell cache | First 64 KiB |
-| Full tier | Yes | Yes, up to 64 MB; of a tar at most 16 MB | **Only on click**: reading downloads the file | Up to 8 MB, otherwise "Load preview (120 MB)" |
+| Full tier | Yes | Yes, up to the same limit as local, 128 MB; of a tar at most 16 MB | **Only on click**: reading downloads the file | Up to 8 MB, a PowerPoint file up to 64 MB, otherwise "Preview anyway" |
 | Prefetch | Yes | No | No | No |
 
 Check `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` and `FILE_ATTRIBUTE_OFFLINE` in the listing data before opening anything.
