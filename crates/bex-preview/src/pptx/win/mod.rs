@@ -6,7 +6,7 @@
 //! | Module | Holds |
 //! | --- | --- |
 //! | `canvas` | Shapes: outlines, fills, lines, arrowheads, shadows |
-//! | `pictures` | Decoding pictures at the size they are drawn, and keeping them |
+//! | `pictures` | Decoding pictures at the size they are drawn |
 //! | `metafile` | EMF and WMF pictures, played by GDI |
 //! | `fonts` | Which installed font stands for a name in the deck |
 //! | `typeset` | Paragraphs: layout, bullets, tabs, columns |
@@ -20,10 +20,7 @@ mod metafile;
 mod pictures;
 mod typeset;
 
-use std::{
-    io,
-    sync::{Mutex, OnceLock, PoisonError},
-};
+use std::{io, sync::OnceLock};
 
 use windows::Win32::{
     Graphics::{
@@ -39,18 +36,22 @@ use windows::Win32::{
             WICBitmapCacheOnLoad,
         },
     },
-    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage},
+    System::{
+        Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage},
+        Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_NORMAL},
+    },
 };
 use windows_core::Result as WinResult;
 
 use super::{
+    gather::{self, By, Ready, Team},
     geometry::Matrix,
     package::Package,
-    scene::{Measure, Scene, TextBody},
+    scene::{Item, Measure, Scene, TextBody},
+    shelf::{Shelf, Wanted},
 };
 use crate::api::{Bitmap, Cancel, Fail};
-use pictures::Pictures;
-use typeset::Typesetter;
+use typeset::{Set, Typesetter};
 
 /// The factories everything is made with. One set serves the whole process.
 struct Tools {
@@ -132,7 +133,7 @@ fn fail(error: windows_core::Error) -> Fail {
 /// Draws the slides of one deck, and keeps the pictures that come up again.
 pub struct Painter {
     tools: &'static Tools,
-    pictures: Mutex<Pictures>,
+    pictures: Shelf,
     metafiles: bool,
 }
 
@@ -142,7 +143,7 @@ impl Painter {
         Ok(Painter {
             metafiles,
             tools: Tools::get()?,
-            pictures: Mutex::default(),
+            pictures: Shelf::default(),
         })
     }
 
@@ -158,31 +159,76 @@ impl Painter {
         let (bitmap, target) = self.tools.sheet(width, height).map_err(fail)?;
         // Rounding to whole pixels can make the two differ by a little. Stretching is less visible than a gap.
         let scale = (width as f32 / scene.size.0, height as f32 / scene.size.1);
+        let base = Matrix::scale(scale.0, scale.1);
+        let _seat = Team::get().paints();
+        let turns = gather::takes_turns(width);
+        let jobs = gather::pictures(scene, package, base, scale.0.max(scale.1));
+        let (texts, ready) = if jobs.is_empty() {
+            (Vec::new(), Ready::default())
+        } else {
+            self.prepare(jobs, scene, package, turns, cancel)?
+        };
         let mut canvas = canvas::Canvas {
             tools: self.tools,
             pictures: &self.pictures,
+            ready: &ready,
+            turns,
             package,
             cancel,
             metafiles: self.metafiles,
             target,
-            base: Matrix::scale(scale.0, scale.1),
+            base,
             placed: Matrix::IDENTITY,
             scale: scale.0.max(scale.1),
             simplified: false,
-            shadow_budget: canvas::SHADOW_BUDGET,
+            shadow_budget: gather::SHADOW_BUDGET,
         };
-        canvas.scene(scene)?;
+        canvas.scene(scene, texts)?;
         scene.simplified |= canvas.simplified;
         let bytes = pixels(&bitmap, width, height).map_err(fail)?;
         // The sheet starts white, so every pixel is opaque and premultiplied or not is the same.
         Bitmap::from_bgra(width, height, bytes).ok_or(Fail::Damaged)
     }
 
+    /// Decodes the pictures of a slide on a few threads, and lays out its text on this one meanwhile.
+    fn prepare(
+        &self,
+        jobs: Vec<Wanted>,
+        scene: &Scene,
+        package: &Package,
+        turns: bool,
+        cancel: &Cancel,
+    ) -> Result<(Vec<Option<Set>>, Ready), Fail> {
+        let has_text = scene.items.iter().any(|item| matches!(item, Item::Text(_)));
+        // What is drawn ahead works behind everything else on the machine, and so must whoever would help it.
+        let helpers = match is_low() {
+            true => 0,
+            false => jobs.len() - usize::from(!has_text),
+        };
+        let source = canvas::Source {
+            tools: self.tools,
+            package,
+            metafiles: self.metafiles,
+            turns,
+        };
+        let make = |wanted: &Wanted, by: By| source.decode(wanted, by, cancel);
+        let lay_out = || {
+            let set = |item: &Item| match item {
+                // If it fails, it is tried again where it is painted, which says so.
+                Item::Text(text) => {
+                    let set = self.tools.type_.fit(&text.body, text.frame, cancel);
+                    set.ok().flatten()
+                }
+                _ => None,
+            };
+            scene.items.iter().map(set).collect()
+        };
+        let team = Team::get();
+        gather::decode(jobs, helpers, team, &self.pictures, cancel, &make, lay_out)
+    }
+
     pub fn byte_len(&self) -> usize {
-        self.pictures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .byte_len()
+        self.pictures.byte_len()
     }
 }
 
@@ -190,6 +236,12 @@ impl Measure for Painter {
     fn measure(&self, body: &TextBody, width: f32) -> (f32, f32) {
         self.tools.type_.measure(body, width).unwrap_or_default()
     }
+}
+
+/// Whether this thread works behind all others, as those do that load ahead.
+pub fn is_low() -> bool {
+    // SAFETY: a handle that always means this thread.
+    unsafe { GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL.0 }
 }
 
 /// Decodes a picture file, made smaller if it does not fit into `px`.

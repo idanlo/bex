@@ -14,6 +14,9 @@ use crate::api::{ByteSource, Cancel, Fail};
 const MAX_PART: u64 = 512 << 20;
 /// A central directory larger than this is not a slide deck's.
 const MAX_DIRECTORY: u64 = 64 << 20;
+/// How much more than it says a part may unpack to. Whoever unpacks parts at the same time goes by what they say, so one
+/// that lies must end soon; a program that writes a wrong size for a part of ordinary size is forgiven.
+const FORGIVEN: u64 = 16 << 20;
 /// Read from the end of the file in one go. Covers the end record with its longest comment, and the whole directory
 /// of all but huge decks.
 const TAIL: u64 = 66 * 1024;
@@ -94,6 +97,12 @@ impl Package {
     /// Whether there is a part of this name.
     pub fn has(&self, name: &str) -> bool {
         self.entry(name).is_some()
+    }
+
+    /// How large a part is, packed or unpacked, whichever is more. `None` if it isn't there or can't be read.
+    pub fn size(&self, name: &str) -> Option<u64> {
+        let entry = self.entry(name).filter(|entry| !entry.encrypted)?;
+        Some(entry.size.max(entry.packed))
     }
 
     fn entry(&self, name: &str) -> Option<&Entry> {
@@ -210,7 +219,7 @@ fn inflate(raw: &[u8], size: u64, cancel: &Cancel) -> Result<Vec<u8>, Fail> {
             .take(1 << 20)
             .read_to_end(&mut out)
             .map_err(|_| Fail::Damaged)?;
-        if out.len() as u64 > MAX_PART {
+        if out.len() as u64 > size.saturating_add(FORGIVEN).min(MAX_PART) {
             return Err(Fail::Blocked("limit"));
         }
         if out.len() == before {
@@ -364,6 +373,22 @@ pub(super) mod tests {
             assert!(package.has("ppt/a.xml") && !package.has("nope"));
             assert!(matches!(read("nope"), Err(Fail::Damaged)));
         }
+    }
+
+    #[test]
+    fn a_part_that_lies_about_its_size_ends_soon() {
+        let long = vec![0; 64 << 20];
+        let lies = |size: u32| {
+            let mut bytes = zip(&[("a.bin", &long)], true);
+            let at = bytes.windows(4).rposition(|b| b == b"PK\x01\x02").unwrap();
+            bytes[at + 24..at + 28].copy_from_slice(&size.to_le_bytes());
+            let package = open(bytes).unwrap();
+            package.read("a.bin", &Cancel::new())
+        };
+        assert!(matches!(lies(20_000), Err(Fail::Blocked("limit"))));
+        // A little wrong is wrong but harmless, and so is saying too much.
+        assert_eq!(lies(50 << 20).unwrap().len(), long.len());
+        assert_eq!(lies(u32::MAX >> 3).unwrap().len(), long.len());
     }
 
     #[test]

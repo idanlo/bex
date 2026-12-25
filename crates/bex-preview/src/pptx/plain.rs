@@ -46,6 +46,11 @@ impl Measure for Painter {
     }
 }
 
+/// Whether this thread works behind all others: not here.
+pub fn is_low() -> bool {
+    false
+}
+
 /// Decodes nothing here.
 pub fn decode(_bytes: &[u8], _px: (u16, u16)) -> Option<Bitmap> {
     None

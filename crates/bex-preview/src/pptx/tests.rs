@@ -1039,6 +1039,79 @@ fn load(request: &Request) -> Result<Content, Fail> {
 }
 
 #[test]
+fn the_first_slide_is_there_before_the_deck() {
+    // A slide with a picture, and a box as the pane has one: higher than wide.
+    let links = [("p0", "image", "../media/0.bmp")];
+    let slide = placeholder(TITLE, &text(&words("A title"))) + &picture(0);
+    let mut deck = Builder::new()
+        .slide_with(&slide, &links)
+        .slide_with(&slide, &links);
+    let photo = ("ppt/media/0.bmp".into(), bitmap(0, (120, 90)));
+    deck.parts.push(photo);
+    let mut request = request(deck.zip());
+    request.key.px = (291, 517);
+    let mut seen = 0;
+    let emit = &mut |content| {
+        let Content::Pages(doc) = content else {
+            panic!()
+        };
+        seen += 1;
+        // Nothing has asked for a slide yet, and the title of the first is known: it has been drawn.
+        assert!(doc.label(0).is_some() && doc.label(1).is_none());
+        let first = doc.render(0, request.key.px, &request.cancel).unwrap();
+        // It is handed over once, and drawn like any other after that.
+        let again = doc.render(0, request.key.px, &request.cancel).unwrap();
+        assert!(first == again);
+    };
+    PptxProvider.load(Tier::Full, &request, emit).unwrap();
+    assert_eq!(seen, 1);
+}
+
+#[test]
+fn a_deck_is_held_back_only_for_pictures() {
+    let title = placeholder(TITLE, &text(&words("A title")));
+    let links = [("p0", "image", "../media/0.bmp")];
+    let mut deck = Builder::new()
+        .slide_with(&title, &[])
+        .slide_with(&(title + &picture(0)), &links);
+    let photo = ("ppt/media/0.bmp".into(), bitmap(0, (120, 90)));
+    deck.parts.push(photo);
+    let deck = SlideDeck::open(Arc::new(MemSource::new(deck.zip())), &Cancel::new()).unwrap();
+    let takes_long = |page| {
+        let scene = scene(&deck.deck, page).unwrap();
+        gather::takes_long(&scene, &deck.deck.package, (640, 480))
+    };
+    assert!(!takes_long(0) && takes_long(1));
+}
+
+#[test]
+fn in_quick_look_the_first_slide_is_drawn_once() {
+    let title = placeholder(TITLE, &text(&words("A title")));
+    let mut request = request(Builder::new().slide(&title).slide(&title).zip());
+    // Quick Look says how much room there is, and asks for less, because the small slides stand beside.
+    request.key.px = (977, 903);
+    let beside = (813, 903);
+    let first_of = |size: &[(u32, u32)]| {
+        let Content::Pages(doc) = load(&request).unwrap() else {
+            panic!()
+        };
+        // In the order of the app: whoever loaded the deck, then the window.
+        let sizes = [request.key.px, beside].map(|px| {
+            let slide = doc.render(0, px, &Cancel::new()).unwrap();
+            (slide.width(), slide.height())
+        });
+        assert_eq!(sizes, size);
+        doc
+    };
+    first_of(&[(977, 733), (813, 610)]);
+    // Now it is known, and the first drawing is the one that stays.
+    let doc = first_of(&[(813, 610), (813, 610)]);
+    // Every other time a size gets what it asks for.
+    let slide = doc.render(0, request.key.px, &Cancel::new()).unwrap();
+    assert_eq!((slide.width(), slide.height()), (977, 733));
+}
+
+#[test]
 fn the_provider_answers_for_every_kind_of_file() {
     assert!(
         registry::providers_for(FileKind::Pptx)
@@ -1230,4 +1303,99 @@ fn several_threads_draw_one_deck() {
             });
         }
     });
+}
+
+/// A picture without a pattern that could be packed: an uncompressed BMP. `said` is the size in its header.
+fn bitmap(seed: u32, said: (i32, i32)) -> Vec<u8> {
+    let (w, h) = (120, 90);
+    let mut file = Vec::from(*b"BM");
+    file.extend((54 + w * h * 3u32).to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(54u32.to_le_bytes());
+    file.extend(40u32.to_le_bytes());
+    file.extend(said.0.to_le_bytes());
+    file.extend(said.1.to_le_bytes());
+    file.extend([1, 0, 24, 0]);
+    file.extend([0; 24]);
+    let mut state = seed;
+    file.extend((0..w * h * 3).map(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    }));
+    file
+}
+
+/// The `n`th of five pictures beside each other, each with a shadow, from the link `p{n}`.
+fn picture(n: i32) -> String {
+    format!(
+        "<p:pic><p:nvPicPr><p:cNvPr id='{0}' name='P'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+         <p:blipFill><a:blip r:embed='p{n}'/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\
+         <p:spPr><a:xfrm><a:off x='{1}' y='0'/><a:ext cx='1600000' cy='1200000'/></a:xfrm>\
+         <a:prstGeom prst='rect'/><a:effectLst><a:outerShdw blurRad='127000' dist='12700'>\
+         <a:srgbClr val='000000'/></a:outerShdw></a:effectLst></p:spPr></p:pic>",
+        n + 10,
+        n * 1_700_000
+    )
+}
+
+/// Draws a deck of one slide with five pictures, the fourth of which is broken and the fifth says that it is huge.
+#[cfg(windows)]
+fn photos() -> SlideDeck {
+    let shapes: String = (0..5).map(picture).collect();
+    let title = placeholder(TITLE, &text(&words("Five pictures")));
+    let targets: Vec<_> = (0..5)
+        .map(|n| (format!("p{n}"), format!("../media/{n}.bmp")))
+        .collect();
+    let links: Vec<_> = targets
+        .iter()
+        .map(|(id, target)| (id.as_str(), "image", target.as_str()))
+        .collect();
+    let mut deck = Builder::new().slide_with(&(title + &shapes), &links);
+    for n in 0..5 {
+        let bytes = match n {
+            3 => vec![0x5A; 40_000],
+            4 => bitmap(4, (60_000, 60_000)),
+            _ => bitmap(n, (120, 90)),
+        };
+        deck.parts.push((format!("ppt/media/{n}.bmp"), bytes));
+    }
+    SlideDeck::open(Arc::new(MemSource::new(deck.zip())), &Cancel::new()).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn helpers_change_no_pixel() {
+    let draw = || {
+        let deck = photos();
+        let drawn = deck.render(0, (900, 675), &Cancel::new()).unwrap();
+        assert!(deck.simplified(0), "two of them can't be read");
+        drawn.bytes().to_vec()
+    };
+    let helped = draw();
+    // A thread that works behind everything else gets no help.
+    let alone = std::thread::spawn(move || {
+        crate::win::lower_priority();
+        draw()
+    });
+    assert!(helped == alone.join().unwrap(), "the slides differ");
+    // The first three are there: they are noise, and the sheet is one colour.
+    for n in 0..3 {
+        let x = (n * 1_700_000 + 800_000) * 900 / 9_144_000;
+        let row = &helped[(40 * 900 + x) * 4..][..40];
+        assert!(row.chunks(4).any(|pixel| pixel != &row[..4]), "picture {n}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_slide_with_photos_is_given_up_soon() {
+    let deck = photos();
+    let cancel = Cancel::new();
+    cancel.cancel();
+    assert!(matches!(
+        deck.render(0, (900, 675), &cancel),
+        Err(Fail::Cancelled)
+    ));
+    // Nothing of it stands in the way of the next one.
+    assert!(deck.render(0, (900, 675), &Cancel::new()).is_ok());
 }

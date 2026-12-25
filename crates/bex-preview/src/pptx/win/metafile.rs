@@ -15,7 +15,7 @@ use windows::Win32::{
     System::DataExchange::{METAFILEPICT, SetWinMetaFileBits},
 };
 
-use super::pictures::Pixels;
+use crate::pptx::shelf::Pixels;
 
 /// Unpacked, no metafile in a deck is larger than this.
 const MAX_BYTES: u64 = 64 << 20;
