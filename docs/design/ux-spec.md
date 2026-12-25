@@ -604,6 +604,8 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
 
+"In use" is also the text when a file can't be *replaced* because somebody has it open, for which Windows gives the same code as for a missing permission: an administrator couldn't help. Bex's own previews are never the reason. They close the file, and show the new one afterwards.
+
 What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
 
 ### Undo
