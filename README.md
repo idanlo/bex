@@ -350,8 +350,14 @@ These are only in the way:
 - **A file on a network drive that another program has open** can't be replaced until that program closes it. Bex says so
   and offers "Try again". If you delete such a file, Bex says the same, but the server has marked the file by then: it
   goes away once the other program closes it, also if you chose "Skip".
+- **A folder on a network drive where you may add files but not change or delete them** (a hand-in folder) takes only
+  files under 1 MB from Bex. For a larger one Bex asks for an administrator, which does not help there, and a file whose
+  name ends in `.bex-partial` stays in the folder; only somebody with more rights can delete it. Use File Explorer for
+  such folders. We found this while testing 0.1.4; versions 0.1.2 and 0.1.3 have the same code.
 - **The list of a large `.tar.gz`** (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) in the preview pane can end early on a network
   drive, also for one of a few megabytes if it takes longer than a second. It then says "More than … files".
+- **If somebody replaces an archive while you look at a text or table inside it,** the preview can show old and new
+  lines together without saying so. Nothing on the disk is wrong. Press F5 in that tab.
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
