@@ -241,13 +241,20 @@ on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until
 
 **A copy has its final name only when it is complete.** From 1 MB on it is written as `<name>.<random>.bex-partial`, and
 marked for deletion until the content is there, so that Windows or the server deletes it when Bex ends or the connection
-breaks. On a server the file then gets its name through the handle that `CopyFile2` wrote it by (`take_name` in
-`win/file_ops.rs`), and by path only if the server can't do that. The handle matters in a folder that takes files and
+breaks. On a server Bex keeps a second handle to the file (`kept` in `win/file_ops.rs`), and gives
+it its name through that one after `CopyFile2` has returned. The handle matters in a folder that takes files and
 lets nobody change them: whoever makes a file there may do everything with it until it is closed, and nothing afterwards.
+**An old file is never replaced before `CopyFile2` is done**: after the content come the other streams, such as the mark
+of the web, and a cancel or a full disk there deletes the file that was being written, whatever its name is by then. If
+the name is taken, the file is closed and renamed by path. While another stream is copied the file is marked for deletion
+again; only while one is opened it can't be. With the fewest rights that let anybody add a file, a server refuses the new
+name even to the handle: then the file is deleted through it and copied again under its own name.
 It can't be found out before, because Windows itself answers "in use" for a file on a server that this PC has open. On
 this PC's own disks the file is still closed and then renamed, and a folder that only takes files is found out before
 the first byte: the file is written under its own name there, marked in the same way. Files below 1 MB are written like
-that everywhere.
+that everywhere. The price of that way: such a file has its name as soon as its content is complete, so a cancel or a
+failure in a later stream takes it away again. And if Bex is ended by force just then, the file stays with its whole content,
+but perhaps without its mark of the web.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per

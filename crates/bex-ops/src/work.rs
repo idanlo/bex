@@ -1907,7 +1907,8 @@ impl Inner {
         }
     }
 
-    /// Whether it is the old file that can't be changed, and not the item: `error` names what is locked already.
+    /// Whether it is the old file that can't be changed, and not the item or the whole folder: `error` names what is locked
+    /// already. Then another file can go beside it.
     fn may_not_replace(&self, item: &Item, error: &Error, old: &Location) -> bool {
         let refused = |path| {
             let answer = self.fast().may_delete(path);
@@ -1919,6 +1920,9 @@ impl Inner {
                 .location()
                 .is_some_and(|place| !place.is_same(&item.from))
             && old.local().is_some_and(refused)
+            && (old.parent().as_ref())
+                .and_then(Location::local)
+                .is_some_and(|folder| self.fast().may_add_to(folder))
     }
 
     /// What the permission is missing for: the folder an item goes into, unless it is the item itself that can't be read
