@@ -554,3 +554,17 @@ pub enum Undoable {
     /// Everything.
     Yes,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_being_deleted_needs_no_administrator() {
+        let refused = Error::from_windows(5);
+        assert_eq!(ProblemKind::of(&refused), ProblemKind::NoPermission);
+        let going = refused.with_reason(Reason::BeingDeleted);
+        assert_eq!(ProblemKind::of(&going), ProblemKind::BeingDeleted);
+        assert!(!ProblemKind::BeingDeleted.stops_the_job());
+    }
+}

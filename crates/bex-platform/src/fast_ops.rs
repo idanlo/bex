@@ -121,6 +121,9 @@ pub trait FastOps: Send + Sync {
     }
 
     /// Deletes one file, link or empty folder for good, also a read-only one. A link goes, what it leads to stays.
+    ///
+    /// `InUse` means that nothing has happened: the file is as it was, and stays when the other program closes it. What was
+    /// deleted by somebody else, and is still there, is [`Reason::BeingDeleted`](bex_core::error::Reason::BeingDeleted).
     fn delete(&self, path: &LocalPath) -> Result<()> {
         let _ = path;
         Err(Error::unsupported())

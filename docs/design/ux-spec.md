@@ -591,6 +591,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Problem | Text | Buttons |
 | --- | --- | --- |
 | In use | "“Q4 capacity review.pptx” is open in PowerPoint. Close it and try again." If the program is unknown: "is open in another program." | Try again, Skip |
+| Being deleted | "“report.docx” is being deleted and can't be used any more." Somebody has deleted it, and it goes when the last program that has it open closes it. Windows calls that a missing permission; Bex never does. | Skip. Try again too, if it is not the item itself but what has its name in the target |
 | No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
 | Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
@@ -605,7 +606,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Moving would lose data (alternate streams, to FAT, exFAT or S3) | "“plan.docx” has additional data that USB (E:) can't hold. If you move it there, that data is lost." | Move it anyway, Skip |
 | Unknown | "Couldn't copy “x.bin”. Windows says: *system text* (0x80070570)." | Try again, Skip |
 
-"In use" is also the text when a file can't be *replaced* because somebody has it open, for which Windows gives the same code as for a missing permission: an administrator couldn't help. Bex's own previews are never the reason. They close the file, and show the new one afterwards. The same goes for deleting: what a server only marks as deleted because somebody has it open is not "Deleted", it is in use. And a preview that nobody scrolls lets its file go after three seconds, so that other people on a shared drive can save over it.
+"In use" is also the text when a file can't be *replaced* because somebody has it open, for which Windows gives the same code as for a missing permission: an administrator couldn't help. Bex's own previews are never the reason. They close the file, and show the new one afterwards. The same goes for deleting. On a network drive, a file that anybody has open is not deleted, also if their program would allow it: a server would only mark it, nobody could open it from then on, and it would go when they close it, whatever the person has chosen by then. So "Skip" leaves the file as it was, and "Try again" deletes it once it is closed. On a FAT or exFAT disk it is the same. On other disks of this PC, a file whose program allows it is deleted at once, as in File Explorer. An empty folder on a network drive goes when the last who looks at it leaves it. And a preview that nobody scrolls lets its file go after three seconds, so that other people on a shared drive can save over it.
 
 What needs an administrator is asked once for all of it, with one prompt from Windows, and the text names the folder when that is what is protected: "You need administrator permission to change “tools”."
 
