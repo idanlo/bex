@@ -260,9 +260,11 @@ fn a_folder_that_fails() {
         let is_bad = bad.clone();
         *lab.crowd.after_copy.lock().unwrap() = Some(Box::new(move |to| {
             let is_it = *is_bad.lock().unwrap() && to.to_string().contains("folder 03");
-            is_it
-                .then(|| Err(Error::new(ErrorKind::Other)))
-                .unwrap_or(Ok(()))
+            if is_it {
+                Err(Error::new(ErrorKind::Other))
+            } else {
+                Ok(())
+            }
         }));
         let request = request(vec![at(r"C:\in")], at(r"D:\out"));
         let job = lab.engine.start(request.on_conflict(OnConflict::Replace));
