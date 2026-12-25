@@ -193,13 +193,21 @@ pub fn init_offer(offer: Offer, cx: &mut App) {
     });
 }
 
-/// Brings the card into the first window, if there is something to offer, when that window is there already.
+/// Something to offer that wasn't known at [`init_offer`]. The card comes into the first window, also when that is still
+/// being opened.
 pub fn offer_late(offer: Offer, cx: &mut App) {
-    let window = cx.try_global::<Offers>().and_then(|all| all.window.clone());
-    if let (Offer::Card(case), Some(window)) = (offer, window) {
-        window
-            .update(cx, |workbench, cx| workbench.offer_late(case, cx))
-            .ok();
+    let Offer::Card(case) = offer else { return };
+    if !cx.has_global::<Offers>() {
+        return;
+    }
+    let offers = cx.global_mut::<Offers>();
+    match offers.window.clone() {
+        Some(window) => {
+            window
+                .update(cx, |workbench, cx| workbench.offer_late(case, cx))
+                .ok();
+        }
+        None => offers.first = Some(case),
     }
 }
 
