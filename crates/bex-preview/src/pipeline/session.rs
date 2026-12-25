@@ -827,12 +827,6 @@ impl<P: Clone> Session<P> {
         if !(near && is_at_it && is_photo(kind) && left.rival.is_none() && !left.again) {
             return false;
         }
-        // While something is still on the screen, the worker that loads ahead does more good with what comes next: the
-        // photo at which the key is let go is there sooner.
-        let has_something = self.previous.as_ref().is_some_and(|c| c.preview.is_some());
-        if left.by_ahead && left.preview.is_none() && has_something {
-            return false;
-        }
         // Then only its facts are missing, which takes no time. Otherwise one at a time, or the selected item would have
         // to wait for a worker.
         let others = self.previous.iter().chain(&self.passed);
