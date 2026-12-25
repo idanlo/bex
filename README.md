@@ -76,7 +76,8 @@ Quick Look, a larger preview over the window. The arrow keys go on to the next f
 Bex older than 0.1.4, the pane opens once after the update. If you close it, it stays closed.
 
 A file that Bex shows in a preview is not locked by it: in Bex you can replace, move, rename and delete it like any
-other, and the preview then shows the new file.
+other, and the preview then shows the new file. Other programs and other PCs can do so on a network drive, too, about
+three seconds after you last looked through the preview. Until then it can keep them from replacing the file there.
 
 - **Documents:** PDF, Word (`.docx`), PowerPoint (`.pptx`) and Excel files. Bex draws them itself, so Office does not
   have to be installed.
@@ -347,7 +348,8 @@ These are only in the way:
   files are really gone. On a drive whose Recycle Bin was never used it ends with an error, and the files stay.
 - **In Storage, with a filter on,** deleting a folder on a network drive asks twice.
 - **A file on a network drive that another program has open** can't be replaced until that program closes it. Bex says so
-  and offers "Try again".
+  and offers "Try again". If you delete such a file, Bex says the same, but the server has marked the file by then: it
+  goes away once the other program closes it, also if you chose "Skip".
 - **The list of a large `.tar.gz`** (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) in the preview pane can end early on a network
   drive, also for one of a few megabytes if it takes longer than a second. It then says "More than … files".
 - **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
