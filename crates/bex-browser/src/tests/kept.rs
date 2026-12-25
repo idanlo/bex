@@ -840,3 +840,30 @@ fn only_an_ordinary_folder_on_the_own_disk_is_read_ahead(cx: &mut TestAppContext
     f.goes(r"C:\share");
     nothing(&mut f, 0, "a server");
 }
+
+/// The preview loads a file again only when it is told that something else is there now.
+#[gpui::test]
+fn a_file_that_was_written_meanwhile_is_told_about(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    let gate = back_to_an_old_list(&mut f, |f| {
+        f.removes(r"C:\work\a.txt");
+        f.disk.add_file(&at(r"C:\work\a.txt"), vec![7; 5555]);
+    });
+    let sizes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let told = sizes.clone();
+    let tab = f.tab.clone();
+    let _listens = f.cx.update(|_, cx| {
+        cx.subscribe(&tab, move |tab, event, cx| {
+            if matches!(event, bex_workbench::TabEvent::Selection) {
+                let selected = tab.read(cx).selection(cx).items();
+                told.borrow_mut()
+                    .extend(selected.into_iter().map(|item| item.entry.size));
+            }
+        })
+    });
+    gate.release();
+    f.compared();
+    f.pause();
+    assert_eq!(*sizes.borrow(), [5555]);
+}
