@@ -598,7 +598,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | Being deleted | "“report.docx” is being deleted and can't be used any more." Somebody has deleted it, and it goes when the last program that has it open closes it. Windows calls that a missing permission; Bex never does. | Skip. Try again too, if it is not the item itself but what has its name in the target |
 | No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
 | No permission, on a server | "You don't have permission to change “handin” on this server." For the source of a copy, which only has to be read: "to open “plan.docx” on this server." | Try again, Skip |
-| May not replace, on a server | "You don't have permission to replace “report.pdf” on this server." For several files in one folder: "to replace files in “handin” on this server." | Keep both, Skip |
+| May not replace, on a server | "You don't have permission to replace “report.pdf” on this server." For several files in one folder: "to replace files in “handin” on this server." Only if a file may be added to that folder; otherwise it is the row above, and names the folder. | Keep both, Skip |
 | Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
 | Source gone | "“notes.txt” was moved or deleted." | Skip |

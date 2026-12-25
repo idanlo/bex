@@ -777,6 +777,21 @@ fn a_server_that_lets_nothing_be_replaced() {
     assert_eq!(lab.text(&there("a (2).txt").to_string()).unwrap(), "new");
 }
 
+/// A folder on a server that takes nothing: "Keep both" couldn't work there either.
+#[test]
+fn a_server_that_takes_nothing() {
+    let lab = Lab::new(true);
+    lab.dated(r"C:\in\a.txt", "new", 20);
+    lab.dated(&format!(r"{ONLY_SHOWS}\a.txt"), "old", 10);
+    let request = Request::copy([at(r"C:\in\a.txt")], at(ONLY_SHOWS));
+    let job = lab.engine.start(request.on_conflict(OnConflict::Replace));
+    let questions = lab.asks(&job);
+    let problem = problem(&questions[0]);
+    assert_eq!(problem.kind, ProblemKind::NoPermission);
+    assert!(problem.on_server && !problem.can_elevate);
+    assert_eq!(problem.error.location(), Some(&at(ONLY_SHOWS)));
+}
+
 /// Windows can't be asked to go on in the middle of a folder, so that must not be offered.
 #[test]
 fn a_folder_that_cannot_be_read() {

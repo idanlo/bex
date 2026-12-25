@@ -183,6 +183,10 @@ impl FastOps for WindowsFileOps {
         places::drive_kind(&path.root()) == DriveKind::Network
     }
 
+    fn may_add_to(&self, folder: &LocalPath) -> bool {
+        open(folder, FILE_ADD_FILE.0, FILE_FLAGS_AND_ATTRIBUTES(0)).is_ok()
+    }
+
     fn as_administrator(&self, owner: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {
         // Another process does it, which can't ask our previews to close their files.
         give_way(|_| ());
@@ -332,19 +336,35 @@ fn copy(
         }
         step(done)
     };
-    let held = match copy_file_2(from, &partial, flags, under, &mut step) {
+    let done = match copy_file_2(from, &partial, flags, under, &mut step) {
+        Ok(Copied::Partial(Some(file))) => {
+            complete();
+            let given = spare(HANDLE(file.as_raw_handle()))
+                .and_then(|()| give_name(file, &partial, to, replace));
+            match given {
+                Ok(()) => Ok(Copied::Named),
+                Err(e) if e.kind() == ErrorKind::AccessDenied && is_free(to) => {
+                    let _ = delete(&partial, true); // it is gone already unless the name was tried by path
+                    Err(Failed::NotThisWay)
+                }
+                Err(e) => {
+                    drop_partial(&partial, note);
+                    return Err(e);
+                }
+            }
+        }
+        done => done,
+    };
+    match done {
         // Nothing is left under the name that was written down.
         Ok(Copied::Named) => {
             drop(note);
             drop_left_behind(to);
             return Ok(());
         }
-        Ok(Copied::Partial(held)) => {
-            complete();
-            held
-        }
+        Ok(Copied::Partial(_)) => complete(),
         // The person may add files to this folder and not touch them again, which some shares are for. There is nothing
-        // to replace then, and renaming would fail.
+        // to replace then, and renaming would fail. Some servers only say so at the end, see [`take_name`].
         Err(Failed::NotThisWay) => {
             return match copy_file_2(from, to, flags, Under::OwnName, &mut step) {
                 Ok(_) => Ok(()),
@@ -361,13 +381,8 @@ fn copy(
             }
             return Err(too_large(e, size, to));
         }
-    };
-    let given = match held {
-        Some(file) => spare(HANDLE(file.as_raw_handle()))
-            .and_then(|()| give_name(file, &partial, to, replace)),
-        None => rename(&partial, to, replace),
-    };
-    if let Err(e) = given {
+    }
+    if let Err(e) = rename(&partial, to, replace) {
         drop_partial(&partial, note);
         return Err(e);
     }
@@ -380,7 +395,11 @@ fn copy(
 /// opens the file once more in between and asks what it is, which is long enough to be ended in the middle: that left
 /// four files for each time Bex was killed while it replaced small ones.
 fn give_name(file: OwnedHandle, partial: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
-    let has_its_name = take_name(HANDLE(file.as_raw_handle()), to, replace);
+    let handle = HANDLE(file.as_raw_handle());
+    let has_its_name = take_name(handle, to, replace);
+    if has_its_name.is_err() {
+        let _ = doom(handle); // nobody may be able to when it is closed
+    }
     drop(file);
     match has_its_name? {
         true => Ok(()),
@@ -480,7 +499,7 @@ enum Copied {
 }
 
 enum Failed {
-    /// This disk, server or folder can't do what [`Under`] needs. Nothing was copied.
+    /// This disk, server or folder can't do what [`Under`] needs. Nothing is there.
     NotThisWay,
     With(Error),
 }
@@ -521,7 +540,7 @@ fn is_remote(file: HANDLE) -> bool {
     .is_ok()
 }
 
-/// Gives a complete file its final name through the handle that it was written by.
+/// Gives a complete file its final name through a handle from before it was closed.
 ///
 /// There are folders where people may add files and not change them, for handing something in. Whoever makes a file may
 /// do everything with it until they close it. After that nobody could rename it there, nor delete it. It can't be known
@@ -529,7 +548,8 @@ fn is_remote(file: HANDLE) -> bool {
 /// by itself that it is in use.
 ///
 /// `false` if it has to be done by path, after the file is closed: a server that can't do it like this, or a preview
-/// that is in the way. With an error the file is doomed again.
+/// that is in the way. After an error the file has to be doomed again, because nobody may be able to delete it later.
+/// That is `AccessDenied` for a free name where not even the handle may rename, with the fewest rights to add a file.
 fn take_name(file: HANDLE, name: &LocalPath, replace: bool) -> Result<bool> {
     let flags = match replace {
         true => FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
@@ -538,23 +558,22 @@ fn take_name(file: HANDLE, name: &LocalPath, replace: bool) -> Result<bool> {
     let Err(refused) = rename_open(file, name, FileRenameInfo, flags) else {
         return Ok(true);
     };
-    let never = if replace {
-        can_replace(name).err()
-    } else {
-        let taken = refused.kind() == ErrorKind::AlreadyExists
-            || open(name, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT).is_ok();
-        taken.then(|| Error::from_windows(ERROR_FILE_EXISTS.0))
-    };
-    match never {
-        Some(why) => {
-            let _ = doom(file);
-            Err(why)
-        }
-        None => {
-            log::debug!("a complete file is renamed after it is closed: {refused}");
-            Ok(false)
-        }
+    let is_free = is_free(name);
+    if is_free && refused.kind() == ErrorKind::AccessDenied {
+        return Err(refused);
     }
+    if !is_free && replace {
+        can_replace(name)?;
+    } else if !is_free {
+        return Err(Error::from_windows(ERROR_FILE_EXISTS.0));
+    }
+    log::debug!("a complete file is renamed after it is closed: {refused}");
+    Ok(false)
+}
+
+fn is_free(name: &LocalPath) -> bool {
+    open(name, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 struct Callback<'a> {
@@ -563,9 +582,11 @@ struct Callback<'a> {
     panic: Option<Box<dyn Any + Send>>,
     to: &'a LocalPath,
     under: Under<'a>,
-    /// The new file if it is on a server, see [`take_name`].
-    remote: Option<HANDLE>,
-    has_its_name: bool,
+    /// Whether the new file is on a server and can be deleted through its handle.
+    is_remote: bool,
+    /// Our own handle to such a file when its content is complete. It stays open when Windows has closed its own, so that
+    /// the file gets its name after everything else, see [`take_name`].
+    kept: Option<OwnedHandle>,
     /// The new file while it is doomed. Its handle is open for as long as Windows copies.
     doomed: Option<HANDLE>,
     /// A second handle to it, which outlives the copy.
@@ -581,9 +602,9 @@ impl Callback<'_> {
     fn begin(&mut self, file: HANDLE, more: bool) -> Result<(), Failed> {
         // Not asked about the small ones, of which there are thousands.
         if self.under != Under::OwnName {
-            self.remote = is_remote(file).then_some(file);
+            self.is_remote = is_remote(file);
         }
-        if self.under != Under::OwnName && self.remote.is_none() {
+        if self.under != Under::OwnName && !self.is_remote {
             // Other streams can't be opened while it is doomed.
             if matches!(self.under, Under::PartialHeld(..)) && !more {
                 // SAFETY: Windows has this handle open during the call.
@@ -605,24 +626,33 @@ impl Callback<'_> {
         if self.doomed.is_none() && self.under == Under::OwnName {
             return Err(Failed::NotThisWay);
         }
+        self.is_remote &= self.doomed.is_some();
         Ok(())
     }
 
-    /// The content is complete. What comes now are other streams, dates and attributes.
+    /// Another stream is open. The file is doomed again, which it can't be while one is opened.
+    fn begin_another(&mut self) -> Result<(), Failed> {
+        if let Some(kept) = &self.kept {
+            let file = HANDLE(kept.as_raw_handle());
+            self.doomed = doom(file).is_ok().then_some(file);
+        }
+        Ok(())
+    }
+
+    /// A stream is complete, and the first one is the content. What comes now are other streams, dates and attributes.
     fn end(&mut self) -> Result<(), Failed> {
         // Windows also says that a stream is finished after an error, or when it was told to stop.
         if self.stopped {
             return Ok(());
         }
         self.ended = true;
-        self.doomed
-            .take()
-            .map_or(Ok(()), spare)
-            .map_err(Failed::With)?;
-        if let (Under::Partial(name, replace) | Under::PartialHeld(name, replace), Some(file)) =
-            (self.under, self.remote)
-        {
-            self.has_its_name = take_name(file, name, replace).map_err(Failed::With)?;
+        let file = self.doomed.take();
+        file.map_or(Ok(()), spare).map_err(Failed::With)?;
+        if let (true, None, Some(file)) = (self.is_remote, &self.kept, file) {
+            // SAFETY: it is open for as long as Windows copies.
+            let file = unsafe { BorrowedHandle::borrow_raw(file.0) };
+            // Without it the file is renamed by path.
+            self.kept = file.try_clone_to_owned().ok();
         }
         Ok(())
     }
@@ -666,7 +696,7 @@ fn copy_file_2(
                 let started = unsafe { message.Info.StreamStarted };
                 // The first stream is the content. The others can only be opened when the file is there to stay.
                 if started.dwStreamNumber != 1 {
-                    return COPYFILE2_PROGRESS_CONTINUE;
+                    return callback.go_on_if(Callback::begin_another);
                 }
                 let (all, own) = (started.uliTotalFileSize, started.uliStreamSize);
                 return callback.go_on_if(|this| this.begin(started.hDestinationFile, all != own));
@@ -695,8 +725,8 @@ fn copy_file_2(
         panic: None,
         to,
         under,
-        remote: None,
-        has_its_name: false,
+        is_remote: false,
+        kept: None,
         doomed: None,
         held: None,
         ended: false,
@@ -725,6 +755,12 @@ fn copy_file_2(
         && flags.0 & extra.0 != 0
     {
         result = copy(COPYFILE_FLAGS(flags.0 & !extra.0));
+    }
+    let mut kept = callback.kept.take();
+    if result.is_err()
+        && let Some(file) = kept.take()
+    {
+        let _ = doom(HANDLE(file.as_raw_handle())); // nobody may be able to when it is closed
     }
     if let Some(panic) = callback.panic {
         resume_unwind(panic);
@@ -766,10 +802,25 @@ fn copy_file_2(
         }
     }
     result.map_err(Failed::With)?;
-    Ok(match callback.has_its_name {
-        true => Copied::Named,
-        false => Copied::Partial(callback.held),
-    })
+    let (Under::Partial(name, replace) | Under::PartialHeld(name, replace), Some(kept)) =
+        (under, kept)
+    else {
+        return Ok(Copied::Partial(callback.held));
+    };
+    let file = HANDLE(kept.as_raw_handle());
+    match take_name(file, name, false) {
+        Ok(true) => Ok(Copied::Named),
+        Ok(false) => Ok(Copied::Partial(None)),
+        // By path, as everywhere else.
+        Err(e) if replace && e.kind() == ErrorKind::AlreadyExists => Ok(Copied::Partial(None)),
+        Err(e) => {
+            let _ = doom(file);
+            Err(match e.kind() {
+                ErrorKind::AccessDenied => Failed::NotThisWay,
+                _ => Failed::With(e),
+            })
+        }
+    }
 }
 
 /// Moves within a volume. Tells "no permission" from "in use", for which Windows has one code here. Bex's own previews
@@ -1835,24 +1886,37 @@ mod tests {
     #[test]
     fn a_folder_that_only_takes() {
         let t = Temp::new();
-        only_takes(&t, &t.at(""));
+        only_takes(&t, &t.at(""), ONLY_TAKES);
+        let t = Temp::new();
+        only_takes(&t, &t.at(""), BARELY_TAKES);
     }
 
     /// The same through a share, where Windows' answers differ. Only an administrator gets to this one.
     #[test]
     fn a_folder_on_a_share_that_only_takes() {
-        let t = Temp::new();
-        if let Some(there) = on_share(&t) {
-            only_takes(&t, &there);
+        for rights in [ONLY_TAKES, BARELY_TAKES] {
+            let t = Temp::new();
+            if let Some(there) = on_share(&t) {
+                only_takes(&t, &there, rights);
+            }
         }
     }
 
+    /// For the folder and what is in it, and for files only.
+    const ONLY_TAKES: [&str; 2] = ["(OI)(CI)(RX,WD,AD,WEA,WA)", "(OI)(IO)(RX)"];
+    /// The least with which something can be put into a folder. Not even the handle that made a file may rename it.
+    const BARELY_TAKES: [&str; 2] = ["(CI)(X,WD,AD)", "(OI)(IO)(W)"];
+
     /// `there` is another path of `t`.
-    fn only_takes(t: &Temp, there: &LocalPath) {
+    fn only_takes(t: &Temp, there: &LocalPath, rights: [&str; 2]) {
         const SIZE: usize = 3 << 20;
         let from = t.at("a.bin");
         fs::write(from.to_path_buf(), vec![7; SIZE]).unwrap();
-        fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
+        // A server takes no other streams with so few rights, whoever copies.
+        let has_streams = rights == ONLY_TAKES;
+        if has_streams {
+            fs::write(t.at("a.bin:more").to_path_buf(), vec![8; SIZE]).unwrap();
+        }
         let folder = t.at("box");
         fs::create_dir(folder.to_path_buf()).unwrap();
         let user = std::env::var("USERNAME").unwrap();
@@ -1864,18 +1928,21 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
-        icacls(&[
-            "/inheritance:r",
-            "/grant",
-            &format!("{user}:(OI)(CI)(RX,WD,AD,WEA,WA)"),
-        ]);
+        let [all, files] = rights.map(|rights| format!("{user}:{rights}"));
+        icacls(&["/inheritance:r", "/grant", &all, "/grant", &files]);
         let into = |name: &str| there.join("box").unwrap().join(name).unwrap();
         let there_now = || -> Vec<_> {
+            if rights == BARELY_TAKES {
+                icacls(&["/grant", &format!("{user}:(RX)")]);
+            }
             let mut names: Vec<_> = fs::read_dir(folder.to_path_buf())
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();
             names.sort();
+            if rights == BARELY_TAKES {
+                icacls(&["/grant:r", &all, "/grant", &files]);
+            }
             names
         };
         let copied = copy_of(&from, &into("b.bin"), false);
@@ -1884,9 +1951,9 @@ mod tests {
         // What was to be replaced can be gone by the time it is.
         let new = copy_of(&from, &into("c.bin"), true);
         let after_copies = there_now();
-        // Stopped within the content, and after it, when the file has its name already.
+        // Stopped within the content, and after it.
         let stopped =
-            [SIZE as u64 / 2, SIZE as u64 + 1].map(|at| {
+            [SIZE as u64 / 2, SIZE as u64 + u64::from(has_streams)].map(|at| {
                 WindowsFileOps.copy(&from, &into("d.bin"), false, &JobCtl::new(), &mut |done| {
                     match done >= at {
                         true => ControlFlow::Break(()),
@@ -1905,9 +1972,9 @@ mod tests {
         };
         let written = [write("e.bin", true), write("f.bin", false)];
         let at_the_end = there_now();
+        icacls(&["/reset", "/T"]);
         let streams = [r"box\b.bin", r"box\b.bin:more"]
             .map(|name| fs::read(t.at(name).to_path_buf()).map(|content| content.len()));
-        icacls(&["/reset", "/T"]);
 
         copied.unwrap();
         assert_eq!(again.unwrap_err().kind(), ErrorKind::AlreadyExists);
@@ -1920,9 +1987,18 @@ mod tests {
                 .all(|s| s.as_ref().unwrap_err().is_cancelled())
         );
         assert_eq!(after_stops, ["b.bin", "c.bin"]);
-        written.into_iter().for_each(Result::unwrap);
-        assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]);
-        assert_eq!(streams.map(Result::unwrap), [SIZE; 2]);
+        let [written, dropped] = written;
+        dropped.unwrap();
+        match written {
+            Ok(()) => assert_eq!(at_the_end, ["b.bin", "c.bin", "e.bin"]),
+            Err(e) => {
+                assert_eq!((rights, e.kind()), (BARELY_TAKES, ErrorKind::AccessDenied));
+                assert_eq!(at_the_end, ["b.bin", "c.bin"]);
+            }
+        }
+        let [content, more] = streams;
+        assert_eq!(content.unwrap(), SIZE);
+        assert_eq!(more.ok(), has_streams.then_some(SIZE));
     }
 
     /// In any other folder on a share the content doesn't stand under the final name before it is complete, and what is
@@ -1961,6 +2037,46 @@ mod tests {
                 3 << 20
             );
             t.file("b.bin", "old");
+        }
+    }
+
+    /// The content is not all of a file: whatever stops the copy of the rest, such as the mark of the web, the old file
+    /// is still there, or nothing.
+    #[test]
+    fn what_is_replaced_stays_until_everything_is_copied() {
+        const SIZE: u64 = 3 << 20;
+        let t = Temp::new();
+        let from = t.file("a.bin", "");
+        for name in ["a.bin", "a.bin:more", "a.bin:other"] {
+            fs::write(t.at(name).to_path_buf(), vec![7; SIZE as usize]).unwrap();
+        }
+        for folder in [Some(t.at("")), on_share(&t)].into_iter().flatten() {
+            let to = folder.join("b.bin").unwrap();
+            for replace in [false, true] {
+                let old = replace.then(|| text(&t.file("b.bin", "old"))).flatten();
+                for stop in [SIZE, SIZE + 1, 2 * SIZE, 2 * SIZE + 1, 3 * SIZE] {
+                    let copied =
+                        WindowsFileOps.copy(&from, &to, replace, &JobCtl::new(), &mut |done| {
+                            if done > SIZE {
+                                assert_eq!(text(&t.at("b.bin")), old, "at {done}");
+                            }
+                            match done >= stop {
+                                true => ControlFlow::Break(()),
+                                false => ControlFlow::Continue(()),
+                            }
+                        });
+                    assert!(copied.unwrap_err().is_cancelled(), "{to} {replace} {stop}");
+                    assert_eq!(text(&t.at("b.bin")), old, "{to} {stop}");
+                    assert_eq!(names(&t).len(), 1 + usize::from(replace), "{to} {stop}");
+                }
+                copy_of(&from, &to, replace).unwrap();
+                for name in ["b.bin", "b.bin:more", "b.bin:other"] {
+                    let there = fs::metadata(t.at(name).to_path_buf()).unwrap();
+                    assert_eq!(there.len(), SIZE);
+                }
+                assert_eq!(names(&t), ["a.bin", "b.bin"]);
+                delete(&t.at("b.bin"), true).unwrap();
+            }
         }
     }
 

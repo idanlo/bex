@@ -56,6 +56,8 @@ pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 
 /// On a server, where people may add files and not change them.
 pub const ONLY_TAKES: &str = r"\\files\handin";
+/// On a server, where people may only read.
+pub const ONLY_SHOWS: &str = r"\\files\readonly";
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
 
@@ -213,10 +215,15 @@ impl FastOps for MemFast {
 
     fn may_delete(&self, path: &LocalPath) -> Result<()> {
         let path = path.display();
-        match path.starts_with(LOCKED) || path.starts_with(ONLY_TAKES) {
+        let locked = [LOCKED, ONLY_TAKES, ONLY_SHOWS];
+        match locked.iter().any(|folder| path.starts_with(folder)) {
             true => Err(ErrorKind::AccessDenied.into()),
             false => Ok(()),
         }
+    }
+
+    fn may_add_to(&self, folder: &LocalPath) -> bool {
+        !folder.display().starts_with(ONLY_SHOWS)
     }
 
     fn as_administrator(&self, _: Owner, tasks: &[AdminTask]) -> Result<Vec<Result<()>>> {

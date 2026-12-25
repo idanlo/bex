@@ -192,6 +192,12 @@ pub trait FastOps: Send + Sync {
         path.is_unc()
     }
 
+    /// Whether the person may put a file into a folder. Asks, and writes nothing.
+    fn may_add_to(&self, folder: &LocalPath) -> bool {
+        let _ = folder;
+        true
+    }
+
     /// Does what needs an administrator, after Windows has asked for one. One question for all tasks.
     ///
     /// `Err` with kind `Cancelled` if the person said no. Otherwise one result per task: `Ok` only for what was done with
