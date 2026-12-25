@@ -106,7 +106,7 @@ fn explanation(opens: Option<&Opens>) -> SharedString {
             .into(),
         Some(Opens::ThisBex) => {
             "Also the File Explorer button on the taskbar, not the one in Start. \
-            Turn this off before you delete bex.exe."
+            Turn this off before you delete bex.exe, or Win+E stops working."
                 .into()
         }
     }
@@ -144,6 +144,6 @@ mod tests {
         let off = explanation(Some(&Opens::FileExplorer));
         assert!(off.contains("ask IT first"));
         let on = explanation(Some(&Opens::ThisBex));
-        assert!(on.contains("before you delete bex.exe"));
+        assert!(on.contains("before you delete bex.exe, or Win+E stops working."));
     }
 }

@@ -7,7 +7,7 @@
 //! names begin with `Bex.`. So one `reg delete` of the class puts Windows back, whatever became of Bex.
 
 use std::{
-    io::ErrorKind::NotFound,
+    io::ErrorKind::{NotFound, PermissionDenied},
     path::{Path, PathBuf},
 };
 
@@ -67,12 +67,35 @@ pub fn turn_off() -> Result<()> {
     Key(registry()).turn_off(&this_exe()?)
 }
 
+/// Takes back a [`turn_on`] that took the key from another copy of Bex: that one gets it again. When it isn't there any
+/// more, this is [`turn_off`].
+///
+/// Blocks, and for long when that copy is on a server that is off.
+pub fn give_back(other: &Path) -> Result<()> {
+    Key(registry()).give_back(&this_exe()?, other, presence)
+}
+
+/// What [`follow_move`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Followed {
+    /// Nothing that this Bex could do something about.
+    Nothing,
+    /// The key is this Bex's now, since the one before is gone.
+    Taken,
+    /// The key is another Bex's, on a disk or a server that doesn't answer. So Win+E is dead at the moment.
+    OtherIsAway,
+}
+
 /// Call it at every start: when Win+E opens a `bex.exe` that is gone, this one is taken for the same, moved or renamed,
 /// and gets the key. A copy that still exists keeps it, and so does one on a disk or a server that doesn't answer.
 ///
-/// Blocks, and for long when that server is off. Says whether the key was changed.
-pub fn follow_move() -> Result<bool> {
-    Key(registry()).follow_move(&this_exe()?, is_gone)
+/// Only a `bex.exe` in a good place takes it. From a share, a stick or a temporary folder the key would soon be dead again,
+/// and then the next Bex could not even tell that this one is gone.
+///
+/// Blocks, and for long when that server is off.
+pub fn follow_move() -> Result<Followed> {
+    let is_well_placed = || Ok(place()? == ExePlace::Good);
+    Key(registry()).follow_move(&this_exe()?, is_well_placed, presence)
 }
 
 /// Whether this `bex.exe` is somewhere from where Win+E can always start it.
@@ -185,11 +208,30 @@ fn place_of(
     }
 }
 
-/// Whether the file is certainly not there any more.
-fn is_gone(file: &Path) -> bool {
-    let missing = |path: &Path| matches!(path.symlink_metadata(), Err(e) if e.kind() == NotFound);
-    let root = file.ancestors().last().unwrap_or(file);
-    missing(file) && root.metadata().is_ok()
+/// What can be said about a file that was there once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    There,
+    /// Certainly not there any more.
+    Gone,
+    /// Its disk or its server doesn't answer.
+    Away,
+}
+
+fn presence(file: &Path) -> Presence {
+    match file.symlink_metadata() {
+        Ok(_) => Presence::There,
+        // Somebody may not look, but there is an answer.
+        Err(error) if error.kind() == PermissionDenied => Presence::There,
+        Err(error) if error.kind() == NotFound => {
+            let root = file.ancestors().last().unwrap_or(file);
+            match root.metadata() {
+                Ok(_) => Presence::Gone,
+                Err(_) => Presence::Away,
+            }
+        }
+        Err(_) => Presence::Away,
+    }
 }
 
 /// A text in the registry, with its kind: other programs use the one in which names of variables are replaced.
@@ -319,14 +361,38 @@ impl<R: Registry> Key<R> {
         Ok(())
     }
 
-    fn follow_move(&self, this: &Path, is_gone: impl Fn(&Path) -> bool) -> Result<bool> {
-        match self.bex()? {
-            Some(exe) if !is_same(&exe, this) && is_gone(&exe) => {
-                self.turn_on(this)?;
-                Ok(true)
-            }
-            _ => Ok(false),
+    fn give_back(
+        &self,
+        this: &Path,
+        other: &Path,
+        presence: impl Fn(&Path) -> Presence,
+    ) -> Result<()> {
+        if self.opens(this)? != Opens::ThisBex {
+            return Ok(());
         }
+        match presence(other) {
+            Presence::There => self.turn_on(other),
+            Presence::Gone | Presence::Away => self.turn_off(this),
+        }
+    }
+
+    fn follow_move(
+        &self,
+        this: &Path,
+        is_well_placed: impl Fn() -> Result<bool>,
+        presence: impl Fn(&Path) -> Presence,
+    ) -> Result<Followed> {
+        let Some(exe) = self.bex()?.filter(|exe| !is_same(exe, this)) else {
+            return Ok(Followed::Nothing);
+        };
+        Ok(match presence(&exe) {
+            Presence::Gone if is_well_placed()? => {
+                self.turn_on(this)?;
+                Followed::Taken
+            }
+            Presence::Gone | Presence::There => Followed::Nothing,
+            Presence::Away => Followed::OtherIsAway,
+        })
     }
 }
 
@@ -587,35 +653,108 @@ mod tests {
     #[test]
     fn a_moved_bex_keeps_the_key() {
         let registry = &Memory::new();
-        let follow = |this: &str, gone: bool| {
+        let follow = |this: &str, presence| {
             Key(registry)
-                .follow_move(Path::new(this), |_| gone)
+                .follow_move(Path::new(this), || Ok(true), |_| presence)
                 .unwrap()
         };
-        assert!(!follow(A, true), "it was never turned on");
+        let (there, gone, away) = (Presence::There, Presence::Gone, Presence::Away);
+        assert_eq!(follow(A, gone), Followed::Nothing, "it was never turned on");
         on(registry, A);
-        assert!(!follow(B, false), "that one still exists");
+        assert_eq!(follow(B, there), Followed::Nothing);
+        assert_eq!(follow(B, away), Followed::OtherIsAway);
         assert_eq!(opens(registry, A), Opens::ThisBex);
-        assert!(!follow(&A.to_uppercase(), true));
-        assert!(follow(B, true));
+        assert_eq!(follow(&A.to_uppercase(), gone), Followed::Nothing);
+        assert_eq!(follow(B, gone), Followed::Taken);
         assert_eq!(opens(registry, B), Opens::ThisBex);
         off(registry, B);
         assert_eq!(opens(registry, B), Opens::FileExplorer);
 
         other_program(registry);
-        assert!(!follow(B, true), "that is somebody else's");
+        assert_eq!(
+            follow(B, gone),
+            Followed::Nothing,
+            "that is somebody else's"
+        );
+    }
+
+    /// The one from the share, the stick or the zip would leave a dead key behind, and the one on the PC gets it later.
+    #[test]
+    fn a_bex_that_cannot_stay_does_not_take_the_key() {
+        let temporary = [LocalPath::parse(r"C:\Users\sam\AppData\Local\Temp").unwrap()];
+        let well_placed = |exe: &str| {
+            let place = place_of(&LocalPath::parse(exe).unwrap(), &temporary, |root| {
+                let kind = match root.to_string().as_str() {
+                    r"C:\" => DriveKind::Fixed,
+                    r"E:\" => DriveKind::Removable,
+                    r"D:\" => DriveKind::Optical,
+                    _ => DriveKind::Network,
+                };
+                (kind, root.to_string())
+            });
+            Ok(place == ExePlace::Good)
+        };
+        let registry = &Memory::new();
+        on(registry, A);
+        let before = registry.dump();
+        let follow = |this: &str| {
+            Key(registry)
+                .follow_move(Path::new(this), || well_placed(this), |_| Presence::Gone)
+                .unwrap()
+        };
+        for this in [
+            r"T:\bex.exe",
+            r"\\files01\tools\bex.exe",
+            r"E:\bex.exe",
+            r"D:\bex.exe",
+            r"C:\Users\sam\AppData\Local\Temp\7zO1\bex.exe",
+        ] {
+            assert_eq!(follow(this), Followed::Nothing, "{this}");
+            assert_eq!(registry.dump(), before, "{this}");
+        }
+        let kept = r"C:\Programs\bex.exe";
+        assert_eq!(follow(kept), Followed::Taken);
+        assert_eq!(opens(registry, kept), Opens::ThisBex);
+    }
+
+    #[test]
+    fn another_copy_gets_the_key_back() {
+        let registry = &Memory::new();
+        let before = registry.dump();
+        let give_back = |presence| {
+            Key(registry)
+                .give_back(Path::new(B), Path::new(A), |_| presence)
+                .unwrap();
+        };
+        give_back(Presence::There);
+        assert_eq!(registry.dump(), before, "it was not this Bex's to give");
+        on(registry, A);
+        let with_a = registry.dump();
+        on(registry, B);
+        give_back(Presence::There);
+        assert_eq!(registry.dump(), with_a);
+        off(registry, A);
+        assert_eq!(registry.dump(), before);
+
+        for presence in [Presence::Gone, Presence::Away] {
+            on(registry, A);
+            on(registry, B);
+            give_back(presence);
+            assert_eq!(registry.dump(), before, "no dead key is left behind");
+        }
     }
 
     #[test]
     fn gone_is_only_what_is_certainly_gone() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("bex.exe");
-        assert!(is_gone(&file));
-        assert!(is_gone(&folder.path().join("no-folder").join("bex.exe")));
+        assert_eq!(presence(&file), Presence::Gone);
+        let in_no_folder = folder.path().join("no-folder").join("bex.exe");
+        assert_eq!(presence(&in_no_folder), Presence::Gone);
         std::fs::write(&file, "").unwrap();
-        assert!(!is_gone(&file));
+        assert_eq!(presence(&file), Presence::There);
         #[cfg(windows)]
-        assert!(!is_gone(Path::new(r"Q:\no-disk\bex.exe")));
+        assert_eq!(presence(Path::new(r"Q:\no-disk\bex.exe")), Presence::Away);
     }
 
     #[test]

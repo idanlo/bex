@@ -40,13 +40,16 @@ use std::{
 
 use bex_browser::Ahead;
 use bex_core::Location;
-use bex_platform::instance::{Done, Instance, Listener};
+use bex_platform::{
+    instance::{Done, Instance, Listener},
+    win_e::Followed,
+};
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
 use bex_workbench::{
     LaunchRequest, Offer, OpenIn, OverlayStack, SavedFiles, ShellLayout, for_this_run,
-    init_addresses, init_offer, init_saved, look_for_offer, look_for_offer_again, offer_late,
-    open_launched, open_session, show_last_window,
+    init_addresses, init_offer, init_saved, look_for_offer, look_for_offer_again, no_more_offers,
+    offer_late, open_launched, open_session, show_last_window,
 };
 use futures::{
     StreamExt as _,
@@ -150,6 +153,7 @@ fn main() {
                 while let Some(offer) = offers.next().await {
                     cx.update(|cx| offer_late(offer, cx));
                 }
+                cx.update(no_more_offers);
             })
             .detach();
         });
@@ -247,13 +251,25 @@ fn read_files(
             find_places();
             perf::mark("drives known");
             // The window is there, and nobody waits for this thread.
-            match bex_platform::win_e::follow_move() {
-                Ok(true) => log::info!("Win+E opens this bex.exe now: the one before is gone"),
-                Ok(false) => {}
-                Err(error) => log::warn!("Win+E: {error}"),
+            let followed = bex_platform::win_e::follow_move().unwrap_or_else(|error| {
+                log::warn!("Win+E: {error}");
+                Followed::Nothing
+            });
+            match followed {
+                Followed::Taken => {
+                    log::info!("Win+E opens this bex.exe now: the one before is gone");
+                }
+                Followed::OtherIsAway => {
+                    log::info!("Win+E opens another bex.exe, which can't be reached");
+                }
+                Followed::Nothing => {}
             }
-            if looking.is_some_and(|looking| looking.join().unwrap_or(false)) {
-                tell.unbounded_send(look_for_offer_again(&saved)).ok();
+            let is_away = followed == Followed::OtherIsAway;
+            if let Some(looking) = looking
+                && (looking.join().unwrap_or(false) || is_away)
+            {
+                tell.unbounded_send(look_for_offer_again(&saved, &launch, is_away))
+                    .ok();
             }
         });
     if let Err(error) = spawned {

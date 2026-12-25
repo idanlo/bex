@@ -48,12 +48,14 @@ fn the_card_leaves_the_keyboard_in_the_list(cx: &mut TestAppContext) {
     assert_eq!(fixture.pane(), Some(Pane::Content));
     fixture.keys("f2 delete");
     assert_eq!(fixture.current(|tab| tab.renamed), 1);
-    // The card is above the status bar, beside the navigation pane, and 79 high.
+    // The card is above the status bar and beside the navigation pane, which is 248 wide.
     let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).expect(id);
     let (card, status) = (bounds("offer"), bounds("status"));
     assert_eq!(card.bottom(), status.top());
     assert_eq!(card.right(), px(1440.));
-    assert_eq!(card.left(), bounds("nav.home").left().max(px(248.)));
+    assert_eq!(card.left(), px(248.));
+    // As in design-language.md, where the second text has two lines. In a narrower window the Mac's font needs a third.
+    assert_eq!(card.size.height, px(79.));
     assert_eq!(fixture.mark(), WinEOffer::NotYet);
 }
 
@@ -71,7 +73,7 @@ fn the_keyboard_goes_there_and_back(cx: &mut TestAppContext) {
     assert_eq!(fixture.pane(), Some(Pane::Content));
     assert_eq!(
         fixture.name_of("status.offer"),
-        "You can turn this on in Settings, Startup."
+        "You can open Bex with Win+E later: Settings, Startup."
     );
     fixture.wait(Duration::from_secs(9));
     assert!(!fixture.shown("status.offer"));
@@ -180,16 +182,93 @@ fn yes_and_undo(cx: &mut TestAppContext) {
     assert!(fixture.shown("offer.wine.on"), "it asks as before");
     assert_eq!(fixture.mark(), WinEOffer::Answered);
 
-    // With the keyboard in the card, the next Enter does no harm.
-    fixture.go_to(Pane::Offer);
-    fixture.keys("enter");
-    assert_eq!(opens().unwrap(), Opens::ThisBex);
-    assert!(fixture.shown("offer"));
+    // With the keyboard in the card, the next Enter does no harm, whichever key said yes.
+    let read_it = Duration::from_secs(1);
+    let double_click = Duration::from_millis(500);
+    fixture
+        .cx
+        .update(|_, cx| crate::set_double_click_time(double_click, cx));
+    for yes in ["enter", "alt-e"] {
+        fixture.wait(read_it);
+        fixture.go_to(Pane::Offer);
+        fixture.keys(yes);
+        assert_eq!(opens().unwrap(), Opens::ThisBex, "{yes}");
+        fixture.keys("enter");
+        assert!(fixture.shown("offer"), "{yes}: nobody has read it yet");
+        fixture.wait(read_it);
+        if yes == "enter" {
+            fixture.click("offer.wine.undo");
+        }
+    }
     fixture.keys("enter");
     assert!(!fixture.shown("offer"));
     assert_eq!(opens().unwrap(), Opens::ThisBex);
     assert!(!fixture.shown("status.offer"), "there is nothing to add");
     bex_platform::win_e::turn_off().unwrap();
+}
+
+/// Copy B is this process, and copy A only a file.
+#[cfg(not(windows))]
+#[gpui::test]
+fn undo_gives_the_key_back_to_the_other_copy(cx: &mut TestAppContext) {
+    use bex_platform::win_e::opens;
+    let _key = only_one_has_the_key();
+    let folder = tempfile::tempdir().unwrap();
+    let a = folder.path().join("bex.exe");
+    std::fs::write(&a, "").unwrap();
+    let other = Opens::OtherBex(a.clone());
+    let mut fixture = start(Offer::Card(Case::Key(other.clone())), &["a"], cx);
+    fixture.click("offer.wine.on");
+    assert_eq!(opens().unwrap(), Opens::ThisBex);
+    fixture.click("offer.wine.undo");
+    assert_eq!(opens().unwrap(), other);
+    assert_eq!(
+        fixture.name_of("offer"),
+        "Win+E opens another copy of Bex now. It can open this one instead."
+    );
+    fixture.click("offer.wine.on");
+    std::fs::remove_file(&a).unwrap();
+    fixture.click("offer.wine.undo");
+    assert_eq!(opens().unwrap(), Opens::FileExplorer, "that one is gone");
+}
+
+#[cfg(not(windows))]
+#[gpui::test]
+fn it_looks_again_when_the_window_comes_back(cx: &mut TestAppContext) {
+    let _key = only_one_has_the_key();
+    let mut fixture = start(asks(), &["a"], cx);
+    fixture.click("offer.wine.on");
+    assert_eq!(fixture.name_of("offer"), "Win+E opens Bex now.");
+    let away_and_back = |fixture: &mut Fixture| {
+        fixture.cx.deactivate_window();
+        fixture.cx.update(|window, _| window.activate_window());
+        fixture.settle();
+    };
+    away_and_back(&mut fixture);
+    assert_eq!(fixture.name_of("offer"), "Win+E opens Bex now.");
+    // Another process does this.
+    bex_platform::win_e::turn_off().unwrap();
+    away_and_back(&mut fixture);
+    assert_eq!(
+        fixture.name_of("offer"),
+        "Win+E can open Bex instead of File Explorer."
+    );
+    bex_platform::win_e::turn_on().unwrap();
+    away_and_back(&mut fixture);
+    assert!(!fixture.shown("offer"), "there is nothing left to ask");
+    bex_platform::win_e::turn_off().unwrap();
+}
+
+#[gpui::test]
+fn a_dead_key_is_answered_for_itself(cx: &mut TestAppContext) {
+    let away = Offer::Card(Case::Away(r"T:\bex.exe".into()));
+    let mut fixture = start(away, &["a"], cx);
+    assert!(fixture.shown("offer.wine.on"));
+    fixture.click("offer.close");
+    let closed = fixture
+        .cx
+        .update(|_, cx| AppState::get(cx).closed_sections.clone());
+    assert_eq!(closed, ["offer.wine.away", "offer.wine"]);
 }
 
 #[cfg(not(windows))]

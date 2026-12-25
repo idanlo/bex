@@ -1426,7 +1426,7 @@ impl Workbench {
     // The card of the first start
 
     fn new_offer(case: Case, is_late: bool, window: &mut Window, cx: &mut Context<Self>) -> Offer {
-        let card = cx.new(|cx| OfferCard::new(case, is_late, cx));
+        let card = cx.new(|cx| OfferCard::new(case, is_late, window, cx));
         let events = cx.subscribe_in(&card, window, Self::on_offer_event);
         Offer {
             card,
@@ -1511,7 +1511,8 @@ impl Workbench {
         }
     }
 
-    /// Takes the card away. If the keyboard was in it, it goes to the list.
+    /// Takes the card away. Whoever does that sees to the keyboard: when it was in the card, `on_focus_lost` of the
+    /// window brings it to the list.
     pub(crate) fn drop_offer(&mut self, cx: &mut Context<Self>) {
         self.waiting_offer = None;
         if self.offer.take().is_some() {
@@ -2126,7 +2127,11 @@ impl Render for Workbench {
             .when(!mica, |root| {
                 root.bg(theme.colors.solid_background_fill_color_base_alt)
             })
-            .child(Self::follow_buttons(cx))
+            // For a card most people see once, the mouse isn't followed for as long as Bex runs.
+            .children(
+                (self.waiting_offer.is_some() || offer::can_come(&cx.weak_entity(), cx))
+                    .then(|| Self::follow_buttons(cx)),
+            )
             .child(main)
             .child(self.overlays.clone())
             // Above the overlays: a window can be minimized and closed whatever is open in it.

@@ -2150,7 +2150,7 @@ So a program that wants File Explorer must name a place: `explorer.exe` alone ca
 **On a company PC**
 
 - No administrator is needed, and other people on the PC are not touched **[ran]**.
-- The policy "Turn off Windows Key hotkeys" (`NoWinKeys`) turns off Win+E altogether, for File Explorer and for Bex **[docs]**. "Prevent access to registry editing tools" stops `reg.exe`, not Bex **[ran]**: the line above then says "Registry editing has been disabled by your administrator", and the key stays. The way back there is any `bex.exe`: started from another folder it takes the key of one that is gone, and "off" removes it. Where AppLocker or App Control allows only known programs, `bex.exe` doesn't start at all, and this is no exception **[docs]**.
+- The policy "Turn off Windows Key hotkeys" (`NoWinKeys`) turns off Win+E altogether, for File Explorer and for Bex **[docs]**. "Prevent access to registry editing tools" stops `reg.exe`, not Bex **[ran]**: the line above then says "Registry editing has been disabled by your administrator", and the key stays. The way back there is any `bex.exe`: started from another folder on the PC it takes the key of one that is gone, or turn the switch on, and "off" removes it. Where AppLocker or App Control allows only known programs, `bex.exe` doesn't start at all, and this is no exception **[docs]**.
 - **Security software may report it.** A class of the person's own that goes before one of Windows is what attackers use to stay on a PC: MITRE lists it as [T1546.015](https://attack.mitre.org/techniques/T1546/015/), "COM hijacking", and Hexacorn describes this very key as such. Elastic's rule ["Component Object Model Hijacking"](https://www.elastic.co/guide/en/security/8.19/component-object-model-hijacking.html) reports every `DelegateExecute` written for a person, unless the program is signed by a known publisher or lies in `Program Files`; severity low **[docs]**. Bex is not signed, and the row in Settings says to ask IT first. Microsoft Defender in the VM (on, `C:\BexTest` not excluded) reported nothing **[ran]**; what a managed product with its own rules says is not known. So the IT department should hear of it before colleagues turn it on: which program (`bex.exe`), which key, and that a person does it with a switch.
 
 **What Bex keeps in the key.** `Bex.Exe`, `Bex.KeysMade`, and `Bex.Before` and `Bex.BeforeDelegateExecute` when another program had the key, all beside the two values. So the switch asks the registry and nothing else, "off" restores exactly what was there, and the one `reg delete` above removes every trace.
@@ -2162,8 +2162,9 @@ OPENING BEX WITH WIN+E
 
 Settings, Startup, "Open Bex with Win+E" makes Win+E open Bex instead of File
 Explorer. It is off until you turn it on, and it is for you only, not for others
-on the same PC. The File Explorer button on the taskbar then opens Bex too. File
-Explorer itself stays in Start, and in Bex as "Open in File Explorer"
+on the same PC. The File Explorer button on the taskbar then opens Bex too, while
+no File Explorer window is open. Folders that other programs open still open in
+File Explorer, and it stays in Start, and in Bex as "Open in File Explorer"
 (Ctrl+Shift+P). Keep bex.exe on the PC's own drive for this.
 
 On a company PC, ask your IT department before you turn it on. Security software
@@ -2431,7 +2432,7 @@ Starting `cmd.exe` took 10.5 ms, first output 11 ms, exit seen after 33 ms, resi
 | 7 | **Network numbers are from loopback.** Packets were counted, latency was not simulated | Test against a real NAS over Wi-Fi |
 | 8 | **Cold-cache times are unknown** for listings, icons and storage scans | Measure after reboot on a real PC |
 | 9 | **Undo that overwrites or deletes changed files** | Check size and date first. Never overwrite |
-| 10 | **Win+E finds nothing** when `bex.exe` is deleted while "Open Bex with Win+E" is on: a box says "Application not found", or nothing happens. Folders still open | The setting says so. A moved `bex.exe` puts its new path in at its next start. Any `bex.exe` puts Windows back with the switch, and so does one `reg delete` (section 14). Never take over `Folder\shell\open`: then no folder would open |
+| 10 | **Win+E finds nothing** when `bex.exe` is deleted while "Open Bex with Win+E" is on: a box says "Application not found", or nothing happens. Folders still open | The setting says so. A moved `bex.exe` puts its new path in at its next start, unless it is on a share, a removable drive or in a temporary folder then. When the drive of the old one is away, a card says so. Any `bex.exe` puts Windows back with the switch, and so does one `reg delete` (section 14). Never take over `Folder\shell\open`: then no folder would open |
 
 ## Appendix A: imports
 

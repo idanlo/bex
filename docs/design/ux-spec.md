@@ -861,7 +861,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
 | | Open folders from other apps in Bex | Off | "File Explorer stays available in Start." |
-| | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe." Offered once by [the card at the first start](#the-card-at-the-first-start) |
+| | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe, or Win+E stops working." Offered once by [the card at the first start](#the-card-at-the-first-start) |
 | Preview | Preview pane | On | |
 | | Largest file to preview | 100 MB · 20 MB · 1 GB · No limit | |
 | | Preview Office files | On | |
@@ -883,9 +883,11 @@ A box with choices is as wide as its longest one, and at least 176. If that leav
 **Open Bex with Win+E.** Windows keeps this setting, for this person only; Bex reads it each time the page comes to the front, so the switch always shows whether Win+E opens this `bex.exe`. It applies at once, in both directions. New people hear of it from [the card at the first start](#the-card-at-the-first-start).
 
 - Each press opens a new window with one tab at "Open new tabs to", in front and with the keyboard, on the desktop the person looks at. Windows that are open or minimized stay as they are. Presses that come before the window of the last press can be seen open no further ones. When Bex isn't running, a press starts it as usual, with the tabs from last time.
-- The key also decides what the File Explorer button on the taskbar and `explorer` in the Run box open. File Explorer stays in Start, under Win+X, and in Bex as "Open in File Explorer" (See more and the palette): the folder of the tab, or This PC where there is no folder. Folders that other apps open are not changed.
+- The key also decides what the File Explorer button on the taskbar and `explorer` in the Run box open. The button does so only while no File Explorer window is open: with one it brings that window forward, as always. File Explorer stays in Start, under Win+X, and in Bex as "Open in File Explorer" (See more and the palette): the folder of the tab, or This PC where there is no folder. Folders that other apps open are not changed.
 - When something else has the key, the explanation says so before anything is changed: "Win+E opens Files.App.Launcher.exe now. Turning this on replaces that, and turning it off puts it back." or "Win+E opens another copy of Bex now: D:\Tools\bex.exe. Turn this on to open this one instead."
-- When `bex.exe` was moved or renamed, the next start puts the new path in. While the old file still exists it is another copy, and keeps the key.
+- When `bex.exe` was moved or renamed, the next start puts the new path in. While the old file still exists it is another copy, and keeps the key. A `bex.exe` in a temporary folder, on a share or on a removable drive doesn't take the key by itself: it would soon be dead again. The switch works there, for whoever wants that.
+- "Off" is File Explorer, or the other program that had the key before. It is never another copy of Bex, because nobody remembers after weeks which one that was. Only "Undo" on the card gives the key back to a copy.
+- When the key names a `bex.exe` on a drive or server that doesn't answer, that one keeps it, for it may come back. Win+E is dead until then, so [the card](#the-card-at-the-first-start) says so, also to somebody who has answered it before.
 - When Windows refuses, the switch stays off and the explanation says why: "Windows doesn't let Bex change this. It may be locked by your company." or "Windows can't open bex.exe with Win+E from a path this long. Move it to a folder with a shorter one."
 
 ### The card at the first start
@@ -898,16 +900,17 @@ Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with
 
 | | |
 | --- | --- |
-| It was not answered yet | The mark below. It is missing on an empty data folder, and in the settings of every Bex before the card, so both kinds of people see it |
+| It was not answered yet, or Win+E is dead because its `bex.exe` can't be reached | The mark below. It is missing on an empty data folder, and in the settings of every Bex before the card, so both kinds of people see it |
 | Win+E doesn't open this `bex.exe` | If it does, the mark becomes `answered` without a card. That is also so when somebody else wrote the command, a script of the company for one |
 | Bex was started without a folder or file | With one, somebody or some program wanted that place. The card waits for the next start without one. A start by Win+E never has the card, because Win+E then opens this `bex.exe` |
-| Bex didn't crash last time | The line "Bex closed unexpectedly." comes first, and the card waits for the next start |
+| Bex didn't crash last time | The line "Bex closed unexpectedly." comes first, and the card waits for the next start. **Not in this version:** nothing records a crash yet, so this is always true |
 | Windows' policy "Turn off Windows Key hotkeys" is off | `NoWinKeys` = 1 under `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, for the person or the PC. Win+E does nothing there |
 | Windows answered who has the key | If the registry can't be read there is no card, and the next start asks again |
 
 - Only one window has it: the one that is in front at that start. Windows opened later, by Ctrl+N or by starting `bex.exe` again, don't.
 - All of it is read on the thread that reads the settings: the registry, the path of `bex.exe`, and `GetDriveTypeW` for its drive. No file is touched and no server is asked. The first frame doesn't wait for it: what isn't known by then comes as a late card.
-- One case is always late. When another copy of Bex has the key, that copy may be gone, and the start is about to put this one in its place (see above). So Bex looks again after that, and shows the card only if another copy still has the key.
+- One case is always late. When another copy of Bex has the key, that copy may be gone, and the start is about to put this one in its place (see above). So Bex looks again after that, and shows the card only if another copy still has the key. It finds out at the same time whether that copy can be reached.
+- What it says is asked again when its window comes back from behind another one, as in Settings: another copy of Bex may have taken the key or given it back. The text then changes in place. If Win+E opens this `bex.exe` by then, the card goes, and the mark is `answered`.
 - A late card waits while a mouse button is down, or a menu, a dialog, Quick Look or a text field has the keyboard. The focused item, if it was in view, stays in view.
 - The card is not drawn while it would leave less than 200 px for the list with its header. In the smallest window, 640 x 400, there is no card. It comes when the window has grown, and that is no answer.
 
@@ -919,7 +922,7 @@ Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with
 | `bad-place` | "Not now" on a card that says that `bex.exe` is in the wrong place | No card while `bex.exe` runs from such a place. One as soon as it runs from a good one, since that is what the card asked for |
 | `answered` | "Open Bex with Win+E" was pressed and worked; "Not now" or "Close" on any other card; the switch in Settings was used, either way; Win+E opens this `bex.exe` at a start | Never again, in no version. "Undo" doesn't change it |
 
-It is written when it happens, not when Bex closes. An older Bex that writes `settings.json` again leaves out what it doesn't know, so `answered` is also in `state.json`, as `offer.wine` in the list `closed_sections`, which every version keeps. Either one counts. A change of the switch in Settings takes the card away at once.
+It is written when it happens, not when Bex closes. An older Bex that writes `settings.json` again leaves out what it doesn't know, so `answered` is also in `state.json`, as `offer.wine` in the list `closed_sections`, which every version keeps. Either one counts. "Not now" on the card about a `bex.exe` that can't be reached is remembered beside it, as `offer.wine.away`: that card comes once more after an answer, and not at every start. A change of the switch in Settings takes the card away at once.
 
 **What it says.** A first line, a second text, and one or two buttons. The first case that applies counts.
 
@@ -928,13 +931,15 @@ It is written when it happens, not when Bex closes. An older Bex that writes `se
 | `bex.exe` is in a temporary folder: under `%TEMP%` or `Temp` of Windows. A zip opened in File Explorer or 7-Zip starts it from there | "Win+E can open Bex once bex.exe has a place to stay." | "It runs from a temporary folder now, as it does when it is started inside a zip, and Windows may empty that. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
 | It is on a network share, by `\\server` or by a drive letter | "Win+E can open Bex once bex.exe is on this PC." | "It runs from \\files01\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
 | It is on a removable drive or a disc | "Win+E can open Bex once bex.exe is on this PC." | "It runs from USB Drive (E:) now. Win+E would do nothing while that drive is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
-| Its path has 260 characters or more | "Win+E can open Bex once bex.exe has a shorter path." | "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter one and start it there: Bex then asks again." | "Show bex.exe" · "Not now" |
+| Its path has 260 characters or more | "Win+E can open Bex once bex.exe has a shorter path." | "Windows can't start it with Win+E from a path this long. Move bex.exe to a folder with a shorter one and start it there: Bex then asks again." This card can't appear yet: from such a path GPUI opens no window, and Bex ends without a word (its log says why). Seen on Windows 11 with 262 characters, while 250 work | "Show bex.exe" · "Not now" |
 | Another program has the key | "Win+E opens Files.App.Launcher.exe now. It can open Bex instead." Without a name: "Win+E opens another program now. It can open Bex instead." | As when File Explorer has it | "Open Bex with Win+E" · "Not now" |
 | Another copy of Bex has it | "Win+E opens another copy of Bex now. It can open this one instead." | "The other one is D:\Tools\bex.exe. This changes Windows for you only." | "Open Bex with Win+E" · "Not now" |
+| Another copy of Bex has it, on a drive or server that doesn't answer | "Win+E doesn't work now: it opens a copy of Bex that can't be reached." | "That copy is T:\bex.exe. Win+E can open this one instead. This changes Windows for you only." | "Open Bex with Win+E" · "Not now" |
 | File Explorer has it | "Win+E can open Bex instead of File Explorer." | "It changes Windows for you only. The taskbar's File Explorer button opens Bex too, the one in Start doesn't. On a company PC, ask IT first: security software may report it." | "Open Bex with Win+E" · "Not now" |
-| **After the yes** | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe." | "Undo" · "Close" |
-| The same, and another program had the key | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo puts Files.App.Launcher.exe back, here or later in Settings, Startup. Turn it off there before you delete bex.exe." | "Undo" · "Close" |
-| The same, and `bex.exe` is in Downloads | "Win+E opens Bex now." | The last sentence is: "Turn it off there before you delete bex.exe, which is in Downloads now." | "Undo" · "Close" |
+| **After the yes** | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe, or Win+E stops working." | "Undo" · "Close" |
+| The same, and another program had the key | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo puts Files.App.Launcher.exe back, here or later in Settings, Startup. Turn it off there before you delete bex.exe, or Win+E stops working." | "Undo" · "Close" |
+| The same, and another copy of Bex had it | "Win+E opens Bex now." | "So does the File Explorer button on the taskbar. Undo gives Win+E back to the other copy of Bex. Settings, Startup, can give it back to File Explorer. Turn it off there before you delete bex.exe, or Win+E stops working." | "Undo" · "Close" |
+| The same, and `bex.exe` is in Downloads | "Win+E opens Bex now." | The last sentence is: "Turn it off there before you delete bex.exe, which is in Downloads now, or Win+E stops working." | "Undo" · "Close" |
 | Windows refuses the yes | "Win+E still opens File Explorer." or the name of the program that has it, or "another copy of Bex" | "Windows doesn't let Bex change this. It may be locked by your company." | "Close" |
 | Anything else goes wrong with the yes | As above | "Windows couldn't change this." then the system's text | "Try again" · "Close" |
 | "Undo" goes wrong | "Win+E still opens Bex." | One of the two texts above | "Try again" · "Close" |
@@ -946,20 +951,20 @@ It is written when it happens, not when Bex closes. An older Bex that writes `se
 
 **What the buttons do**
 
-- **Open Bex with Win+E** is the switch in Settings, and does the same. It works on a thread of its own. Until it is done the button is off, for as long as a frame or two; then the text and the buttons change in place, and the card keeps its height where the text has as many lines.
-- **Undo** turns it off again, puts back what was there, and the card asks as before.
-- **Not now** takes the card away. The status bar then says, on the left for 8 seconds: "You can turn this on in Settings, Startup." After a card about a wrong place it says "Bex asks again when bex.exe is in a better place."
+- **Open Bex with Win+E** is the switch in Settings, and does the same. It works on a thread of its own. Until it is done, a frame or two later, presses do nothing. The buttons look as if they were off only when it takes longer than 100 ms, since grey for a frame is a flicker. Then the text and the buttons change in place, and the card keeps its height where the text has as many lines.
+- **Undo** turns it off again, puts back what was there, and the card asks as before. Another copy of Bex gets the key back too, unless it is gone or can't be reached: then File Explorer gets it.
+- **Not now** takes the card away. The status bar then says, on the left for 8 seconds: "You can open Bex with Win+E later: Settings, Startup." After a card about a wrong place it says "Bex asks again when bex.exe is in a better place."
 - **Show bex.exe** opens the folder of `bex.exe` in a new tab in front, with the file selected, ready for Ctrl+C. The card stays.
 - **Close** takes the card away. After a yes the card also goes by itself when the person opens another place or another tab in that window: the list changes then anyway. There is no timer.
-- A second press within the double-click time does nothing, so that a double-click on "Open Bex with Win+E" doesn't undo it.
+- A second press within the double-click time does nothing, so that a double-click on "Open Bex with Win+E" doesn't undo it. With the keyboard, neither button of the card listens for that long after its words have changed: nobody has read them yet.
 
 **Keyboard**
 
 - The card never takes the focus by itself. At the start the list has it, as always, and Enter opens the selected item.
-- **Alt+E** is the yes from anywhere in the window, while the card shows "Open Bex with Win+E" and no dialog, menu or text field has the keyboard. It does nothing at any other time. It is in the tooltip of the button and in what a screen reader says about it.
+- **Alt+E** is the yes from anywhere in the window, while the card shows "Open Bex with Win+E" and no dialog, menu or text field has the keyboard. It does nothing at any other time. It is in the tooltip of the button and in what a screen reader says about it. It is the yes and not only the way to the button, so that the key does what the button says. Whoever meant Win+E and hit Alt+E sees at once what happened, with "Undo" beside it.
 - F6 comes to the card after the preview pane and before the tabs. Tab and Shift+Tab come to it between the preview pane and the status bar; each of its buttons is a stop. The first button gets the focus.
 - Enter and Space press the button. Esc goes back to the list and answers nothing. Esc elsewhere doesn't touch the card.
-- After a yes from the card with the keyboard, the focus is on "Close" and not on "Undo": a second Enter then does no harm. After "Undo" it is on "Not now". When the card goes, the focus goes to the list. After Alt+E, and after any click, the focus stays where it was.
+- After a yes from the card with the keyboard, the focus is on "Close" and not on "Undo": a second Enter then does no harm. After "Undo" it is on "Not now". When the card goes, the focus goes to the list. After Alt+E from outside the card, and after any click, the focus stays where it was. Alt+E in the card counts as a yes with the keyboard.
 
 **Screen reader.** Bex can't announce what appears by itself ([section 21](#21-accessibility-and-automation-names)), so nothing is said at the start. With F6 Narrator reads the group by its first line, then the button, then its description: the second text and "Alt+E". After a yes the focus is on "Close", whose description is the first line and the second text, so that the result is heard. After Alt+E nothing is said.
 
@@ -989,7 +994,7 @@ Left: counts. Right: operations, place, view buttons.
 | Terminal | "Windows PowerShell" and "128 × 41" |
 | Storage | "403 GB in 1,284,906 files" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
-| "Not now" on the card of the first start | "You can turn this on in Settings, Startup." for 8 seconds |
+| "Not now" on the card of the first start | "You can open Bex with Win+E later: Settings, Startup." for 8 seconds |
 
 Right: "2 operations" with a meter, or "1 operation needs an answer" (opens the flyout), then "71.4 GB free of 476 GB" (opens Storage), or the endpoint for S3, then buttons for Details and Large icons. "1 item" is singular.
 
@@ -1118,7 +1123,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `offer.wine.on` | "Open Bex with Win+E". Description: the second text, then "Alt+E" | `Button` | Button |
 | `offer.wine.undo`, `.retry`, `.show` | "Undo", "Try again", "Show bex.exe". Description: the second text | `Button` | Button |
 | `offer.close` | "Not now" or "Close". Description of "Close": the first line and the second text | `Button` | Button |
-| `status.offer` | "You can turn this on in Settings, Startup." | `Label` | Text |
+| `status.offer` | "You can open Bex with Win+E later: Settings, Startup." | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |

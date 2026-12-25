@@ -196,7 +196,8 @@ pub use keymap::context;
 pub use layout::ShellLayout;
 pub use navigation_pane::{NavNode, NavSection, place_name};
 pub use offer::{
-    Offer, init_offer, look as look_for_offer, look_again as look_for_offer_again, offer_late,
+    Offer, init_offer, look as look_for_offer, look_again as look_for_offer_again, no_more_offers,
+    offer_late,
 };
 pub use overlay::{
     Dialog, DialogAnswer, LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions,

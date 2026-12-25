@@ -270,7 +270,7 @@ const honest = 'It changes Windows for you only. The taskbar’s File Explorer b
 const winE = ask(caps, 'Win+E can open Bex instead of File Explorer.', honest, 'Open Bex with Win+E', 'primary');
 const cards = {
   ask: offer([winE], 'Not now'),
-  yes: offer([ask(caps, 'Win+E opens Bex now.', 'So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe.', 'Undo')], 'Close'),
+  yes: offer([ask(caps, 'Win+E opens Bex now.', 'So does the File Explorer button on the taskbar. Undo this here, or later in Settings, Startup. Turn it off there before you delete bex.exe, or Win+E stops working.', 'Undo')], 'Close'),
   other: offer([ask(caps, 'Win+E opens Files.App.Launcher.exe now. It can open Bex instead.', honest, 'Open Bex with Win+E', 'primary')], 'Not now'),
   share: offer([ask(caps, 'Win+E can open Bex once bex.exe is on this PC.', 'It runs from \\\\files01\\tools now. From there Win+E would be slow, and do nothing while the network is away. Copy bex.exe to a folder on this PC and start it there: Bex then asks again.', 'Show bex.exe')], 'Not now'),
   two: offer([winE, ask(file('folder', 28), 'Folders from other apps can open in Bex too.', 'Words, rules and the button of this row are not decided. It shows only that a second row has a place.', 'Open folders from other apps in Bex')], 'Not now'),

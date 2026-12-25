@@ -378,7 +378,7 @@ impl OverlayStack {
     }
 
     /// When a double click that begins now is over at the latest.
-    fn double_click_over(cx: &App) -> Instant {
+    pub(crate) fn double_click_over(cx: &App) -> Instant {
         let time = cx.try_global::<DoubleClickTime>().copied();
         cx.background_executor().now() + time.unwrap_or_default().0
     }
