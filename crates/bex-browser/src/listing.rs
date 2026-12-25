@@ -1,6 +1,7 @@
 //! One open folder in a tab: its rows, what is selected, and where the list is scrolled to.
 
 use std::{
+    cell::Cell,
     ops::Range,
     rc::Rc,
     sync::{
@@ -134,6 +135,8 @@ struct Lingering {
     /// The rows on the screen.
     range: Range<usize>,
     missing: Vec<IconHandle>,
+    /// Until the time is over. It can be over while the tab shows another folder, and this one may come back.
+    waits: Rc<Cell<bool>>,
     _task: Task<()>,
 }
 
@@ -570,15 +573,20 @@ impl Listing {
         }
         if let Some(lingering) = &mut self.lingering
             && lingering.range == range
+            && lingering.waits.get()
         {
             lingering.missing = missing;
             return;
         }
         let wait = cx.background_executor().timer(IN_VIEW_FOR);
+        let waits = Rc::new(Cell::new(true));
+        let waited = waits.clone();
         let task = cx.spawn(async move |tab, cx| {
             wait.await;
+            waited.set(false);
             tab.update(cx, |tab, cx| {
-                let lingering = tab.shown_mut().and_then(|now| now.lingering.take());
+                let these = |lingering: &mut Lingering| Rc::ptr_eq(&lingering.waits, &waited);
+                let lingering = tab.shown_mut().and_then(|now| now.lingering.take_if(these));
                 if let Some(Lingering { missing, .. }) = lingering {
                     let (tab, icons) = (cx.entity_id(), Shared::of(cx).icons.clone());
                     icons.update(cx, |icons, _| icons.fetch(tab, missing));
@@ -589,6 +597,7 @@ impl Listing {
         self.lingering = Some(Lingering {
             range,
             missing,
+            waits,
             _task: task,
         });
     }
