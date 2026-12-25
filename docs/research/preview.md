@@ -446,8 +446,8 @@ DirectComposition visual next to GPUI's avoids the child window but needs access
 | --- | --- | --- |
 | ZIP family | Central directory at the end of the file. 100,000 entries in 25 ms; reading every entry's header adds 240-307 ms **[measured]** | Use `by_index_raw`, names may be in an old code page |
 | 7z | `sevenz-rust2`, header only | Encrypted headers: ask for a password |
-| TAR | Stream the headers, skip the bodies | Seek when possible |
-| TGZ, TXZ, TZST | Must be decompressed to the end | Show entries as they come, stop at 256 MB or 5 s with "Showing the first N" |
+| TAR | Stream the headers, skip the bodies | Seek when possible. From a share read only the next header after a long skip, not a window: 4,000 entries took 66 MB with 16 KB each **[measured]** |
+| TGZ, TXZ, TZST | Must be decompressed to the end | Show entries as they come, stop at 256 MB unpacked or 5 s with "More than N files". From a share also at 16 MB read or 1 s, from S3 at 16 MB read: 256 MB was fetched for one click on a 381 MB file **[measured]** |
 | RAR | Card only | The usable library is C++ |
 | ISO | Later | |
 | CAB, MSI | Card | |
@@ -624,7 +624,7 @@ At the default pane size that's about 30 images, enough to go back and forth thr
 | | Local | Network share | OneDrive placeholder | S3 |
 | --- | --- | --- | --- | --- |
 | Quick tier | Shell cache | Shell cache | Shell cache | First 64 KiB |
-| Full tier | Yes | Yes, up to 64 MB | **Only on click**: reading downloads the file | Up to 8 MB, otherwise "Load preview (120 MB)" |
+| Full tier | Yes | Yes, up to 64 MB; of a tar at most 16 MB | **Only on click**: reading downloads the file | Up to 8 MB, otherwise "Load preview (120 MB)" |
 | Prefetch | Yes | No | No | No |
 
 Check `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` and `FILE_ATTRIBUTE_OFFLINE` in the listing data before opening anything.
