@@ -181,14 +181,28 @@ starts are much quicker.
 trust bex.exe before you open it." and shows no button. Move the mouse over that message and click the three dots, then
 **Keep**. In the next box click the small arrow beside the blue **Delete**, then **Keep anyway**. That is Edge 159 on
 Windows 11; other versions and browsers may word it differently. The zip from the release page came through Edge without
-this warning when we tried it on 24 December 2026.
+this warning when we tried it on 24 December 2026. On a PC without internet Edge says "Microsoft Defender
+SmartScreen was not able to scan bex.exe" instead: click the three dots there, then **Keep**.
 
 **If Windows stops it.** If the file came by download, mail or chat, Windows may show "Windows
 protected your PC", with "Unknown publisher". Choose **More info**, then **Run anyway**. On a PC without internet it
-says "SmartScreen can't be reached right now" instead: choose **Run**. Windows can ask again at every start until you
-unblock the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. A file copied from a USB stick
-or a network share normally has no such mark and starts without the question. A company can block unsigned programs
-altogether. Then only the IT department can allow it.
+says "SmartScreen can't be reached right now" instead: choose **Run**. Without internet it asked at every start in our
+tests, until we unblocked the file: right-click it, choose **Properties**, tick **Unblock**, and press OK. Unblock a zip
+before you unpack it. A company can block unsigned programs altogether. Then only the IT department can allow it.
+
+**Giving Bex to colleagues without that question.**
+
+- *From an internal web page:* the IT department adds the page's address to the group policy "Site to Zone Assignment
+  List" with the value 1 (Local intranet). Then close Edge, open it again and download Bex again. Edge's own message at
+  the download stays.
+- *From a network share:* unblock `bex.exe`, put it on the share, and let people copy it to their own disk from the
+  share's short name, such as `\\server\share`. By default that name counts as local only on PCs in the company's domain.
+  A share whose name has dots, or is an IP address, counts as the internet, also behind a drive letter: Windows asks at
+  every start from there, and File Explorer marks the copies, so unblock the copy. The same policy helps for a server
+  name with dots. For an IP address it may not work: use the server's name.
+
+We tried this on Windows 11 only, outside a company domain. The details, and a mail for the IT department, are in
+[`docs/research/first-start-warning.md`](docs/research/first-start-warning.md).
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
 
