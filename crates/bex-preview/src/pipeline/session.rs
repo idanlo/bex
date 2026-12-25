@@ -340,6 +340,12 @@ impl<P: Clone> Session<P> {
         }
     }
 
+    /// Whether a part of the current document is being read because a view has asked for it. There is an answer in any case:
+    /// then the view has changed.
+    pub fn is_fetching(&self) -> bool {
+        self.viewing.is_some()
+    }
+
     /// These rows of a sheet are visible. Loads them if they are missing, and finds out how many there are.
     pub fn show_rows(&mut self, sheet: usize, rows: Range<u64>) {
         self.look_at_rows(sheet, rows, false);

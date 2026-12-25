@@ -70,6 +70,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `SystemParametersInfo(SPI_SETCLIENTAREAANIMATION, ..., SPIF_SENDCHANGE)`: Bex keeps what it read when it started, in
   both directions, also seconds later. `watch_look` in `win/events.rs` relies on `AnimationsEnabledChanged` alone; not
   tried with the switch in Windows' own Settings.
+- **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
+  fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
+  place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
+  0.1.5 too. Text, tables and PDF files keep their place.
 
 Whoever finds another one writes it here.
 

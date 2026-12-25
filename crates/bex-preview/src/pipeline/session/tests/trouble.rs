@@ -193,6 +193,75 @@ fn a_file_that_never_rests_is_loaded_again_now_and_then() {
     end.send(()).unwrap();
 }
 
+/// Real files and the reader of texts: what the preview has after each way in which a file changes.
+#[test]
+fn a_text_that_changes_is_read_again() {
+    fn text(stage: &Stage) -> String {
+        let Some(Preview::Text(doc)) = stage.session.view_at(stage.now).preview else {
+            panic!("no text");
+        };
+        let lines = doc.lines(0..doc.line_count().0);
+        let lines = lines.iter().map(|line| line.as_ref().unwrap());
+        lines.map(|line| line.text.as_ref()).collect()
+    }
+    let mut stage = Stage::new();
+    let first = "one line of text ".repeat(20);
+    let mut item = stage.file_with("notes.txt", first.as_bytes());
+    stage.session.show_at(stage.now, item.clone(), Vec::new());
+    stage.settle();
+    assert_eq!(text(&stage), first);
+
+    let path = stage.folder.path().join("notes.txt");
+    let mut at = 0;
+    let mut changed = |stage: &mut Stage, len: usize| {
+        at += 1;
+        item.entry.size = len as u64;
+        item.entry.modified = Time::from_unix(1_700_000_000 + at, 0);
+        stage.session.show_at(stage.now, item.clone(), Vec::new());
+        // What was there stays until the file has rested.
+        stage.pass(ms(199));
+        stage.settle();
+        let before = stage.session.numbers;
+        stage.pass(ms(1));
+        assert_eq!(stage.session.numbers, before + 1, "loaded once more");
+        stage.settle();
+        assert_eq!(stage.state(), State::Ready);
+        stage.pass(ms(1000));
+    };
+    for now in [
+        format!("{first}and more"),
+        first.repeat(2),
+        "short".into(),
+        first.clone(),
+    ] {
+        fs::write(&path, &now).unwrap();
+        changed(&mut stage, now.len());
+        assert_eq!(text(&stage), now);
+    }
+    // Written beside it and renamed over it, as most editors save.
+    let beside = stage.folder.path().join("notes.tmp");
+    fs::write(&beside, "from an editor").unwrap();
+    fs::rename(&beside, &path).unwrap();
+    changed(&mut stage, 14);
+    assert_eq!(text(&stage), "from an editor");
+    // Deleted and made again.
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "made again").unwrap();
+    changed(&mut stage, 10);
+    assert_eq!(text(&stage), "made again");
+    // Emptied, and filled again.
+    fs::write(&path, "").unwrap();
+    changed(&mut stage, 0);
+    assert_eq!(stage.reason(), Some(CardReason::Empty));
+    fs::write(&path, "filled").unwrap();
+    changed(&mut stage, 6);
+    assert_eq!(text(&stage), "filled");
+    // And then it is quiet: nothing is due any more.
+    stage.pass(ms(60_000));
+    stage.settle();
+    assert!(stage.session.is_settled() && stage.session.reload.is_none());
+}
+
 #[test]
 fn an_old_preview_says_whose_it_is() {
     let mut stage = Stage::new();

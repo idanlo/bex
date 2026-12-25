@@ -1,6 +1,9 @@
 //! What is in an archive or a folder.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Weak},
+};
 
 use bex_preview::model::{TreeDoc, TreeNode};
 use bex_ui::{
@@ -22,8 +25,9 @@ pub(super) struct TreeView {
     /// Folders the person opened or closed. The others are as `starts_open` says.
     changed: HashSet<u32>,
     rows: Arc<[(u32, TreeNode)]>,
-    /// What `rows` was made from.
-    made_for: Option<(usize, u64, usize)>,
+    /// What `rows` was made from: the list, what is in it, and how many folders were changed. `Weak` keeps no archive in
+    /// memory, but another one can't get its address: the same file is another list once it has changed.
+    made_for: Option<(Weak<dyn TreeDoc>, u64, usize)>,
 }
 
 /// An archive with one folder in it shows what is in that.
@@ -56,13 +60,12 @@ pub(super) fn render(
     cx: &mut Context<Stage>,
 ) -> AnyElement {
     let summary = doc.summary();
-    let made_for = (
-        Arc::as_ptr(&doc).cast::<()>() as usize,
-        summary.files + summary.folders,
-        stage.tree.changed.len(),
-    );
-    if stage.tree.made_for != Some(made_for) {
-        stage.tree.made_for = Some(made_for);
+    let (count, changed) = (summary.files + summary.folders, stage.tree.changed.len());
+    let is_made = |(of, had, were): &(Weak<dyn TreeDoc>, u64, usize)| {
+        std::ptr::addr_eq(of.as_ptr(), Arc::as_ptr(&doc)) && (*had, *were) == (count, changed)
+    };
+    if !stage.tree.made_for.as_ref().is_some_and(is_made) {
+        stage.tree.made_for = Some((Arc::downgrade(&doc), count, changed));
         stage.tree.rows = flatten(doc.as_ref(), &stage.tree.changed).into();
     }
     let rows = stage.tree.rows.clone();
