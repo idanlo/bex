@@ -48,9 +48,13 @@ The rest was measured for Bex alone, on the same day:
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
 These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
-with thousands of small files take as long to extract as in File Explorer. How the measuring is done is in
-[docs/testing/baseline.md](docs/testing/baseline.md).
+Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex
+has not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long
+to extract as in File Explorer.
+
+Up to version 0.1.4 Bex was not at rest in two cases: while a copy waited for your answer it used about 7% of a processor
+core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Version 0.1.5 does
+neither. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
 
