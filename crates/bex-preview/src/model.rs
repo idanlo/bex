@@ -22,6 +22,17 @@ use bex_core::entry::Time;
 use crate::api::{Bitmap, Cancel, Fail};
 pub use crate::columns::{Column, Word, columns, is_number};
 
+/// Why a text ends before its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// It is long, and this is its first part. All of these lines are whole.
+    AfterLine,
+    /// It is long, and this is its first part. The last of these lines goes on.
+    InLine,
+    /// Reading failed on the way. This is what came before; the last line may go on.
+    Unreadable,
+}
+
 /// Text shown line by line: plain text, code, logs, and bytes as hex.
 pub trait TextDoc: Send + Sync {
     /// Lines found so far, and whether the whole file has been indexed. Quick. Grows while indexing goes on.
@@ -56,10 +67,9 @@ pub trait TextDoc: Send + Sync {
         None
     }
 
-    /// Whether this is only the first part of the text, and the rest can't be had: say "First 37,558 lines", with the
-    /// number that [`line_count`](Self::line_count) gives. Quick.
-    fn is_first_part(&self) -> bool {
-        false
+    /// Whether the text goes on after these lines, and the rest can't be had. Say so. Quick.
+    fn cut(&self) -> Option<Cut> {
+        None
     }
 
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.

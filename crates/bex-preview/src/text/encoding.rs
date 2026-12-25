@@ -104,6 +104,48 @@ pub fn guess(head: &[u8], whole: bool) -> Guess {
     sure(legacy(head))
 }
 
+/// [`guess`] for a text that may have its first letter that isn't ASCII far down.
+fn guess_all(text: &[u8]) -> Guess {
+    let head = |from: usize| &text[from..text.len().min(from + super::HEAD)];
+    let first = guess(head(0), false);
+    match text.iter().position(|b| !b.is_ascii()) {
+        Some(at) if first.open => guess(head(at), false),
+        _ => first,
+    }
+}
+
+/// Where the last whole line of a text ends. 0 if it has no line end.
+pub fn after_last_line(text: &[u8]) -> usize {
+    match guess_all(text).encoding.wide() {
+        None => memchr::memrchr(b'\n', text).map_or(0, |at| at + 1),
+        Some(zero_first) => {
+            let end = if zero_first { [0, b'\n'] } else { [b'\n', 0] };
+            let units = text.as_chunks::<2>().0;
+            units
+                .iter()
+                .rposition(|u| *u == end)
+                .map_or(0, |at| at * 2 + 2)
+        }
+    }
+}
+
+/// The length of a text without the letter that a cut at its end went through.
+pub fn whole_letters(text: &[u8]) -> usize {
+    let encoding = guess_all(text).encoding;
+    let from = match encoding {
+        // A letter that starts anywhere is found again within a few bytes.
+        _ if encoding.wide().is_some() => text.len().saturating_sub(64) & !1,
+        Charset::Web(web) if web == UTF_8 => text.len().saturating_sub(64),
+        // In Chinese and Japanese ones only a line end is sure to be no half of a letter.
+        _ => after_last_line(text),
+    };
+    let ends_well = |end: &usize| !encoding.decode(&text[from..*end]).ends_with('\u{FFFD}');
+    (from.max(text.len().saturating_sub(3))..=text.len())
+        .rev()
+        .find(ends_well)
+        .unwrap_or(text.len())
+}
+
 /// Whether this is UTF-8 with a few mistakes in it: a log that was cut in the middle of a letter, a stray byte. Letters
 /// of other encodings hardly ever make up one of UTF-8 by chance.
 fn is_nearly_utf8(bytes: &[u8]) -> bool {

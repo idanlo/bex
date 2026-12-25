@@ -16,7 +16,7 @@ use std::{fmt, io, path::Path, sync::Arc};
 pub use bex_core::Cancel;
 use bex_core::{Backend, Location, entry::Time};
 
-use crate::model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
+use crate::model::{Block, Cut, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
 
 /// Pixels: 8 bits per channel in the order blue, green, red, alpha, alpha not multiplied in, rows from the top, no
 /// padding between rows. This is the layout GPUI uploads without converting.
@@ -152,9 +152,9 @@ pub trait ByteSource: Send + Sync {
         self.read_at(offset, buf, cancel)
     }
 
-    /// Whether these are only the first bytes of something longer, of which the rest can't be had.
-    fn is_first_part(&self) -> bool {
-        false
+    /// Whether these are only the first bytes of a longer text, of which the rest can't be had.
+    fn cut(&self) -> Option<Cut> {
+        None
     }
 
     /// Whether the end may be looked for, such as the last row of a table, when only the start is shown. Not where that

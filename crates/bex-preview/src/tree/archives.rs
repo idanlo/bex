@@ -563,11 +563,29 @@ impl<R: Read> Read for Limited<R> {
     }
 }
 
+/// The text of a gzip file, which may have several parts. What stands after the last one is no error: some programs fill
+/// their files up with zeros. `None` only while it goes on to the next part.
+struct Gzip<R>(Option<flate2::bufread::GzDecoder<R>>);
+
+impl<R: BufRead> Read for Gzip<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(part) = &mut self.0 {
+            let count = part.read(buf)?;
+            if count > 0 || buf.is_empty() || part.get_mut().fill_buf()?.first() != Some(&0x1F) {
+                return Ok(count);
+            }
+            let next = self.0.take().map(|part| part.into_inner());
+            self.0 = next.map(flate2::bufread::GzDecoder::new);
+        }
+        Ok(0)
+    }
+}
+
 fn unpacker(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Result<Box<dyn Read>, Fail> {
     let mut reader = WindowReader::new(source.clone(), cancel.clone());
     let start = reader.fill_buf()?;
     Ok(if start.starts_with(b"\x1F\x8B") {
-        Box::new(flate2::bufread::MultiGzDecoder::new(reader))
+        Box::new(Gzip(Some(flate2::bufread::GzDecoder::new(reader))))
     } else if start.starts_with(b"BZh") {
         Box::new(bzip2::bufread::MultiBzDecoder::new(reader))
     } else if start.starts_with(b"\xFD7zXZ\0") {
@@ -622,13 +640,12 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
         .into();
     let mut bytes = head;
     let rest = (&mut reader).take(MOST_TEXT).read_to_end(&mut bytes);
-    // Whether that was all. It isn't after an error either.
-    let whole = rest.is_ok() && reader.read(&mut [0]).is_ok_and(|more| more == 0);
-    if let Err(e) = rest
-        && bytes.len() < 2048
-    {
-        return Err(nothing_yet(e, req, stop()));
-    }
+    let more = match rest {
+        Err(e) if bytes.len() < 2048 => return Err(nothing_yet(e, req, stop())),
+        Err(e) => Err(e),
+        Ok(_) => reader.read(&mut [0]),
+    };
+    let whole = matches!(more, Ok(0));
     req.cancel.check()?;
     let size = whole.then_some(bytes.len() as u64);
     let kind = match FileKind::of(&name, &bytes[..bytes.len().min(4096)]) {
@@ -636,10 +653,10 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
         _ => FileKind::Unknown,
     };
     let inside = Request {
-        source: Arc::new(if whole {
-            MemSource::new(bytes)
-        } else {
-            MemSource::first_part(bytes)
+        source: Arc::new(match more {
+            Ok(0) => MemSource::new(bytes),
+            Err(_) if !stop() => MemSource::readable_part(bytes),
+            _ => MemSource::first_part(bytes),
         }),
         kind,
         name: name.clone(),
@@ -681,7 +698,7 @@ fn is_tar(head: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        model::TreeDoc,
+        model::{Cut, TreeDoc},
         testing::{request, request_for},
         tree::draw,
     };
@@ -1071,7 +1088,7 @@ mod tests {
         };
         let line = doc.lines(0..1)[0].clone().unwrap();
         assert_eq!(&*line.text, "2026-12-24 INFO started");
-        assert!(!doc.is_first_part());
+        assert_eq!(doc.cut(), None);
         // The size is said when all of it was unpacked, and not made up when it wasn't.
         for (size, known) in [
             (5000, true),
@@ -1093,13 +1110,122 @@ mod tests {
         let Some(Content::Text(doc)) = got.last() else {
             panic!("{got:?}")
         };
-        assert!(doc.is_first_part());
+        assert_eq!(doc.cut(), Some(Cut::AfterLine));
         let (lines, complete) = doc.line_count();
         assert!(complete && lines > 80_000 && lines < 120_000, "{lines}");
         // No half line at the end.
         doc.fetch(lines - 1..lines, &Cancel::new()).unwrap();
         let last = doc.lines(lines - 1..lines)[0].clone().unwrap();
         assert!(last.text.ends_with("an old log"), "{}", last.text);
+    }
+
+    /// The text in a compressed file: its lines, and how it ends.
+    fn text(bytes: Vec<u8>, name: &str) -> (Vec<String>, Option<Cut>) {
+        let Some(Content::Text(doc)) = load(bytes, name).unwrap().pop() else {
+            panic!("no text")
+        };
+        let (count, complete) = doc.line_count();
+        assert!(complete);
+        doc.fetch(0..count, &Cancel::new()).unwrap();
+        let lines = doc.lines(0..count).into_iter();
+        let lines = lines.map(|line| line.unwrap().text.to_string());
+        (lines.collect(), doc.cut())
+    }
+
+    #[test]
+    fn a_long_line_at_the_cut_stays() {
+        let head_then_long = [&b"first line\n"[..], &b"abcdefgh ".repeat(700_000)].concat();
+        let (lines, cut) = text(gz(&head_then_long), "a.log.gz");
+        assert_eq!((lines.len(), cut), (2, Some(Cut::InLine)));
+        assert!(lines[0] == "first line" && lines[1].starts_with("abcdefgh abc"));
+
+        let one_line = [&b"{\"rows\":["[..], &b"1234567,".repeat(800_000), b"0]}"].concat();
+        let (lines, cut) = text(gz(&one_line), "a.json.gz");
+        assert_eq!((lines.len(), cut), (1, Some(Cut::InLine)));
+        assert!(lines[0].starts_with("{\"rows\":[1234567,"));
+    }
+
+    #[test]
+    fn what_was_unpacked_before_an_error_stays() {
+        let log: String = (0..3000)
+            .map(|i: u64| format!("line {i} {:x}\n", i.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            .collect();
+        let whole = gz(format!("{log}THE LAST LINE").as_bytes());
+        // Zeros after the end are no error, and neither is a second part.
+        let padded = [&whole[..], &[0; 512]].concat();
+        let (lines, cut) = text(padded, "a.log.gz");
+        assert_eq!((lines.len(), cut), (3001, None));
+        assert_eq!(lines[3000], "THE LAST LINE");
+        let two = [&whole[..], &gz(b"\nmore")].concat();
+        let (lines, cut) = text(two, "a.log.gz");
+        assert_eq!((lines.len(), cut), (3002, None));
+
+        let (lines, cut) = text(whole[..whole.len() * 2 / 3].to_vec(), "a.log.gz");
+        assert_eq!(cut, Some(Cut::Unreadable));
+        assert!((1500..2500).contains(&lines.len()), "{}", lines.len());
+        // Only the checksum is wrong, and all of the text is there.
+        let mut wrong_sum = whole;
+        let at = wrong_sum.len() - 6;
+        wrong_sum[at] ^= 0xFF;
+        let (lines, cut) = text(wrong_sum, "a.log.gz");
+        assert_eq!((lines.len(), cut), (3001, Some(Cut::Unreadable)));
+    }
+
+    #[test]
+    fn a_text_of_the_limit_is_whole_and_one_byte_more_is_cut() {
+        let most = MOST_TEXT as usize + 1024;
+        let line = [&[b'x'; 127][..], b"\n"].concat();
+        let mut exact = line.repeat(most / 128);
+        assert_eq!(exact.len(), most);
+        let (lines, cut) = text(gz(&exact), "a.txt.gz");
+        assert_eq!((lines.len(), cut), (most / 128, None));
+        exact.push(b'y');
+        let (lines, cut) = text(gz(&exact), "a.txt.gz");
+        assert_eq!((lines.len(), cut), (most / 128, Some(Cut::AfterLine)));
+    }
+
+    #[test]
+    fn no_letter_is_cut_in_two() {
+        use std::iter::repeat_n;
+        let most = MOST_TEXT as usize + 1024;
+        for letter in ["ש", "€", "😀"] {
+            for shift in 0..letter.len() {
+                // Short lines after a long one, so that the end can be read, and the cut is in the last of them.
+                let mut long = "a".repeat(shift);
+                long.extend(repeat_n(letter, most / letter.len() + 9));
+                let doc = MemSource::first_part(long.as_bytes()[..most].to_vec());
+                assert_eq!(doc.cut(), Some(Cut::InLine));
+                let mut bytes = vec![0; doc.len() as usize];
+                doc.read_at(0, &mut bytes, &Cancel::new()).unwrap();
+                assert!(most - bytes.len() < letter.len());
+                assert!(std::str::from_utf8(&bytes).is_ok(), "{letter} {shift}");
+            }
+        }
+        // The same in UTF-16, which is cut after a line if it has any.
+        let wide = |text: &str| -> Vec<u8> {
+            let units = std::iter::once(0xFEFF).chain(text.encode_utf16());
+            units.flat_map(u16::to_le_bytes).collect()
+        };
+        let end = |doc: MemSource| {
+            let mut bytes = vec![0; doc.len() as usize];
+            doc.read_at(0, &mut bytes, &Cancel::new()).unwrap();
+            let units = bytes.as_chunks::<2>().0.iter();
+            let units: Vec<u16> = units.map(|u| u16::from_le_bytes(*u)).collect();
+            (String::from_utf16(&units).unwrap(), doc.cut())
+        };
+        let faces = wide(&"😀".repeat(5000));
+        for less in 1..4 {
+            let (text, cut) = end(MemSource::first_part(faces[..faces.len() - less].to_vec()));
+            assert_eq!((text.chars().count(), cut), (5000, Some(Cut::InLine)));
+        }
+        let (text, cut) = end(MemSource::first_part(
+            wide(&"שורה\r\n".repeat(5000))[..59_995].to_vec(),
+        ));
+        assert!(text.ends_with("שורה\r\n"));
+        assert_eq!(cut, Some(Cut::AfterLine));
+        // One byte for each letter: the last one is whole, whatever it looks like in UTF-8.
+        let old = [b"\xF9\xEC\xE5\xED ".repeat(2000), b"\xF9".to_vec()].concat();
+        assert_eq!(MemSource::first_part(old.clone()).len(), old.len() as u64);
     }
 
     #[test]

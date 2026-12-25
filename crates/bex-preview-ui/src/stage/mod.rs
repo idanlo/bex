@@ -493,16 +493,16 @@ impl Render for Stage {
                 pages
             }),
             Shown::Text(doc) => {
-                let first_part = doc.is_first_part().then(|| {
+                let cut = doc.cut().map(|cut| {
                     let format = &Previews::environment(cx).services.format;
-                    words::first_lines(doc.line_count().0, format.as_ref())
+                    words::cut_text(cut, doc.line_count().0, format.as_ref())
                 });
                 let text = Self::in_room(cx, |stage, room, window, cx| {
                     text::render(stage, doc, room, window, cx)
                 });
-                let below = match (no_browser, first_part) {
+                let below = match (no_browser, cut) {
                     (Some(why), _) => Some(("no_browser", why.into())),
-                    (_, Some(lines)) => Some(("first_only", lines)),
+                    (_, Some(says)) => Some(("first_only", says)),
                     _ => None,
                 };
                 match below {
