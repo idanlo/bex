@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::{
+    listing::Check,
     objects::{Counting, Stands, holds_any, is_prefix, what_is_at},
     shared::Shared,
     tab::FilesTab,
@@ -578,7 +579,13 @@ impl FilesTab {
             return;
         };
         let items = renaming.all().cloned().collect();
-        let (request, _) = renaming.request(&name);
+        let (request, names) = renaming.request(&name);
+        if let Some(listing) = &mut self.listing
+            && listing.check == Check::Running
+        {
+            let new = names.into_iter().map(|(_, new)| new);
+            listing.given_names.extend(new);
+        }
         self.start(request, Then::Renamed(items, name), window, cx);
     }
 

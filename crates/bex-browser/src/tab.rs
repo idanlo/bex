@@ -38,7 +38,7 @@ use crate::{
     search::Search,
     shared::Shared,
     tips::Tip,
-    work::{Expected, Leaving},
+    work::{Expected, LateDelete, Leaving},
 };
 
 /// The id of the tab kind. It is saved in the session.
@@ -166,6 +166,7 @@ pub struct FilesTab {
     pub(crate) choices: usize,
     pub(crate) expected: Option<Expected>,
     pub(crate) leaving: Option<Leaving>,
+    pub(crate) late_delete: Option<LateDelete>,
     /// What the status bar says about the copy that was opened last, until something else is selected.
     pub(crate) opened_copy: Option<SharedString>,
     pub(crate) renaming: Option<Renaming>,
@@ -262,6 +263,7 @@ impl FilesTab {
             choices: 0,
             expected: None,
             leaving: None,
+            late_delete: None,
             opened_copy: None,
             renaming: None,
             second_click: None,
@@ -418,6 +420,7 @@ impl FilesTab {
         self.hide_tip(cx);
         self.pointer = mouse::Pointer::default();
         (self.expected, self.leaving) = (None, None);
+        self.late_delete = None;
         self.opened_copy = None;
         (self.renaming, self.second_click) = (None, None);
         self.sought = None;
@@ -710,6 +713,7 @@ impl FilesTab {
         }
         self.follow_drive(false, cx);
         self.items_left(cx);
+        self.delete_compared(cx);
         self.items_arrived(cx);
         self.select_first_result(cx);
         self.edited_item_left(cx);

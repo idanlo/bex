@@ -152,7 +152,8 @@ impl FilesTab {
     }
 
     /// The list of a place that was left, if it would look the same now. The spelling has to be the same too: there are
-    /// folders where `a` and `A` are two.
+    /// folders where `a` and `A` are two. Back within the moment in which a filter is still being taken off the list
+    /// reads the folder from the start.
     pub(crate) fn take_kept(
         &mut self,
         place: &Location,
@@ -162,7 +163,9 @@ impl FilesTab {
     ) -> Option<Listing> {
         let mut found = self.shelf.take_all(|kept| kept.location() == place);
         let listing = found.pop()?;
-        if listing.view == *view && listing.snapshot.view() == options {
+        let looks_the_same =
+            listing.snapshot.view() == options && listing.dir.snapshot().view() == options;
+        if listing.view == *view && looks_the_same {
             return Some(listing);
         }
         listing.discard(cx);

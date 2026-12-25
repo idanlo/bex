@@ -1,6 +1,6 @@
 //! The folders a tab has left come from memory, and the selected one is read before it is opened.
 
-use bex_core::{NameRef, backend::Caps, path::LocalPath};
+use bex_core::{NameRef, backend::Caps, path::LocalPath, testing::Gate};
 use bex_workbench::SearchScope;
 
 use super::{places::world, *};
@@ -38,15 +38,10 @@ impl Fixture {
         });
     }
 
-    /// Shift+Delete and "Delete" in the question.
-    fn delete_for_good(&mut self) {
-        let before = self.disk.calls(Op::Delete) + self.disk.calls(Op::Stat);
-        self.keys("shift-delete");
-        assert!(self.cx.debug_bounds("dialog.primary").is_some());
-        self.push("dialog.primary");
-        self.pause();
-        let after = self.disk.calls(Op::Delete) + self.disk.calls(Op::Stat);
-        assert!(after > before, "the disk was asked");
+    /// Whether the question of Delete is open.
+    fn asks(&mut self) -> bool {
+        self.settle();
+        self.cx.debug_bounds("dialog.delete").is_some()
     }
 
     fn compared(&mut self) {
@@ -194,25 +189,113 @@ fn what_is_newer_than_the_list_is_selected_when_it_comes(cx: &mut TestAppContext
     assert_eq!(f.selected(), ["later"]);
 }
 
+/// Goes to `sub` and back to a list that is not compared until the gate opens. `meanwhile`: what somebody else does.
+fn back_to_an_old_list(f: &mut Fixture, meanwhile: impl FnOnce(&mut Fixture)) -> Gate {
+    f.goes(r"C:\work\sub");
+    meanwhile(f);
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    assert_eq!(f.listing(|listing| listing.check), Check::Running);
+    gate
+}
+
 #[gpui::test]
-fn delete_at_once_hits_only_what_is_written_there(cx: &mut TestAppContext) {
+fn delete_waits_until_the_list_is_right(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", small);
     f.click(2, Modifiers::none());
     assert_eq!(f.selected(), ["a.txt"]);
     // Gone.
-    f.goes(r"C:\work\sub");
-    f.removes(r"C:\work\a.txt");
-    let gate = f.disk.stall(Op::List, 1);
-    f.back();
-    f.settle();
+    let gate = back_to_an_old_list(&mut f, |f| f.removes(r"C:\work\a.txt"));
     assert_eq!(f.selected(), ["a.txt"]);
-    f.delete_for_good();
+    f.keys("shift-delete");
+    assert!(!f.asks());
     gate.release();
+    f.compared();
     f.pause();
-    for letter in 'b'..='j' {
-        let file = format!(r"C:\work\{letter}.txt");
-        assert!(f.is_there(&file), "{file}");
+    assert!(!f.asks(), "there is nothing to ask about");
+    // As it was.
+    f.click(2, Modifiers::none());
+    assert_eq!(f.selected(), ["b.txt"]);
+    let gate = back_to_an_old_list(&mut f, |_| {});
+    f.keys("shift-delete");
+    assert!(!f.asks());
+    gate.release();
+    f.compared();
+    f.pause();
+    assert!(f.asks());
+    f.push("dialog.primary");
+    f.until("it is gone", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.snapshot.find(NameRef::new("b.txt")).is_none()
+    });
+    assert_eq!(f.names().len(), 10, "and nothing else");
+}
+
+/// The file that the person saw isn't there any more, and another one has its name.
+#[gpui::test]
+fn another_file_of_the_same_name_is_asked_about(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.set_caps(Caps {
+            recycle_bin: true,
+            ..disk.caps()
+        });
+    });
+    let replace = |f: &mut Fixture| {
+        f.removes(r"C:\work\a.txt");
+        f.disk.add_file(&at(r"C:\work\a.txt"), vec![7; 5555]);
+    };
+    for keys in ["shift-delete", "delete"] {
+        f.click(2, Modifiers::none());
+        assert_eq!(f.selected(), ["a.txt"]);
+        let gate = back_to_an_old_list(&mut f, replace);
+        f.keys(keys);
+        assert!(!f.asks());
+        gate.release();
+        f.compared();
+        f.pause();
+        assert!(f.asks(), "{keys}: also where the bin needs no question");
+        assert!(f.is_there(r"C:\work\a.txt"));
+        let size = f.listing(|listing| listing.snapshot.row(2).and_then(|item| item.size));
+        assert_eq!(size, Some(5555), "the new one is on the screen");
+        f.keys("escape");
+        f.pause();
+        assert!(f.is_there(r"C:\work\a.txt"));
+        f.disk.add_file(&at(r"C:\work\a.txt"), vec![1; 10]);
+        f.tab.update(&mut f.cx, |tab, cx| tab.refresh(cx));
+        f.pause();
     }
+    // As it was seen, the bin needs no question.
+    f.click(3, Modifiers::none());
+    let gate = back_to_an_old_list(&mut f, |_| {});
+    f.keys("delete");
+    assert!(f.tab.read_with(&f.cx, |tab, _| tab.leaving.is_none()));
+    gate.release();
+    f.until("it is on its way to the bin", |tab| tab.leaving.is_some());
+    assert!(!f.asks());
+}
+
+#[gpui::test]
+fn a_delete_that_waits_is_taken_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    let gate = back_to_an_old_list(&mut f, |_| {});
+    f.keys("delete down");
+    gate.release();
+    f.compared();
+    f.pause();
+    assert_eq!(f.selected(), ["b.txt"], "something else was selected");
+    assert_eq!(f.names().len(), 12);
+
+    let gate = back_to_an_old_list(&mut f, |_| {});
+    f.keys("delete");
+    f.goes(r"C:\work\sub");
+    gate.release();
+    f.back();
+    f.compared();
+    f.pause();
+    assert_eq!(f.names().len(), 12, "the folder was left");
 }
 
 #[gpui::test]
@@ -232,17 +315,123 @@ fn a_new_name_is_never_deleted_unseen(cx: &mut TestAppContext) {
     // The same at once, under the old name.
     f.click(3, Modifiers::none());
     assert_eq!(f.selected(), ["c.txt"]);
-    f.goes(r"C:\work\sub");
-    f.moves(r"C:\work\c.txt", r"C:\work\precious 2.txt");
-    let gate = f.disk.stall(Op::List, 1);
-    f.back();
-    f.settle();
+    let gate = back_to_an_old_list(&mut f, |f| {
+        f.moves(r"C:\work\c.txt", r"C:\work\precious 2.txt");
+    });
     assert_eq!(f.selected(), ["c.txt"]);
-    f.delete_for_good();
+    f.keys("shift-delete");
     gate.release();
+    f.compared();
     f.pause();
+    assert!(!f.asks());
     assert!(f.is_there(r"C:\work\precious.txt"));
     assert!(f.is_there(r"C:\work\precious 2.txt"));
+}
+
+/// The first reading ends, and before the window has looked at it, the folder is read once more.
+#[gpui::test]
+fn a_new_name_is_seen_in_the_first_of_two_readings(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.goes(r"C:\work\sub");
+    f.moves(r"C:\work\a.txt", r"C:\work\precious.txt");
+    f.back();
+    let dir = f.listing(|listing| listing.dir.clone());
+    let is_read = || dir.snapshot().find(NameRef::new("precious.txt")).is_some();
+    for _ in 0..2000 {
+        if is_read() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(is_read());
+    f.tab.update(&mut f.cx, |tab, cx| tab.refresh(cx));
+    f.compared();
+    assert_eq!(f.selected(), Vec::<String>::new());
+}
+
+/// The person knows the name that they have just given.
+#[gpui::test]
+fn an_own_new_name_stays_selected(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    let gate = back_to_an_old_list(&mut f, |_| {});
+    f.keys("f2 ctrl-a");
+    f.cx.simulate_input("mine.txt");
+    f.keys("enter");
+    f.pause();
+    assert!(f.is_there(r"C:\work\mine.txt"));
+    gate.release();
+    f.compared();
+    f.pause();
+    assert_eq!(f.selected(), ["mine.txt"]);
+}
+
+#[gpui::test]
+fn a_filter_on_its_way_does_not_stay_in_the_folder(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.set_search_scope(SearchScope::ThisFolder, window, cx);
+            tab.search(Some("a"), window, cx);
+            tab.go(at(r"C:\work\sub"), None, cx);
+        });
+    });
+    f.loaded();
+    f.compared();
+    assert_eq!(f.kept(), [r"C:\work"]);
+    f.goes(r"C:\work");
+    f.pause();
+    assert_eq!(f.names().len(), 12);
+    // Nor on the way back within the same moment.
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.search(Some("a"), window, cx);
+            tab.go(at(r"C:\work\sub"), None, cx);
+            tab.go(at(r"C:\work"), None, cx);
+        });
+    });
+    f.loaded();
+    f.compared();
+    f.pause();
+    assert_eq!(f.names().len(), 12);
+}
+
+#[gpui::test]
+fn a_reading_that_was_planned_ends_with_the_visit(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let dir = f.listing(|listing| listing.dir.clone());
+    dir.notice(vec![bex_core::dir::Notice::Rescan]);
+    f.goes(r"C:\work\sub");
+    let reads = f.disk.calls(Op::List);
+    std::thread::sleep(Duration::from_millis(900));
+    f.pause();
+    assert_eq!(f.disk.calls(Op::List), reads);
+}
+
+/// The folder one came out of is newer than the list, so its selection waits. The wheel doesn't.
+#[gpui::test]
+fn who_scrolls_meanwhile_stays_there(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", many);
+    f.goes(r"C:\work\sub");
+    f.disk.add_file(&at(r"C:\work\later\x.txt"), vec![]);
+    f.goes(r"C:\work\later");
+    let gate = f.disk.stall(Op::List, 1);
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| tab.navigate(NavigateTo::Up, window, cx));
+    });
+    f.settle();
+    let handle = f.listing(|listing| listing.scroll.0.borrow().base_handle.clone());
+    handle.set_offset(gpui::point(px(0.), px(-2000.)));
+    f.settle();
+    let row = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    gate.release();
+    f.compared();
+    assert_eq!(f.selected(), ["later"]);
+    assert_eq!(f.top(), px(-2000.) - row, "one row more is above it");
 }
 
 #[gpui::test]
@@ -283,7 +472,7 @@ fn a_name_that_is_typed_goes_to_no_other_file(cx: &mut TestAppContext) {
     assert!(!f.is_there(r"C:\work\mine.txt"));
 }
 
-/// What a drag takes along are the names on the screen when it begins.
+/// What a drag takes along are the names on the screen when it begins, and that is after the list is right.
 #[gpui::test]
 fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", small);
@@ -300,9 +489,21 @@ fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(taken(&mut f), [r"C:\work\a.txt", r"C:\work\b.txt"]);
+    f.settle();
+    // The button is down and the pointer moves, but a file could be another one by now.
+    let from = f.row(3);
+    let move_to = |f: &mut Fixture, x: f32| {
+        let to = from + gpui::point(px(x), px(0.));
+        f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        f.settle();
+        f.tab.read_with(&f.cx, |tab, _| tab.pointer.press.is_some())
+    };
+    f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    assert!(move_to(&mut f, 20.), "it waits");
     gate.release();
     f.compared();
     assert_eq!(taken(&mut f), [r"C:\work\b.txt"]);
+    assert!(!move_to(&mut f, 30.), "Windows has it now");
 }
 
 #[gpui::test]

@@ -13,7 +13,7 @@ use std::{
 
 use bex_core::{
     Location, Name, NameRef,
-    dir::{Change, LoadState, Notice, Slot, Snapshot},
+    dir::{Change, Item, LoadState, Notice, Slot, Snapshot},
 };
 use bex_ops::{Direction, Job, JobKind, OnConflict, Outcome, Phase, ProblemKind, Request, Source};
 use bex_platform::{FilesOnClipboard, OpenAs};
@@ -32,6 +32,7 @@ use gpui::{
 use crate::{
     commands::{Redo, Undo},
     elsewhere,
+    listing::{Check, Listing},
     objects::Counting,
     search::by_folder,
     shared::{Shared, measure_drives},
@@ -408,6 +409,32 @@ pub(crate) struct Leaving {
     choices: usize,
 }
 
+/// Delete was pressed on a list from memory. It waits until the list has been compared with the folder.
+pub(crate) struct LateDelete {
+    permanently: bool,
+    /// The number of the list.
+    listing: u64,
+    /// What the person saw.
+    seen: Arc<Snapshot>,
+    slots: Vec<Slot>,
+    choices: usize,
+}
+
+impl LateDelete {
+    /// Whether exactly what was selected still is, and looks as it did.
+    fn is_as_seen(&self, listing: &Listing) -> bool {
+        let as_seen = |slot: &Slot| {
+            let (was, is) = (self.seen.item(*slot), listing.snapshot.item(*slot));
+            let (Some(was), Some(is)) = (was, is) else {
+                return false;
+            };
+            let look = |item: &Item| (item.kind, item.size, item.modified, item.id);
+            listing.selection.contains(*slot) && was.name == is.name && look(&was) == look(&is)
+        };
+        self.slots.len() == listing.selection.len() && self.slots.iter().all(as_seen)
+    }
+}
+
 /// The rows that have these names, from the top down. Otherwise which of the names is not there; asked again, that one
 /// is looked for first.
 ///
@@ -703,6 +730,54 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(listing) = self.ready()
+            && listing.check == Check::Running
+        {
+            // Another file can have the name by now.
+            let seen = listing.snapshot.clone();
+            let selected = listing.selection.selected_rows(&seen);
+            let slots: Vec<Slot> = selected.map(|item| item.slot).collect();
+            self.late_delete = (!slots.is_empty()).then(|| LateDelete {
+                permanently,
+                listing: listing.number,
+                slots,
+                seen,
+                choices: self.choices,
+            });
+            return;
+        }
+        self.ask_and_delete(permanently, false, window, cx);
+    }
+
+    /// Goes on with a Delete that waited for the list.
+    pub(crate) fn delete_compared(&mut self, cx: &mut Context<Self>) {
+        let Some(late) = &self.late_delete else {
+            return;
+        };
+        let here = |listing: &&Listing| listing.number == late.listing;
+        let listing = self.listing.as_ref().filter(here);
+        let Some(listing) = listing.filter(|_| late.choices == self.choices) else {
+            self.late_delete = None;
+            return;
+        };
+        if listing.check == Check::Running {
+            return;
+        }
+        let (permanently, as_seen) = (late.permanently, late.is_as_seen(listing));
+        self.late_delete = None;
+        self.in_window(cx, move |tab, window, cx| {
+            tab.ask_and_delete(permanently, !as_seen, window, cx);
+        });
+    }
+
+    /// `asks`: also where Settings say that the Recycle Bin needs no question.
+    fn ask_and_delete(
+        &mut self,
+        permanently: bool,
+        asks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(folder) = self.folder().filter(|_| self.changeable().is_some()) else {
             return;
         };
@@ -714,7 +789,8 @@ impl FilesTab {
         let Some(first) = items.first().and_then(|item| item.entry.clone()) else {
             return;
         };
-        if !permanently && !Shared::of(cx).services.settings.get().confirm_recycle {
+        let asks = asks || Shared::of(cx).services.settings.get().confirm_recycle;
+        if !permanently && !asks {
             return self.delete_now(items, false, window, cx);
         }
         let format = Shared::of(cx).services.platform.format.clone();

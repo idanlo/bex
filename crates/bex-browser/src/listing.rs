@@ -163,6 +163,10 @@ static NUMBERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Listing {
     pub number: u64,
     pub check: Check,
+    /// Names that the person has given here while the list was being compared. They know them.
+    pub given_names: Vec<Name>,
+    /// Where the list from memory was put. Somewhere else, the person has scrolled it.
+    put_at: Option<Pixels>,
     pub dir: Dir,
     pub snapshot: Arc<Snapshot>,
     pub selection: Rc<Selection>,
@@ -211,6 +215,8 @@ impl Listing {
         let listing = Self {
             number: NUMBERS.fetch_add(1, Relaxed),
             check: Check::Done,
+            given_names: Vec::new(),
+            put_at: None,
             snapshot: first,
             dir,
             selection: Rc::default(),
@@ -243,6 +249,8 @@ impl Listing {
         Self {
             number: NUMBERS.fetch_add(1, Relaxed),
             check: Check::Done,
+            given_names: Vec::new(),
+            put_at: None,
             snapshot: dir.snapshot(),
             dir,
             selection: Rc::default(),
@@ -338,8 +346,11 @@ impl Listing {
 
     /// Ends everything that goes on in it, for as long as the tab is somewhere else: no thread, no watcher, no handle.
     pub fn put_away(&mut self) {
-        self.dir.stop();
+        self.watching.active.store(false, Relaxed);
         self.stop_watching();
+        self.dir.leave();
+        // A filter, or hidden items, that the person asked for just before leaving and that never reached the screen.
+        self.dir.set_view(self.snapshot.view().clone());
         // Icons and texts can be others by then, and are made again for one screen in no time.
         self.rows.clear();
     }
@@ -357,16 +368,19 @@ impl Listing {
         self.stale = false;
         self.watching.active.store(true, Relaxed);
         self.check_now(cx);
-        self.restore_kept(row_height);
+        self.restore_kept(row_height, false);
         if self.fresh {
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
         }
+        self.put_at = Some(self.scroll_offset());
     }
 
     /// Watches it and reads it again, while its rows stay. From here on it is up to date once that has ended.
     pub fn check_now(&mut self, cx: &App) {
         self.watch_again(cx); // before reading, as when it is opened
         self.check = Check::Running;
+        self.given_names.clear();
+        self.put_at = None;
         self.tried_again = true;
         self.dir.refresh();
     }
@@ -411,8 +425,9 @@ impl Listing {
         ) {
             self.tried_again = false;
         }
-        let checked = self.check == Check::Running && self.dir.is_up_to_date(&self.snapshot);
-        if checked {
+        // Not only in the last one: when the folder is read a second time right after the first, the last one has no news.
+        let compares = self.check == Check::Running;
+        if compares && self.dir.is_up_to_date(&self.snapshot) {
             self.check = Check::Done;
         }
         let (selected, focus) = (self.selection.len(), self.selection.focus());
@@ -424,16 +439,23 @@ impl Listing {
         let changed = seen(&before) != seen(&self.snapshot);
         if !self.selection.is_empty() || self.selection.focus().is_some() {
             Rc::make_mut(&mut self.selection).follow(&before, &self.snapshot);
-            if checked {
+            if compares {
                 self.let_go_of_renamed(&before);
             }
         }
+        let offset = self.scroll_offset();
+        // Below a pixel it is the drawing that has rounded it.
+        let scrolled = self.put_at.is_some_and(|at| (at - offset).abs() >= px(1.));
         if before.view().sort == self.snapshot.view().sort {
             self.keep_place(&before, row_height);
         } else {
             self.show_new_order();
         }
-        self.restore_kept(row_height);
+        self.restore_kept(row_height, scrolled);
+        self.put_at = self
+            .put_at
+            .filter(|_| !scrolled && self.check == Check::Running)
+            .map(|_| self.scroll_offset());
         if self.fresh && !self.snapshot.is_empty() {
             // Rows still go in above it while it loads.
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
@@ -454,6 +476,10 @@ impl Listing {
             .filter(|item| {
                 let was = before.item(item.slot);
                 was.is_some_and(|was| was.name != item.name)
+                    && !self
+                        .given_names
+                        .iter()
+                        .any(|name| name.as_ref() == item.name)
             })
             .map(|item| item.slot)
             .collect();
@@ -511,8 +537,9 @@ impl Listing {
         }
     }
 
-    /// Selects what was selected when the person left, as soon as the items are here.
-    fn restore_kept(&mut self, row_height: Pixels) {
+    /// Selects what was selected when the person left, as soon as the items are here. `scrolled`: the person has moved
+    /// the list since, and it stays there.
+    fn restore_kept(&mut self, row_height: Pixels, scrolled: bool) {
         let Some(kept) = &self.restore else {
             return;
         };
@@ -557,6 +584,9 @@ impl Listing {
                 selection.focus_row(&self.snapshot, row);
             }
             self.fresh = false;
+        }
+        if scrolled {
+            return;
         }
         match self.offset_of(kept.top, row_height) {
             Some(offset) => self.scroll_to(offset),
