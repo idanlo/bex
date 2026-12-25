@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""One way to start against another, round by round, from the files that tools/vm/starts.ps1 writes.
+
+  tools/vm/starts-pairs MARK WAY-A WAY-B file.csv ...        a negative number: B is sooner
+
+MARK is "window seen" for builds that differ in their marks.
+"""
+import csv, statistics, sys
+
+if len(sys.argv) < 5:
+    sys.exit(__doc__)
+mark, a, b = sys.argv[1:4]
+rounds = {}
+for path in sys.argv[4:]:
+    for row in csv.DictReader(open(path, encoding="utf-8-sig")):
+        if row["mark"] == mark:
+            rounds.setdefault((path, row["round"]), {}).setdefault(row["way"], float(row["ms"]))
+apart = [ways[b] - ways[a] for ways in rounds.values() if a in ways and b in ways]
+if not apart:
+    sys.exit(f"no round has {mark!r} of both {a!r} and {b!r}")
+print(f"{b} against {a}, {mark}: median {statistics.median(apart):+.0f} ms ({min(apart):+.0f} to {max(apart):+.0f}), "
+      f"sooner in {sum(ms < 0 for ms in apart)} of {len(apart)} rounds")
