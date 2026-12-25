@@ -28,8 +28,10 @@ use serde_json::{Value, json};
 use crate::{
     commands, elsewhere, header, home,
     icons::IconHandle,
+    kept::Shelf,
     keys::TypeAhead,
-    listing::{Kept, Listing, Opened, Wake, next_wakes},
+    listing::{Check, Kept, Listing, Opened, Wake, next_wakes},
+    look_ahead::LookAhead,
     messages, mouse,
     network::Sought,
     rename::Renaming,
@@ -128,7 +130,11 @@ pub struct FilesTab {
     pub(crate) slow: Slow,
     /// Waits for the moments when a slow folder looks different.
     slowly: Option<Task<()>>,
-    active: bool,
+    /// The folders the tab has been in, for the way back.
+    pub(crate) shelf: Shelf<Listing>,
+    /// The selected folder, read before somebody opens it.
+    pub(crate) look_ahead: LookAhead,
+    pub(crate) active: bool,
     /// How often Windows had told about drives when this tab looked last.
     arrivals: usize,
     /// When the window came to the front. The click that did it starts no rename.
@@ -217,6 +223,7 @@ impl FilesTab {
         .detach();
         let tab = cx.weak_entity();
         cx.defer(move |cx| Shared::add_tab(tab, cx));
+        cx.on_release(|tab, cx| tab.forget_folders(cx)).detach();
         let kept = request.select.clone().map(Kept::select).unwrap_or_default();
         let (mut history, current) = history_from(request.state.as_ref(), &location)
             .unwrap_or_else(|| (vec![Step::new(location, Kept::default())], 0));
@@ -232,6 +239,8 @@ impl FilesTab {
             old: None,
             slow: Slow::No,
             slowly: None,
+            shelf: Shelf::default(),
+            look_ahead: LookAhead::default(),
             active: false,
             arrivals: 0,
             activated: None,
@@ -389,7 +398,7 @@ impl FilesTab {
         if let Some(search) = self.results.take() {
             // Back leads to the results, and Esc there to the folder as it was before the search.
             self.history[self.current].kept = search.folder.keep(self.row_height);
-            search.folder.discard(cx);
+            self.put_away(search.folder, cx);
             return;
         }
         if self.old.is_some() {
@@ -441,13 +450,14 @@ impl FilesTab {
         }
         self.slow = Slow::No;
         self.slowly = None;
+        let read_ahead = self.look_ahead.take();
         let previous = self.listing.take();
         if let Some(previous) = previous {
             previous.dir.stop();
             if self.old.is_none() && !previous.snapshot.is_empty() {
                 self.old = Some(previous);
             } else {
-                previous.discard(cx);
+                self.put_away(previous, cx);
             }
         }
         let location = self.place().clone();
@@ -467,7 +477,32 @@ impl FilesTab {
         let options = view_options(&view, None, cx);
         let kept = &self.history[self.current].kept;
         let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
+        if let Some(mut listing) = self.take_kept(&location, &view, &options, cx) {
+            listing.come_back(restore, self.row_height, cx);
+            self.listing = Some(listing);
+            self.drop_old(cx);
+            self.follow_check(cx);
+            if perf::is_on() {
+                perf::mark("folder from memory");
+                self.to_mark = Some("folder from memory drawn");
+            }
+            cx.emit(TabEvent::Commands); // what can be done here is known already
+            return;
+        }
         let ahead = crate::ahead::take(&location, cx);
+        let fits = |opened: &Opened| {
+            let failed = matches!(opened.dir.snapshot().state(), LoadState::Failed(_));
+            *opened.dir.location() == location && opened.options == options && !failed
+        };
+        let unwatched = ahead.is_none() && read_ahead.as_ref().is_some_and(fits);
+        let ahead = ahead.or(match read_ahead {
+            Some(opened) if unwatched => Some(opened),
+            Some(opened) => {
+                opened.discard(cx);
+                None
+            }
+            None => None,
+        });
         let read_already = ahead.is_some();
         let opened = match ahead {
             Some(opened) => {
@@ -483,9 +518,14 @@ impl FilesTab {
             }
         };
         let (mut listing, mut wakes) = Listing::new(opened, view, restore);
+        if unwatched {
+            listing.check_later();
+        }
+        let number = listing.number;
         listing.task = Some(cx.spawn(async move |this, cx| {
             while let Some(wakes) = next_wakes(&mut wakes).await {
-                if this.update(cx, |tab, cx| tab.woken(&wakes, cx)).is_err() {
+                let told = this.update(cx, |tab, cx| tab.woken(number, &wakes, cx));
+                if told.is_err() {
                     break;
                 }
             }
@@ -506,13 +546,25 @@ impl FilesTab {
             this.update(cx, |tab, cx| tab.is_slow(Slow::Text, cx)).ok();
         }));
         if read_already {
-            self.woken(&[Wake::Snapshot], cx); // the first frame has rows then
+            self.woken(number, &[Wake::Snapshot], cx); // the first frame has rows then
         }
     }
 
     fn is_slow(&mut self, slow: Slow, cx: &mut Context<Self>) {
         self.slow = slow;
+        cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// Follows how long it takes to compare a list from memory with its folder. Its rows stay meanwhile.
+    pub(crate) fn follow_check(&mut self, cx: &mut Context<Self>) {
+        self.slowly = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(WAITING_BAR).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Bar, cx)).ok();
+            executor.timer(WAITING_TEXT - WAITING_BAR).await;
+            this.update(cx, |tab, cx| tab.is_slow(Slow::Text, cx)).ok();
+        }));
     }
 
     /// Follows how long a search takes, as [`load`](Self::load) does for a folder.
@@ -552,15 +604,17 @@ impl FilesTab {
             search.folder_shows = false;
         }
         if let Some(old) = self.old.take() {
-            old.discard(cx);
+            self.put_away(old, cx);
         }
     }
 
     /// Something arrived from another thread.
-    fn woken(&mut self, wakes: &[Wake], cx: &mut Context<Self>) {
+    fn woken(&mut self, number: u64, wakes: &[Wake], cx: &mut Context<Self>) {
         // While results are shown, this is about the folder behind them.
         let behind = self.results.as_mut().map(|search| &mut search.folder);
-        let Some(listing) = behind.or(self.listing.as_mut()) else {
+        let listing = behind.or(self.listing.as_mut());
+        // What one of the folders that were left still had to say doesn't matter. It is read again on the way back.
+        let Some(listing) = listing.filter(|listing| listing.number == number) else {
             return;
         };
         for wake in wakes {
@@ -578,6 +632,9 @@ impl FilesTab {
         }
         if let Some(search) = &mut self.results {
             search.folder.take_snapshot(self.row_height);
+            if search.folder.is_finished() && search.folder.check == Check::Later {
+                search.folder.check_now(cx);
+            }
             search.folder.name_types(cx);
             return;
         }
@@ -591,14 +648,24 @@ impl FilesTab {
         };
         let had_rows = !listing.snapshot.is_empty();
         let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
+        let was_checked = listing.check == Check::Running;
         let moved = listing.take_snapshot(self.row_height);
         listing.name_types(cx);
         let (finished, empty) = (listing.is_finished(), listing.snapshot.is_empty());
         let failed = listing.has_failed();
+        if finished && listing.check == Check::Later {
+            listing.check_now(cx); // nobody watched it while it was read ahead
+        }
+        // A list from memory says nothing about the folder yet, nor about the drive or the server it is on.
+        let settled = finished && listing.check != Check::Running;
         if perf::is_on() {
             if !had_rows && !empty {
                 perf::mark("first rows here");
                 self.to_mark = Some("first rows drawn");
+            }
+            if settled && was_checked {
+                perf::mark("folder compared");
+                self.to_mark = Some("compared folder drawn");
             }
             if finished && !was_finished {
                 perf::mark("folder complete");
@@ -610,11 +677,11 @@ impl FilesTab {
                 );
             }
         }
-        if finished {
+        if settled {
             self.slowly = None;
             self.slow = Slow::No;
         }
-        if finished {
+        if settled {
             let error = match listing.snapshot.state() {
                 LoadState::Failed(error) => Some(error.kind()),
                 _ => None,
@@ -645,7 +712,8 @@ impl FilesTab {
         self.items_left(cx);
         self.items_arrived(cx);
         self.select_first_result(cx);
-        if finished {
+        self.edited_item_left(cx);
+        if settled {
             self.seek(cx);
             self.ask_if_locked(cx);
             if empty && !was_finished {
@@ -654,6 +722,26 @@ impl FilesTab {
         }
         cx.emit(TabEvent::Status);
         cx.notify();
+    }
+
+    /// Takes the field of a rename away when its row has gone. It would keep the keyboard, and nobody could see it.
+    fn edited_item_left(&mut self, cx: &mut Context<Self>) {
+        let (Some(renaming), Some(listing)) = (&self.renaming, &self.listing) else {
+            return;
+        };
+        let slot = renaming.slot;
+        if listing.snapshot.item(slot).is_some() {
+            return;
+        }
+        self.in_window(cx, move |tab, window, cx| {
+            if tab
+                .renaming
+                .as_ref()
+                .is_some_and(|r| r.slot == slot && !r.is_busy())
+            {
+                tab.end_rename(window, cx);
+            }
+        });
     }
 
     /// Lets go of what was going on in rows that are not there any more.
@@ -715,6 +803,7 @@ impl FilesTab {
             listing.fresh = false;
             listing.restore = None;
         }
+        self.look_ahead_soon(cx);
         cx.emit(TabEvent::Selection);
         cx.emit(TabEvent::Status);
         cx.notify();
@@ -768,6 +857,7 @@ impl FilesTab {
             self.arrivals = arrivals;
             self.icon = self.place_icon(cx);
             self.follow_drive(true, cx);
+            self.forget_loose_drives(cx);
             self.read_recent(cx);
         }
         cx.emit(TabEvent::Title);
@@ -928,7 +1018,7 @@ fn start_place(workbench: &WeakEntity<Workbench>, cx: &App) -> Location {
 }
 
 /// How a folder was shown last. Downloads is about what is new.
-fn folder_view(location: &Location, cx: &App) -> FolderView {
+pub(crate) fn folder_view(location: &Location, cx: &App) -> FolderView {
     let shared = Shared::of(cx);
     if let Some(view) = shared.services.views.get().get(location) {
         return view.clone();
@@ -1102,7 +1192,14 @@ impl TabItem for FilesTab {
             return self.page_status(cx);
         }
         let texts = match self.ready() {
-            Some(listing) => messages::status(listing, self.search.is_some(), cx),
+            Some(listing) => {
+                let mut texts = messages::status(listing, self.search.is_some(), cx);
+                if listing.check == Check::Running && self.slow == Slow::Text {
+                    let what = messages::waits_for(listing.location());
+                    texts[0] = format!("{}, still waiting for {what}\u{2026}", texts[0]).into();
+                }
+                texts
+            }
             None => Vec::new(),
         };
         let ids = ["count", "selection"];
@@ -1171,6 +1268,7 @@ impl TabItem for FilesTab {
             self.drop_old(cx);
             self.hide_tip(cx);
             self.pointer = mouse::Pointer::default();
+            self.drop_look_ahead(cx);
         }
     }
 

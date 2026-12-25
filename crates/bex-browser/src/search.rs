@@ -26,7 +26,7 @@ use gpui::{App, AppContext as _, Context, SharedString, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    listing::{Listing, Wake, next_wakes},
+    listing::{Check, Listing, Wake, next_wakes},
     messages::{Answer, Message},
     shared::Shared,
     tab::{FilesTab, view_options},
@@ -330,6 +330,8 @@ impl FilesTab {
             }
         }));
         let (here, top) = (folder.snapshot.clone(), folder.location().clone());
+        // A list from memory is still being compared with the folder.
+        let read_again = read_again || folder.check == Check::Running;
         let here = Some(here).filter(|here| !read_again && is_complete(here));
         let started = thread::Builder::new()
             .name("bex-search".into())

@@ -22,6 +22,7 @@ These are release-build targets on the test VM (4 cores, 6 GB). A change that mi
 | Idle, window visible | 0% CPU: no timers, no polling, no frames. One exception, in GPUI: see below the rules |
 | Memory, one tab on a 1,000-item folder | 60 MB working set |
 | Memory, 100,000-item folder open | 120 MB |
+| Memory, folders kept for Back, Forward and Up | About 150 bytes an item: at most 30 MB for one tab (200,000 items in 8 folders) and 60 MB for all. No watcher, no handle, no thread. The selected folder that is read ahead: one, at most 200,000 items |
 | Memory, each terminal tab | 24 bytes for each cell of its history: 24 MB when the 10,000 lines are full at 100 columns, 58 MB in a maximized window with 240. Nothing for lines that haven't come yet, and all of it back when the tab closes |
 | Open a local folder of 1,000 items: first rows painted | 50 ms from the key press |
 | Open a local folder of 100,000 items | First rows 50 ms, complete and sorted 300 ms |
@@ -368,6 +369,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-clipboard` | Platform: reads the clipboard, because the program that owns it can be slow | For the read |
 | `bex-cut-files` | Platform: after another program has changed the clipboard, waits until it stands still and looks for files that were cut. Reading at once made that program's copy fail | 0.3 s after a change, 5 s at most |
 | `bex-shell`, `bex-shell-far`, two `bex-thumbs`, two `bex-thumbs-far` | Platform, COM single-threaded apartments: icons, type names, thumbnails | From first use, asleep between requests |
+| `bex-look-ahead` | Files tab: asks once whether the selected folder is on the disk that its letter stands for, before it is read ahead | For the question |
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
 | `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation, `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |

@@ -312,6 +312,12 @@ impl Dir {
         }
     }
 
+    /// Whether the folder is being read, also when no snapshot says so yet: right after [`refresh`](Self::refresh) the
+    /// newest one is still from before.
+    pub fn is_reading(&self) -> bool {
+        self.0.listing.lock().running
+    }
+
     /// Loads the next part of a folder that is [`LoadState::Partial`]: call it when the person scrolls near the end.
     /// It shows as [`LoadState::Loading`] again until the part is there. Also goes on after [`stop`](Self::stop) and
     /// after a failure. Does nothing when there is no more, or when it is loading already, so it can be called as

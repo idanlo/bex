@@ -1,0 +1,610 @@
+//! The folders a tab has left come from memory, and the selected one is read before it is opened.
+
+use bex_core::{NameRef, backend::Caps, path::LocalPath};
+use bex_workbench::SearchScope;
+
+use super::{places::world, *};
+use crate::{kept, listing::Check};
+
+/// Files `100.txt` to `299.txt`, and a folder `sub` with something in it.
+fn many(disk: &MemBackend) {
+    disk.add_file(&at(r"C:\work\sub\inside.txt"), vec![]);
+    for index in 100..300 {
+        disk.add_file(&at(&format!(r"C:\work\{index}.txt")), vec![0; 10]);
+    }
+}
+
+impl Fixture {
+    fn goes(&mut self, place: &str) {
+        let (tab, place) = (self.tab.clone(), at(place));
+        self.cx
+            .update(|_, cx| tab.update(cx, |tab, cx| tab.go(place, None, cx)));
+        self.loaded();
+        self.compared();
+    }
+
+    /// Goes back without waiting for anything.
+    fn back(&mut self) {
+        let tab = self.tab.clone();
+        self.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| tab.navigate(NavigateTo::Back, window, cx));
+        });
+    }
+
+    /// Selects a row as an arrow key does, without letting any time pass.
+    fn choose(&mut self, row: usize) {
+        self.tab.update(&mut self.cx, |tab, cx| {
+            tab.change_selection(cx, |selection, snapshot| selection.select(snapshot, row));
+        });
+    }
+
+    /// Shift+Delete and "Delete" in the question.
+    fn delete_for_good(&mut self) {
+        let before = self.disk.calls(Op::Delete) + self.disk.calls(Op::Stat);
+        self.keys("shift-delete");
+        assert!(self.cx.debug_bounds("dialog.primary").is_some());
+        self.push("dialog.primary");
+        self.pause();
+        let after = self.disk.calls(Op::Delete) + self.disk.calls(Op::Stat);
+        assert!(after > before, "the disk was asked");
+    }
+
+    fn compared(&mut self) {
+        // Not `until`: while the waiting bar moves, the window doesn't come to rest.
+        for _ in 0..4000 {
+            self.wait(0);
+            let done = self.tab.read_with(&self.cx, |tab, _| {
+                let listing = tab.listing.as_ref();
+                listing.is_none_or(|listing| listing.check == Check::Done)
+            });
+            if done {
+                return self.settle();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the list is never compared with its folder");
+    }
+
+    fn top(&mut self) -> Pixels {
+        self.listing(|listing| listing.scroll.0.borrow().base_handle.offset().y)
+    }
+
+    /// Lets time pass while something moves on the screen, so that the window never comes to rest.
+    fn wait(&mut self, time: u64) {
+        self.cx
+            .scheduler()
+            .advance_clock(Duration::from_millis(time));
+        self.cx.run_until_parked();
+        self.cx.platform_window().simulate_scheduled_frame();
+        self.cx.run_until_parked();
+    }
+
+    fn kept(&mut self) -> Vec<String> {
+        self.tab.read_with(&self.cx, |tab, _| {
+            let kept = tab.shelf.iter();
+            kept.map(|listing| listing.location().to_string()).collect()
+        })
+    }
+
+    fn is_there(&mut self, file: &str) -> bool {
+        self.disk.stat(&at(file)).is_ok()
+    }
+
+    fn moves(&mut self, from: &str, to: &str) {
+        self.disk
+            .rename(&at(from), &at(to), false)
+            .expect("somebody renames it");
+    }
+
+    fn removes(&mut self, file: &str) {
+        self.disk.delete(&at(file)).expect("somebody deletes it");
+    }
+
+    /// Long enough for whatever an operation still has to say.
+    fn pause(&mut self) {
+        for _ in 0..100 {
+            self.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn editing(&mut self) -> bool {
+        self.tab
+            .read_with(&self.cx, |tab, _| tab.renaming.is_some())
+    }
+}
+
+#[gpui::test]
+fn back_shows_the_list_as_it_was_and_then_as_it_is(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", many);
+    f.keys("end up up up");
+    let (top, selected) = (f.top(), f.selected());
+    assert!(top < px(-1000.));
+    f.goes(r"C:\work\sub");
+    assert_eq!(f.kept(), [r"C:\work"]);
+
+    f.disk.add_file(&at(r"C:\work\000 new.txt"), vec![]);
+    f.removes(r"C:\work\150.txt");
+    f.moves(r"C:\work\160.txt", r"C:\work\zz.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    // Before anything has been read or drawn.
+    assert_eq!(f.names().len(), 201);
+    assert_eq!((f.top(), f.selected()), (top, selected.clone()));
+    assert!(f.tab.read_with(&f.cx, |tab, _| tab.ready().is_some()));
+    f.settle();
+    assert_eq!(f.top(), top, "drawing it moves nothing");
+    let row = |f: &mut Fixture| {
+        f.listing(|listing| {
+            let row = listing.snapshot.find(NameRef::new("290.txt"));
+            row.expect("it is there")
+        })
+    };
+    let before = row(&mut f);
+    let before = f.row(before).y;
+
+    gate.release();
+    f.compared();
+    let names = f.names();
+    assert_eq!(names.len(), 201);
+    assert!(names.contains(&"000 new.txt".to_owned()));
+    assert!(!names.contains(&"150.txt".to_owned()));
+    assert!(names.contains(&"zz.txt".to_owned()) && !names.contains(&"160.txt".to_owned()));
+    let after = row(&mut f);
+    let after = f.row(after).y;
+    assert!((before - after).abs() < px(0.5), "{before:?} {after:?}");
+    assert_eq!(f.selected(), selected);
+}
+
+#[gpui::test]
+fn up_and_forward_come_from_memory_too(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", many);
+    f.goes(r"C:\work\sub");
+    f.keys("end");
+    let gate = f.disk.stall(Op::List, 1);
+    let tab = f.tab.clone();
+    let navigate = |f: &mut Fixture, to| {
+        let tab = tab.clone();
+        f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.navigate(to, window, cx)));
+    };
+    navigate(&mut f, NavigateTo::Up);
+    assert_eq!(f.names().len(), 201);
+    assert_eq!(f.selected(), ["sub"], "the folder one came out of");
+    gate.release();
+    f.compared();
+    f.navigate(NavigateTo::Back);
+    f.compared();
+    let gate = f.disk.stall(Op::List, 1);
+    navigate(&mut f, NavigateTo::Forward);
+    assert_eq!(f.names().len(), 201);
+    gate.release();
+    f.compared();
+    assert_eq!(f.selected(), ["sub"]);
+}
+
+/// A folder that was made since is what Up has to select, and the old list doesn't have it.
+#[gpui::test]
+fn what_is_newer_than_the_list_is_selected_when_it_comes(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", many);
+    f.goes(r"C:\work\sub");
+    f.disk.add_file(&at(r"C:\work\later\x.txt"), vec![]);
+    f.goes(r"C:\work\later");
+    f.navigate(NavigateTo::Up);
+    f.compared();
+    assert_eq!(f.selected(), ["later"]);
+}
+
+#[gpui::test]
+fn delete_at_once_hits_only_what_is_written_there(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    assert_eq!(f.selected(), ["a.txt"]);
+    // Gone.
+    f.goes(r"C:\work\sub");
+    f.removes(r"C:\work\a.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    assert_eq!(f.selected(), ["a.txt"]);
+    f.delete_for_good();
+    gate.release();
+    f.pause();
+    for letter in 'b'..='j' {
+        let file = format!(r"C:\work\{letter}.txt");
+        assert!(f.is_there(&file), "{file}");
+    }
+}
+
+#[gpui::test]
+fn a_new_name_is_never_deleted_unseen(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.click(3, ctrl()); // a.txt and b.txt
+    f.goes(r"C:\work\sub");
+    f.moves(r"C:\work\a.txt", r"C:\work\precious.txt");
+    f.back();
+    f.compared();
+    assert_eq!(
+        f.selected(),
+        ["b.txt"],
+        "what has another name isn't selected any more"
+    );
+    // The same at once, under the old name.
+    f.click(3, Modifiers::none());
+    assert_eq!(f.selected(), ["c.txt"]);
+    f.goes(r"C:\work\sub");
+    f.moves(r"C:\work\c.txt", r"C:\work\precious 2.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    assert_eq!(f.selected(), ["c.txt"]);
+    f.delete_for_good();
+    gate.release();
+    f.pause();
+    assert!(f.is_there(r"C:\work\precious.txt"));
+    assert!(f.is_there(r"C:\work\precious 2.txt"));
+}
+
+#[gpui::test]
+fn an_edit_ends_when_its_item_is_gone(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.goes(r"C:\work\sub");
+    f.removes(r"C:\work\a.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    f.keys("f2");
+    assert!(f.editing());
+    gate.release();
+    f.compared();
+    f.settle();
+    assert!(!f.editing());
+    f.keys("down");
+    assert_eq!(f.selected().len(), 1, "the list has the keyboard again");
+}
+
+#[gpui::test]
+fn a_name_that_is_typed_goes_to_no_other_file(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.goes(r"C:\work\sub");
+    f.moves(r"C:\work\a.txt", r"C:\work\other.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    f.keys("f2 ctrl-a");
+    f.cx.simulate_input("mine.txt");
+    f.keys("enter");
+    f.pause();
+    gate.release();
+    f.pause();
+    assert!(f.is_there(r"C:\work\other.txt"));
+    assert!(!f.is_there(r"C:\work\mine.txt"));
+}
+
+/// What a drag takes along are the names on the screen when it begins.
+#[gpui::test]
+fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.click(3, ctrl());
+    f.goes(r"C:\work\sub");
+    f.moves(r"C:\work\a.txt", r"C:\work\precious.txt");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    let taken = |f: &mut Fixture| -> Vec<String> {
+        f.tab.read_with(&f.cx, |tab, cx| {
+            let sources = tab.sources(cx).into_iter();
+            sources.map(|source| source.at.to_string()).collect()
+        })
+    };
+    assert_eq!(taken(&mut f), [r"C:\work\a.txt", r"C:\work\b.txt"]);
+    gate.release();
+    f.compared();
+    assert_eq!(taken(&mut f), [r"C:\work\b.txt"]);
+}
+
+#[gpui::test]
+fn undo_while_the_list_is_corrected(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.click(2, Modifiers::none());
+    f.keys("f2 ctrl-a");
+    f.cx.simulate_input("new.txt");
+    f.keys("enter");
+    f.until("it has the new name", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        tab.renaming.is_none() && listing.snapshot.find(NameRef::new("new.txt")).is_some()
+    });
+    f.goes(r"C:\work\sub");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    f.keys("ctrl-z");
+    f.pause();
+    gate.release();
+    f.until("the old name is back", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.check == Check::Done
+            && listing.snapshot.find(NameRef::new("a.txt")).is_some()
+            && listing.snapshot.find(NameRef::new("new.txt")).is_none()
+    });
+    assert_eq!(f.names().len(), 12);
+}
+
+#[gpui::test]
+fn a_folder_that_was_removed_says_so(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work\Zoo", |disk| {
+        small(disk);
+        disk.add_file(&at(r"C:\work\Zoo\lion.txt"), vec![]);
+    });
+    f.goes(r"C:\work");
+    f.removes(r"C:\work\Zoo\lion.txt");
+    f.removes(r"C:\work\Zoo");
+    f.back();
+    f.compared();
+    let message = f.tab.read_with(&f.cx, |tab, cx| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        crate::messages::message(listing, tab.slow, None, cx).map(|message| message.text)
+    });
+    assert_eq!(
+        message.as_deref(),
+        Some("\u{201C}Zoo\u{201D} isn't here any more.")
+    );
+    assert!(f.names().is_empty() && f.selected().is_empty());
+}
+
+#[gpui::test]
+fn a_slow_server_is_waited_for_in_sight(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"\\files01\team", |disk| {
+        disk.add_file(&at(r"\\files01\team\sub\x.txt"), vec![]);
+        disk.add_file(&at(r"\\files01\team\plan.txt"), vec![]);
+    });
+    f.goes(r"\\files01\team\sub");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    assert_eq!(f.names(), ["sub", "plan.txt"]);
+    assert!(f.cx.debug_bounds("files.loading").is_none());
+    f.wait(301);
+    assert!(f.cx.debug_bounds("files.loading").is_some());
+    assert_eq!(f.names().len(), 2, "the rows stay");
+    f.wait(4800);
+    assert_eq!(
+        f.status(),
+        ["2 items, still waiting for \\\\files01\u{2026}"]
+    );
+    gate.release();
+    f.compared();
+    f.settle();
+    assert!(f.cx.debug_bounds("files.loading").is_none());
+    assert_eq!(f.status(), ["2 items"]);
+}
+
+/// What was opened, left and opened again on the way must not get into another list.
+#[gpui::test]
+fn to_and_fro_while_a_server_is_slow(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", many);
+    f.goes(r"C:\work\sub");
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    f.settle();
+    assert_eq!(f.names().len(), 201);
+    let forward = f.tab.clone();
+    f.cx.update(|window, cx| {
+        forward.update(cx, |tab, cx| tab.navigate(NavigateTo::Forward, window, cx));
+    });
+    assert_eq!(f.names(), ["inside.txt"]);
+    f.back();
+    assert_eq!(f.names().len(), 201, "it was never compared, and is kept");
+    gate.release();
+    f.compared();
+    assert_eq!(f.names().len(), 201);
+}
+
+#[gpui::test]
+fn a_search_does_not_trust_an_old_list(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.goes(r"C:\work\sub");
+    f.removes(r"C:\work\a.txt");
+    f.disk.add_file(&at(r"C:\work\a new.txt"), vec![]);
+    let gate = f.disk.stall(Op::List, 1);
+    f.back();
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.set_search_scope(SearchScope::Subfolders, window, cx);
+            tab.search(Some("a"), window, cx);
+        });
+    });
+    gate.release();
+    f.until("the search is over", |tab| {
+        let listing = tab.listing.as_ref().expect("results");
+        tab.old.is_none() && listing.tally.is_some() && listing.is_finished()
+    });
+    assert_eq!(f.names(), ["a new.txt"]);
+}
+
+#[gpui::test]
+fn a_folder_that_was_left_is_only_memory(cx: &mut TestAppContext) {
+    let (mut f, watching, drives) = world(cx, r"C:\work", "CEN", false, |disk| {
+        many(disk);
+        disk.add_file(&at(r"E:\photos\one.jpg"), vec![]);
+        disk.add_file(&at(r"N:\team\two.txt"), vec![]);
+        disk.add_dir(&at(r"C:\empty"));
+    });
+    assert!(watching.is_on(r"C:\work"));
+    f.goes(r"C:\work\sub");
+    f.pause();
+    assert!(!watching.is_on(r"C:\work") && watching.is_on(r"C:\work\sub"));
+    let reads = f.disk.calls(Op::List);
+    f.cx.scheduler().advance_clock(Duration::from_secs(90));
+    f.pause();
+    assert_eq!(f.disk.calls(Op::List), reads, "nobody reads it meanwhile");
+    f.navigate(NavigateTo::Back);
+    f.compared();
+    assert!(watching.is_on(r"C:\work"), "it is watched again");
+    assert_eq!(f.disk.calls(Op::List), reads + 1, "and read once");
+
+    f.goes(r"C:\empty");
+    f.goes(r"E:\photos");
+    f.goes(r"N:\team");
+    f.goes(r"C:\work\sub");
+    assert_eq!(
+        f.kept(),
+        [r"C:\work", r"E:\photos", r"N:\team"],
+        "not the empty one"
+    );
+    // Another stick in the same drive.
+    drives.set("CEN");
+    f.settle();
+    f.until("the stick is forgotten", |tab| {
+        tab.shelf.iter().count() == 1
+    });
+    assert_eq!(f.kept(), [r"C:\work"]);
+}
+
+#[gpui::test]
+fn all_tabs_together_keep_so_much(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.goes(r"C:\work\sub");
+    let first = f.tab.clone();
+    f.keys("ctrl-t");
+    f.tab = f.workbench.read_with(&f.cx, |workbench, _| {
+        let view = workbench.active_tab().expect("a tab").view();
+        view.downcast::<FilesTab>().expect("a files tab")
+    });
+    f.goes(r"C:\work");
+    f.goes(r"C:\work\sub");
+    let count =
+        |f: &Fixture, tab: &Entity<FilesTab>| tab.read_with(&f.cx, |tab, _| tab.shelf.items());
+    let second = f.tab.clone();
+    assert_eq!((count(&f, &first), count(&f, &second)), (12, 12));
+    f.cx.update(|_, cx| kept::trim(24, cx));
+    assert_eq!((count(&f, &first), count(&f, &second)), (12, 12));
+    f.cx.update(|_, cx| kept::trim(23, cx));
+    assert_eq!(
+        (count(&f, &first), count(&f, &second)),
+        (0, 12),
+        "what was left first goes first"
+    );
+}
+
+/// A tab in `C:\work` on the disk of the person's profile, with the folders of [`small`].
+fn at_home(
+    cx: &mut TestAppContext,
+    fill: impl FnOnce(&MemBackend),
+) -> (Fixture, super::places::Watching, super::places::Drives) {
+    let (mut f, watching, drives) = world(cx, r"C:\work", "CD", false, |disk| {
+        small(disk);
+        disk.add_file(&at(r"C:\work\Zoo\lion.txt"), vec![]);
+        fill(disk);
+    });
+    *drives.profile.lock() = LocalPath::parse(r"C:\Users\sam");
+    drives.set("CD");
+    f.settle();
+    f.pause();
+    (f, watching, drives)
+}
+
+/// Waits for the thread that looks where the folder is.
+fn read_ahead(f: &mut Fixture) -> bool {
+    for _ in 0..200 {
+        f.settle();
+        let ready = f.tab.read_with(&f.cx, |tab, _| {
+            let folder = tab.look_ahead.folder();
+            folder.is_some_and(|folder| folder.has_answer())
+        });
+        if ready {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[gpui::test]
+fn the_selected_folder_is_read_before_enter(cx: &mut TestAppContext) {
+    let (mut f, watching, _) = at_home(cx, |_| {});
+    let reads = f.disk.calls(Op::List);
+    f.choose(1);
+    assert_eq!(f.selected(), ["Zoo"]);
+    f.wait(90);
+    f.pause();
+    assert_eq!(f.disk.calls(Op::List), reads, "not before it has rested");
+    f.wait(20);
+    assert!(read_ahead(&mut f));
+    assert_eq!(f.disk.calls(Op::List), reads + 1);
+    assert!(!watching.is_on(r"C:\work\Zoo"), "nobody has opened it");
+    f.wait(60);
+    let busy = f.tab.read_with(&f.cx, |tab, _| tab.look_ahead.is_waiting());
+    assert!(!busy, "nothing goes on once it is read");
+
+    // Something came after it was read, before it was opened.
+    f.disk.add_file(&at(r"C:\work\Zoo\zebra.txt"), vec![]);
+    let gate = f.disk.stall(Op::List, 1);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| tab.go(at(r"C:\work\Zoo"), None, cx)));
+    assert_eq!(f.names(), ["lion.txt"], "at once");
+    assert!(watching.is_on(r"C:\work\Zoo"));
+    gate.release();
+    f.compared();
+    assert_eq!(f.names(), ["lion.txt", "zebra.txt"]);
+}
+
+#[gpui::test]
+fn a_held_arrow_key_reads_nothing(cx: &mut TestAppContext) {
+    let (mut f, ..) = at_home(cx, |disk| {
+        for index in 0..30 {
+            disk.add_file(&at(&format!(r"C:\work\folder {index}\x")), vec![]);
+        }
+    });
+    let reads = f.disk.calls(Op::List);
+    for row in 0..25 {
+        f.choose(row);
+        f.wait(30);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    f.pause();
+    assert_eq!(f.disk.calls(Op::List), reads);
+    f.wait(100);
+    assert!(read_ahead(&mut f));
+    assert_eq!(f.disk.calls(Op::List), reads + 1);
+    f.keys("down");
+    let left = f
+        .tab
+        .read_with(&f.cx, |tab, _| tab.look_ahead.folder().is_some());
+    assert!(!left, "the selection has moved on");
+}
+
+#[gpui::test]
+fn only_an_ordinary_folder_on_the_own_disk_is_read_ahead(cx: &mut TestAppContext) {
+    let (mut f, ..) = at_home(cx, |disk| {
+        disk.edit(&at(r"C:\work\Zoo"), |entry| {
+            entry.attrs = Attrs::DIRECTORY | Attrs::REPARSE_POINT | Attrs::LINK;
+        });
+        disk.edit(&at(r"C:\work\sub"), |entry| {
+            entry.attrs = Attrs::DIRECTORY | Attrs::CLOUD;
+        });
+        disk.add_file(&at(r"D:\other\deep\x.txt"), vec![]);
+        disk.add_file(&at(r"C:\share\deep\x.txt"), vec![]);
+    });
+    let nothing = |f: &mut Fixture, row: usize, what: &str| {
+        let reads = f.disk.calls(Op::List);
+        f.click(row, Modifiers::none());
+        f.wait(150);
+        f.pause();
+        assert_eq!(f.disk.calls(Op::List), reads, "{what}");
+    };
+    nothing(&mut f, 0, "a folder of a cloud drive");
+    nothing(&mut f, 1, "a link");
+    nothing(&mut f, 2, "a file");
+    f.goes(r"D:\other");
+    nothing(&mut f, 0, "a disk that may be asleep");
+    f.disk.set_caps(Caps {
+        remote: true,
+        ..f.disk.caps()
+    });
+    f.goes(r"C:\share");
+    nothing(&mut f, 0, "a server");
+}

@@ -83,7 +83,6 @@ pub(crate) struct Renaming {
 }
 
 impl Renaming {
-    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.busy
     }
