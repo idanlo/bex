@@ -1336,6 +1336,52 @@ mod tests {
         });
     }
 
+    /// So long that only its first 16 MB are counted by themselves, and that the bar has less space than it has lines.
+    #[gpui::test]
+    fn whoever_is_at_the_end_of_a_huge_log_stays_there(cx: &mut gpui::TestAppContext) {
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let line = "a line of a log, with some words after it to make it as long as they are\n";
+            let mut text = line.repeat(300_000);
+            let mut reading = Reading::new("", window);
+            reading.view = TextView::default();
+            let mut second = 0;
+            let mut opens = |reading: &mut Reading, text: &str| {
+                second += 1;
+                let source = Arc::new(MemSource::new(text.as_bytes()));
+                let file = Arc::new(TextFile::new(source, &text.as_bytes()[..64 << 10], None));
+                reading.file = Some(file.clone());
+                // It is drawn at every step of the counting and of the reading.
+                file.count_first(&Cancel::new(), || {
+                    reading.draws((false, true), true, second, window);
+                })
+                .unwrap();
+                loop {
+                    let (asked, _) = reading.draws((false, false), true, second, window);
+                    let top = reading.view.rows.top() as u64;
+                    let lines = asked.unwrap_or(top..top + 12);
+                    if file.line_count().1 && !file.wants(lines.clone()) {
+                        break;
+                    }
+                    if !file.count_more(&Cancel::new()).unwrap() {
+                        file.fetch(lines, &Cancel::new()).unwrap();
+                    }
+                }
+            };
+            opens(&mut reading, &text);
+            for _ in 0..3 {
+                reading.view.rows.scroll_to(f64::MAX);
+                opens(&mut reading, &text);
+            }
+            let top = reading.view.rows.top();
+            for _ in 0..3 {
+                text += &line.repeat(10);
+                opens(&mut reading, &text);
+                assert_eq!(reading.view.rows.top(), top);
+            }
+        });
+    }
+
     /// On a share only the start of a text is counted by itself. One that was broken into rows is counted to its end again.
     #[gpui::test]
     fn a_prose_on_a_share_stays_broken_while_it_grows(cx: &mut gpui::TestAppContext) {
