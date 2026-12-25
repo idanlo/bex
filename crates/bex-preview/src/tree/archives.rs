@@ -11,6 +11,7 @@ use std::{
 };
 
 use bex_core::Time;
+use parking_lot::Mutex;
 
 use super::{About, Builder, names::Legacy};
 use crate::{
@@ -36,22 +37,28 @@ struct Limits {
 impl Limits {
     /// One click must not fetch a large file over the network. Who asked for the file with "Preview anyway" gets the
     /// limits of this PC, because its source then says that it is [`Reach::Local`].
-    fn of(reach: Reach) -> Self {
+    fn of(reach: Reach, len: u64) -> Self {
         /// Nothing comes out of a zstd file before its window is full, and that is 8 MB at the highest usual level.
         const READ_FAR: u64 = 16 << 20;
+        const LONG: Duration = Duration::from_secs(5);
         match reach {
             Reach::Local => Self {
                 read: u64::MAX,
-                time: Duration::from_secs(5),
+                time: LONG,
             },
             Reach::Share => Self {
                 read: READ_FAR,
-                time: Duration::from_secs(1),
+                // All of a small file may be read, so what takes long then is this PC at unpacking it.
+                time: if len <= READ_FAR {
+                    LONG
+                } else {
+                    Duration::from_secs(1)
+                },
             },
             // Every request to a server takes its time, so with less there would often be next to nothing to see.
             Reach::Remote | Reach::CloudPlaceholder => Self {
                 read: READ_FAR,
-                time: Duration::from_secs(5),
+                time: LONG,
             },
         }
     }
@@ -78,7 +85,7 @@ impl Provider for Archives {
         (tier == Tier::Full).then_some(match req.kind {
             // A list at the end of the file.
             FileKind::Zip | FileKind::SevenZ if !far => Cost::Fast,
-            FileKind::CompressedTar if far => Cost::Heavy,
+            FileKind::Tar | FileKind::CompressedTar if far => Cost::Heavy,
             FileKind::CompressedTar
                 if req.source.reach() == Reach::Share && req.source.len() > SMALL =>
             {
@@ -94,15 +101,18 @@ impl Provider for Archives {
             FileKind::SevenZ => seven_z(req, emit),
             FileKind::Tar => {
                 let enough = Arc::new(AtomicU64::new(0));
-                let source: Arc<dyn ByteSource> = if req.source.reach() == Reach::Share {
-                    Arc::new(Rationed {
+                let limits = Limits::of(req.source.reach(), req.source.len());
+                let source: Arc<dyn ByteSource> = match req.source.reach() {
+                    Reach::Share => Arc::new(Rationed {
                         source: req.source.clone(),
-                        left: AtomicU64::new(Limits::of(Reach::Share).read),
+                        left: AtomicU64::new(limits.read),
                         enough: enough.clone(),
                         steps: Some(Steps::default()),
-                    })
-                } else {
-                    req.source.clone()
+                    }),
+                    Reach::Remote => {
+                        Arc::new(Requests::new(req.source.clone(), limits, enough.clone()))
+                    }
+                    _ => req.source.clone(),
                 };
                 let mut archive = tar::Archive::new(WindowReader::new(source, req.cancel.clone()));
                 let entries = archive.entries_with_seek()?;
@@ -166,6 +176,7 @@ fn zip(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
             size: if folder { 0 } else { entry.size() },
             packed: (!folder).then(|| entry.compressed_size()),
             modified: entry.last_modified().map_or(Time::UNKNOWN, dos_time),
+            ..About::default()
         };
         tree.add_path(&name, about);
     }
@@ -247,6 +258,7 @@ fn seven_z(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
             } else {
                 Time::UNKNOWN
             },
+            ..About::default()
         };
         tree.add_path(&file.name, about);
     }
@@ -290,6 +302,7 @@ fn tar<'a, R: Read + 'a>(
             modified: entry.header().mtime().map_or(Time::UNKNOWN, |s| {
                 Time::from_unix(i64::try_from(s).unwrap_or(0), 0)
             }),
+            ..About::default()
         };
         tree.add_path(&String::from_utf8_lossy(&entry.path_bytes()), about);
         if stop() {
@@ -396,6 +409,124 @@ impl ByteSource for Rationed {
     }
 }
 
+/// Reads the headers of a plain tar on a server that is asked for one part after the other: S3. What was fetched last is
+/// kept, and a header that is not in it costs a request.
+///
+/// Such a request brings only that header, or so much that the next ones are in it as well. A quick server gets many small
+/// requests, and no more is fetched than the headers. From one that takes longer to answer they would show fewer files
+/// within the time than large ones do within the bytes.
+struct Requests {
+    source: Arc<dyn ByteSource>,
+    limits: Limits,
+    since: Instant,
+    /// Becomes `u64::MAX` when somebody wants more than the limits allow. See [`Limited::read`].
+    enough: Arc<AtomicU64>,
+    now: Mutex<Fetched>,
+}
+
+#[derive(Default)]
+struct Fetched {
+    bytes: Vec<u8>,
+    start: u64,
+    /// Where somebody read last. From there to the next header is about one file.
+    asked: u64,
+    /// How much the last request was for.
+    most: u64,
+    /// Bytes fetched in all.
+    total: u64,
+    /// How long a request for a header takes, about.
+    answer: Duration,
+}
+
+impl Requests {
+    const HEADER: u64 = 1 << 10;
+    /// Many headers of small files at once.
+    const WIDE: u64 = 256 << 10;
+
+    fn new(source: Arc<dyn ByteSource>, limits: Limits, enough: Arc<AtomicU64>) -> Self {
+        Self {
+            source,
+            limits,
+            since: Instant::now(),
+            enough,
+            now: Mutex::default(),
+        }
+    }
+
+    /// Whether requests for one header each get further than wide ones, with a file of this size after each header: these
+    /// take the time that there is, and those the bytes.
+    fn one_by_one(&self, answer: Duration, file: u64) -> bool {
+        file > WINDOW
+            && answer.as_secs_f64() * self.limits.read as f64
+                <= file as f64 * self.limits.time.as_secs_f64()
+    }
+}
+
+impl ByteSource for Requests {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn local_path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+        if buf.is_empty() || offset >= self.len() {
+            return Ok(0);
+        }
+        let mut guard = self.now.lock();
+        let now = &mut *guard;
+        let file = offset.saturating_sub(now.asked);
+        now.asked = offset;
+        let end = now.start + now.bytes.len() as u64;
+        if !(now.start..end).contains(&offset) {
+            if now.total >= self.limits.read || self.since.elapsed() > self.limits.time {
+                self.enough.store(u64::MAX, Relaxed);
+                return Err(io::Error::other("enough"));
+            }
+            let first = now.total == 0;
+            let small = !first && offset != end && self.one_by_one(now.answer, file);
+            now.most = if small {
+                Self::HEADER
+            } else if first || offset != end {
+                Self::WIDE
+            } else {
+                // An extra header, or small files that lie next to each other.
+                (now.most * 2).min(1 << 20)
+            };
+            let most = now.most.min(self.limits.read - now.total);
+            let mut bytes = vec![0; most.min(self.len() - offset) as usize];
+            let asked = Instant::now();
+            let count = if first {
+                // The start is in memory already: the file's kind was told from it.
+                self.source.read_at(offset, &mut bytes, cancel)?
+            } else {
+                self.source.read_apart(offset, &mut bytes, cancel)?
+            };
+            if small {
+                let took = asked.elapsed();
+                now.answer = if now.answer.is_zero() {
+                    took
+                } else {
+                    (now.answer * 3 + took) / 4
+                };
+            }
+            bytes.truncate(count);
+            now.total += count as u64;
+            (now.bytes, now.start) = (bytes, offset);
+        }
+        let there = &now.bytes[(offset - now.start) as usize..];
+        let count = there.len().min(buf.len());
+        buf[..count].copy_from_slice(&there[..count]);
+        Ok(count)
+    }
+
+    fn reach(&self) -> Reach {
+        self.source.reach()
+    }
+}
+
 /// Unpacks as it is read, and says when it has done enough.
 struct Limited<R> {
     inner: R,
@@ -440,7 +571,7 @@ fn unpacker(source: &Arc<dyn ByteSource>, cancel: &Cancel) -> Result<Box<dyn Rea
 
 fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
     let count = Arc::new(AtomicU64::new(0));
-    let limits = Limits::of(req.source.reach());
+    let limits = Limits::of(req.source.reach(), req.source.len());
     let source: Arc<dyn ByteSource> = Arc::new(Rationed {
         source: req.source.clone(),
         left: AtomicU64::new(limits.read),
@@ -475,19 +606,26 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
         .map_or(&*req.name, |(name, _)| name)
         .into();
     let mut bytes = head;
-    let rest = reader.take(MOST_TEXT).read_to_end(&mut bytes);
+    let rest = (&mut reader).take(MOST_TEXT).read_to_end(&mut bytes);
+    // Whether that was all. It isn't after an error either.
+    let whole = rest.is_ok() && reader.read(&mut [0]).is_ok_and(|more| more == 0);
     if let Err(e) = rest
         && bytes.len() < 2048
     {
         return Err(nothing_yet(e, req, stop()));
     }
     req.cancel.check()?;
+    let size = whole.then_some(bytes.len() as u64);
     let kind = match FileKind::of(&name, &bytes[..bytes.len().min(4096)]) {
         kind if Texts.handles(kind) => kind,
         _ => FileKind::Unknown,
     };
     let inside = Request {
-        source: Arc::new(MemSource::new(bytes)),
+        source: Arc::new(if whole {
+            MemSource::new(bytes)
+        } else {
+            MemSource::first_part(bytes)
+        }),
         kind,
         name: name.clone(),
         ..req.clone()
@@ -496,6 +634,8 @@ fn compressed(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> 
         Err(Fail::Unsupported) => {
             let mut tree = Builder::default();
             let about = About {
+                size: size.unwrap_or(0),
+                size_unknown: size.is_none(),
                 packed: Some(req.source.len()),
                 ..About::default()
             };
@@ -761,6 +901,106 @@ mod tests {
         }
     }
 
+    /// S3 in memory, which counts the bytes it sends and takes its time for each answer.
+    fn from_s3(bytes: &Arc<[u8]>, answer: Duration) -> (Arc<dyn TreeDoc>, u64, u64) {
+        struct Slow(Away, Duration, AtomicU64);
+        impl ByteSource for Slow {
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+                std::thread::sleep(self.1);
+                self.2.fetch_add(1, Relaxed);
+                self.0.read_at(offset, buf, cancel)
+            }
+            fn reach(&self) -> Reach {
+                Reach::Remote
+            }
+        }
+        let away = Away(
+            MemSource::new(bytes.clone()),
+            Reach::Remote,
+            AtomicU64::new(0),
+        );
+        let source = Arc::new(Slow(away, answer, AtomicU64::new(0)));
+        let req = request_for(source.clone(), FileKind::Tar, "a.tar", (100, 100));
+        assert_eq!(Archives.cost(Tier::Full, &req), Some(Cost::Heavy));
+        let mut got = None;
+        Archives
+            .load(Tier::Full, &req, &mut |content| got = Some(content))
+            .unwrap();
+        let Some(Content::Tree(tree)) = got else {
+            panic!()
+        };
+        (tree, source.0.2.load(Relaxed), source.2.load(Relaxed))
+    }
+
+    #[test]
+    fn of_a_plain_tar_in_s3_only_the_headers_are_read() {
+        let bytes: Arc<[u8]> = noise_tar(300).into();
+        let (here, _) = from(Reach::Local, &bytes, "a.tar");
+        let (tree, read, requests) = from_s3(&bytes, Duration::ZERO);
+        assert_eq!(draw(&*tree), draw(&*here.unwrap()));
+        assert!(!tree.summary().cut);
+        // The first request is for a part with some headers in it.
+        assert!(read < 600 << 10 && requests <= 300, "{read} {requests}");
+
+        // Small files, which lie next to each other: many with one request.
+        let mut small = tar::Builder::new(Vec::new());
+        for i in 0..1000 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(500);
+            small
+                .append_data(&mut header, format!("{i}"), &[1; 500][..])
+                .unwrap();
+        }
+        let bytes: Arc<[u8]> = small.into_inner().unwrap().into();
+        let (tree, read, requests) = from_s3(&bytes, Duration::ZERO);
+        assert_eq!(tree.summary().files, 1000);
+        assert!(
+            read <= bytes.len() as u64 && requests < 10,
+            "{read} {requests}"
+        );
+    }
+
+    #[test]
+    fn a_slow_server_is_asked_for_more_at_once_and_never_for_too_much() {
+        let mut out = tar::Builder::new(Vec::new());
+        for i in 0..1200 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(20_000);
+            out.append_data(&mut header, format!("{i}"), &[1; 20_000][..])
+                .unwrap();
+        }
+        let bytes: Arc<[u8]> = out.into_inner().unwrap().into();
+        assert!(bytes.len() > 20 << 20);
+        let (tree, read, requests) = from_s3(&bytes, Duration::from_millis(20));
+        let all = tree.summary();
+        assert!(all.cut && all.files > 700, "{all:?}");
+        assert!(read <= 16 << 20, "{read}");
+        assert!(requests < 80, "{requests}");
+    }
+
+    #[test]
+    fn extra_headers_do_not_cut_the_list_of_a_plain_tar_in_s3() {
+        let mut out = tar::Builder::new(Vec::new());
+        for i in 0..600 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(40_000);
+            let time = [("mtime", &b"1766600000.123456"[..])];
+            out.append_pax_extensions(time).unwrap();
+            out.append_data(&mut header, format!("{i}.bin"), &[i as u8; 40_000][..])
+                .unwrap();
+        }
+        let bytes: Arc<[u8]> = out.into_inner().unwrap().into();
+        let (tree, read, _) = from_s3(&bytes, Duration::ZERO);
+        assert_eq!((tree.summary().files, tree.summary().cut), (600, false));
+        assert!(read < 600 * (4 << 10), "{read}");
+    }
+
     #[test]
     fn a_small_one_on_a_share_is_listed_in_full() {
         let bytes: Arc<[u8]> = gz(&noise_tar(20)).into();
@@ -786,10 +1026,16 @@ mod tests {
 
     #[test]
     fn limits_by_place() {
-        let here = Limits::of(Reach::Local);
-        assert_eq!((here.read, here.time), (u64::MAX, Duration::from_secs(5)));
-        let share = Limits::of(Reach::Share);
+        let (long, large) = (Duration::from_secs(5), 17 << 20);
+        let here = Limits::of(Reach::Local, large);
+        assert_eq!((here.read, here.time), (u64::MAX, long));
+        let share = Limits::of(Reach::Share, large);
         assert_eq!((share.read, share.time), (16 << 20, Duration::from_secs(1)));
+        // One that is no larger than what may be read has the time to be unpacked.
+        for small in [0, 5 << 20, 16 << 20] {
+            let share = Limits::of(Reach::Share, small);
+            assert_eq!((share.read, share.time), (16 << 20, long));
+        }
         let cost = |reach, len| {
             let source = Away(MemSource::new(vec![0; len]), reach, AtomicU64::new(0));
             let kind = FileKind::CompressedTar;
@@ -810,8 +1056,35 @@ mod tests {
         };
         let line = doc.lines(0..1)[0].clone().unwrap();
         assert_eq!(&*line.text, "2026-12-24 INFO started");
-        let doc = tree(gz(&[0; 5000]), "disk.img.gz");
-        assert_eq!(&*doc.children(None)[0].name, "disk.img");
+        assert!(!doc.is_first_part());
+        // The size is said when all of it was unpacked, and not made up when it wasn't.
+        for (size, known) in [
+            (5000, true),
+            (MOST_TEXT + 1024, true),
+            (MOST_TEXT + 1025, false),
+        ] {
+            let doc = tree(gz(&vec![0; size as usize]), "disk.img.gz");
+            let node = &doc.children(None)[0];
+            assert_eq!(&*node.name, "disk.img");
+            assert_eq!(node.size_unknown, !known, "{size}");
+            assert_eq!(node.size, if known { size } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_long_compressed_text_says_that_it_is_the_first_part() {
+        let text = "2026-12-24 08:15:00 INFO a line of an old log\n".repeat(120_000);
+        let got = load(gz(text.as_bytes()), "server.log.gz").unwrap();
+        let Some(Content::Text(doc)) = got.last() else {
+            panic!("{got:?}")
+        };
+        assert!(doc.is_first_part());
+        let (lines, complete) = doc.line_count();
+        assert!(complete && lines > 80_000 && lines < 120_000, "{lines}");
+        // No half line at the end.
+        doc.fetch(lines - 1..lines, &Cancel::new()).unwrap();
+        let last = doc.lines(lines - 1..lines)[0].clone().unwrap();
+        assert!(last.text.ends_with("an old log"), "{}", last.text);
     }
 
     #[test]

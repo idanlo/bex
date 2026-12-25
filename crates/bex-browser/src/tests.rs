@@ -215,6 +215,13 @@ impl Fixture {
         self.settle();
     }
 
+    fn act_refresh(&mut self) {
+        let tab = self.tab.clone();
+        self.cx
+            .update(|_, cx| tab.update(cx, |tab, cx| tab.refresh(cx)));
+        self.settle();
+    }
+
     fn navigate(&mut self, to: NavigateTo) {
         let tab = self.tab.clone();
         self.cx
@@ -301,6 +308,37 @@ fn a_new_folder_has_focus_but_no_selection(cx: &mut TestAppContext) {
     f.keys("down");
     assert_eq!(f.selected(), ["Zoo"]);
     assert_eq!(f.status(), ["12 items", "1 item selected"]);
+}
+
+/// The preview adds up what is selected, and asks again only when it is told to.
+#[gpui::test]
+fn another_size_of_any_selected_file_is_told(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.keys("end shift-up shift-up");
+    assert_eq!(f.selected(), ["h.txt", "i.txt", "j.txt"]);
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = told.clone();
+    let tab = f.tab.clone();
+    let _follow = f.cx.update(|_, cx| {
+        cx.subscribe(&tab, move |_, event, _| {
+            if matches!(event, bex_workbench::TabEvent::Selection) {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    // Not the one with the focus.
+    assert_eq!(f.focused(), "h.txt");
+    f.disk.add_file(&at(r"C:\work\j.txt"), vec![0; 5000]);
+    f.act_refresh();
+    f.until("the new size is here", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.selection.summary(&listing.snapshot).bytes == 7000
+    });
+    assert_eq!(told.get(), 1);
+    // Nothing is said when it is the same.
+    f.act_refresh();
+    f.loaded();
+    assert_eq!(told.get(), 1);
 }
 
 #[gpui::test]

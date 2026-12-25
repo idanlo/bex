@@ -67,18 +67,41 @@ impl std::error::Error for NotHere {}
 
 /// Bytes in memory. For tests, and for entries taken out of an archive.
 #[derive(Clone)]
-pub struct MemSource(Arc<[u8]>);
+pub struct MemSource {
+    bytes: Arc<[u8]>,
+    first_part: bool,
+}
 
 impl MemSource {
     /// A source of these bytes.
     pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self(bytes.into())
+        Self {
+            bytes: bytes.into(),
+            first_part: false,
+        }
+    }
+
+    /// The first bytes of a text that goes on. They end with the last whole line, if there is one.
+    pub(crate) fn first_part(mut bytes: Vec<u8>) -> Self {
+        // Where a letter has two bytes, the end of the line has two as well.
+        let wide = bytes.iter().take(64).any(|b| *b == 0);
+        if !wide && let Some(end) = memchr::memrchr(b'\n', &bytes) {
+            bytes.truncate(end + 1);
+        }
+        Self {
+            first_part: true,
+            ..Self::new(bytes)
+        }
     }
 }
 
 impl ByteSource for MemSource {
     fn len(&self) -> u64 {
-        self.0.len() as u64
+        self.bytes.len() as u64
+    }
+
+    fn is_first_part(&self) -> bool {
+        self.first_part
     }
 
     fn local_path(&self) -> Option<&Path> {
@@ -89,9 +112,9 @@ impl ByteSource for MemSource {
         if cancel.is_cancelled() {
             return Err(interrupted());
         }
-        let start = usize::try_from(offset).map_or(self.0.len(), |o| o.min(self.0.len()));
-        let n = buf.len().min(self.0.len() - start);
-        buf[..n].copy_from_slice(&self.0[start..start + n]);
+        let start = usize::try_from(offset).map_or(self.bytes.len(), |o| o.min(self.bytes.len()));
+        let n = buf.len().min(self.bytes.len() - start);
+        buf[..n].copy_from_slice(&self.bytes[start..start + n]);
         Ok(n)
     }
 
@@ -100,7 +123,7 @@ impl ByteSource for MemSource {
     }
 
     fn held_bytes(&self) -> usize {
-        self.0.len()
+        self.bytes.len()
     }
 }
 

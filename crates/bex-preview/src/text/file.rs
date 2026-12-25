@@ -752,6 +752,10 @@ impl TextDoc for TextFile {
         Some(Arc::new(new))
     }
 
+    fn is_first_part(&self) -> bool {
+        self.source.is_first_part()
+    }
+
     fn encoding(&self) -> Arc<str> {
         self.state.lock().index.encoding.name().into()
     }

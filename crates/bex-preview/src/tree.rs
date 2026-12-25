@@ -37,6 +37,7 @@ struct Item {
     name: Arc<str>,
     folder: bool,
     size: u64,
+    size_unknown: bool,
     packed: Option<u64>,
     modified: Time,
 }
@@ -46,6 +47,7 @@ struct Item {
 struct About {
     folder: bool,
     size: u64,
+    size_unknown: bool,
     packed: Option<u64>,
     modified: Time,
 }
@@ -67,6 +69,7 @@ impl Builder {
             name,
             folder: about.folder,
             size: about.size,
+            size_unknown: about.size_unknown,
             packed: about.packed,
             modified: about.modified,
         });
@@ -146,6 +149,7 @@ impl Builder {
                 name: item.name.clone(),
                 folder: item.folder,
                 size: item.size,
+                size_unknown: item.size_unknown,
                 packed: item.packed,
                 modified: item.modified,
                 children: 0,

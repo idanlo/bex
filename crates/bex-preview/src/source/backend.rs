@@ -227,15 +227,20 @@ pub struct BlockSource {
 }
 
 impl BlockSource {
+    /// One request.
+    fn request(&self, range: Range<u64>) -> io::Result<Box<dyn Read + Send>> {
+        let at = &self.id.location;
+        // The parts of a file come at different times. They must not be of different files.
+        Ok(match &self.id.version {
+            Some(version) => self.backend.open_version(at, version, Some(range)),
+            None => self.backend.open_read(at, Some(range)),
+        }?)
+    }
+
     /// Gets blocks that aren't kept, in one request.
     fn fetch(&self, blocks: Range<u64>, cancel: &Cancel) -> io::Result<Arc<[u8]>> {
         let range = blocks.start * BLOCK..(blocks.end * BLOCK).min(self.id.len);
-        let at = &self.id.location;
-        // The parts of a file come at different times. They must not be of different files.
-        let mut reader = match &self.id.version {
-            Some(version) => self.backend.open_version(at, version, Some(range.clone())),
-            None => self.backend.open_read(at, Some(range.clone())),
-        }?;
+        let mut reader = self.request(range.clone())?;
         let mut first = None;
         for block in blocks {
             let size = (range.end - block * BLOCK).min(BLOCK) as usize;
@@ -301,6 +306,37 @@ impl ByteSource for BlockSource {
         let count = bytes.len().saturating_sub(from).min(buf.len());
         buf[..count].copy_from_slice(&bytes[from..from + count]);
         Ok(count)
+    }
+
+    fn read_apart(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+        let end = offset.saturating_add(buf.len() as u64).min(self.id.len);
+        if offset >= end {
+            return Ok(0);
+        }
+        let buf = &mut buf[..(end - offset) as usize];
+        cancel.watch(|| {
+            let mut reader = self.request(offset..end)?;
+            let mut done = 0;
+            // To the end of the answer also when that is empty, or its connection can't be used again.
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(interrupted());
+                }
+                let mut past = [0];
+                let rest = if done < buf.len() {
+                    &mut buf[done..]
+                } else {
+                    &mut past[..]
+                };
+                match reader.read(rest) {
+                    Ok(0) if done == buf.len() => return Ok(done),
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => done = (done + n).min(buf.len()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        })
     }
 
     fn reach(&self) -> Reach {
