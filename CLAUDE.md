@@ -73,6 +73,12 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `~/.cache/bex/out/perf-kit/fast-repair-folders-back/`; the cause is not known. One engineer has it since 25 Dec (run
   `fast-2`, part `grown-text`): for anybody else in these crates it is not part of the task.
 
+- **A setting or a sort order changed in the last moment before sign-out or shutdown is lost** (`bex-app`, and whoever
+  writes the settings and the tabs; in 0.1.5 too): Bex writes its files a moment after a change and does not answer
+  Windows' end-of-session messages, so what was changed about 200 ms before them is not written. Seen on 25 Dec with the
+  messages sent by a script: lost 4 times of 4. A repair existed only on the branch of "Bex stays ready", which was
+  dropped: write the files, with a time limit, when the message comes.
+
 Whoever finds another one writes it here.
 
 ## Commands
