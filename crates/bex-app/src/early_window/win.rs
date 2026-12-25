@@ -50,7 +50,7 @@ use windows::{
 use super::{Look, Plan, Screen, plan, saved, surfaces};
 
 /// It never stands there longer than this. A start that takes so long has gone wrong somewhere, and a window that answers
-/// nothing would only make it look worse.
+/// nothing would only make it look worse. Twice as long if the real one is made by then, and not yet shown.
 const AT_MOST: Duration = Duration::from_secs(5);
 
 /// How long the message box waits for it to be gone.
@@ -551,11 +551,14 @@ impl Early {
         // SAFETY: messages of this thread, whose only window this is.
         unsafe {
             SetTimer(Some(self.0), 1, AT_MOST.as_millis() as u32, None);
+            let mut waited = false;
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 if message.hwnd == self.0 {
                     match message.message {
                         SHOWN => return Some(HWND(message.wParam.0 as *mut c_void)),
+                        // The real one is made and only has to be drawn. Without this one the screen would blink now.
+                        WM_TIMER if REAL.load(Relaxed) != 0 && !waited => waited = true,
                         NEVER | WM_TIMER => return None,
                         _ => {}
                     }

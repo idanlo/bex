@@ -32,7 +32,7 @@ Windows and the graphics driver need a moment before Bex can draw, and much long
 - It answers nothing. It has no button on the taskbar, is not in Alt+Tab and never gets the keyboard: the real window does, as soon as it is there.
 - The window doesn't grow or fade in when Bex starts. It is there at once, and what is in it comes in one step.
 - It doesn't come when the start is handed to a Bex that runs already, for a window that opens minimized or maximized by its shortcut, with a contrast theme, or when the place of last time can't be read. The window then opens as Windows opens any other.
-- It goes when the real window is shown, before the message that [no window can be opened](#when-no-window-can-be-opened), and after 5 seconds in any case.
+- It goes when the real window is shown, before the message that [no window can be opened](#when-no-window-can-be-opened), and after 5 seconds. When the real one is made by then and only has to be drawn, it waits another 5 for it.
 
 ### Response times
 
