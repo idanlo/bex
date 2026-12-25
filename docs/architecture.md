@@ -245,7 +245,11 @@ the file meanwhile, and nobody can take the mark back once the handle that set i
 that is refused and nothing has happened: "in use". Folders are not refused like that, because everybody who looks at one
 has it open. NTFS and ReFS on this PC take the name away at once, so nothing changes there. What is marked all the same,
 by somebody else or while a program holds only its attributes, is an error with `Reason::BeingDeleted`, never one about a
-permission.
+permission. That reason comes only from the status `STATUS_DELETE_PENDING`, which `disk::open_sharing` reads before
+anything else runs on the thread. Win32 has "access denied" for it and for a real lack of permission, and nothing else
+tells them apart: a guess would call a colleague's protected file deleted. A server that hides the status gets the words
+about the permission. In a delete, `bex-ops` sets `Problem::goes_later` for it and counts the item in `Outcome::going`,
+not in `skipped`.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per

@@ -135,3 +135,47 @@ fn a_folder_that_stays_empty_says_so() {
     let outcome = lab.ends(&lab.engine.start(request));
     assert_eq!((outcome.items, outcome.problems[0].emptied), (0, false));
 }
+
+/// A server has marked it, and it goes when somebody closes it. That is Bex's own delete, so it was not skipped.
+#[test]
+fn what_goes_later_was_not_skipped() {
+    let lab = filled();
+    lab.file(r"C:\x.going", "x");
+    lab.file(r"C:\team\y.going", "y");
+    lab.file(r"C:\team\z.txt", "z");
+    lab.disk.add_dir(&at(r"C:\looked at.going"));
+    let chosen = [r"C:\x.going", r"C:\team", r"C:\looked at.going"].map(at);
+    for skips_all in [false, true] {
+        let job = lab.engine.start(Request::delete(chosen.clone()));
+        let questions = lab.asks(&job);
+        assert_eq!(questions.len(), 3);
+        for question in &questions {
+            let problem = problem(question);
+            assert_eq!(problem.kind, ProblemKind::BeingDeleted);
+            assert!(problem.goes_later && !problem.can_elevate);
+        }
+        if skips_all {
+            job.skip_problems();
+        } else {
+            job.answer_many(questions.iter().map(|q| (q.id, Answer::Skip)));
+        }
+        let mut outcome = lab.ends(&job);
+        outcome.going.sort_by_key(ToString::to_string);
+        let going = [r"C:\looked at.going", r"C:\team\y.going", r"C:\x.going"].map(at);
+        assert_eq!(outcome.going, going);
+        // The folder that one of them is in stays.
+        assert_eq!((outcome.skipped, outcome.problem_count), (1, 0));
+        assert_eq!(outcome.items, u64::from(!skips_all));
+        assert!(!job.can_undo());
+    }
+
+    // To a copy it is a problem like any other: what is deleted there is somebody else's doing.
+    let job = lab
+        .engine
+        .start(Request::move_to([at(r"C:\x.going")], at(r"D:\out")));
+    let questions = lab.asks(&job);
+    assert!(!problem(&questions[0]).goes_later);
+    job.answer(questions[0].id, Answer::Skip);
+    let outcome = lab.ends(&job);
+    assert_eq!((outcome.skipped, outcome.going.len()), (1, 0));
+}

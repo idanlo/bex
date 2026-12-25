@@ -725,6 +725,7 @@ impl Shared {
                 let complete = !gave_up
                     && !outcome.cancelled
                     && outcome.skipped == 0
+                    && outcome.going.is_empty()
                     && outcome.problem_count == 0;
                 let rest = match &record {
                     _ if gave_up || complete => {
@@ -948,6 +949,7 @@ impl Inner {
                 items: progress.items_done,
                 bytes: progress.bytes_done,
                 skipped: state.skipped,
+                going: std::mem::take(&mut state.going),
                 took: state.active(),
                 problems: std::mem::take(&mut state.problems),
                 problem_count: state.problem_count,

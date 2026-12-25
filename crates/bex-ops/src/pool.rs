@@ -223,6 +223,8 @@ pub(crate) struct State {
     pub problem_count: usize,
     pub skipped: u64,
     pub skipped_bytes: u64,
+    /// See [`Outcome::going`].
+    pub going: Vec<Location>,
     /// By the number of the chosen item.
     pub results: Vec<Option<Location>>,
     pub folders: Vec<Location>,
@@ -277,6 +279,7 @@ impl State {
             problem_count: 0,
             skipped: 0,
             skipped_bytes: 0,
+            going: Vec::new(),
             results: vec![None; results],
             folders: Vec::new(),
             no_undo: None,

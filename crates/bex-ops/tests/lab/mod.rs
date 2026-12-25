@@ -57,6 +57,9 @@ pub type Afterwards = dyn FnMut(&Location) -> Result<()> + Send;
 /// Only administrators may delete what is in here.
 pub const LOCKED: &str = r"C:\locked";
 
+/// What is called like this is deleted, and goes when some program closes it.
+pub const GOING: &str = "going";
+
 impl Crowd {
     /// The connection is lost right after the first file with this name was complete.
     pub fn loses_the_answer(&self, name: &'static str) {
@@ -254,6 +257,10 @@ impl FastOps for MemFast {
 
     fn delete(&self, path: &LocalPath) -> Result<()> {
         self.may_delete(path)?;
+        if path.display().ends_with(GOING) {
+            let refused = Error::from_windows(5).with_reason(Reason::BeingDeleted);
+            return Err(refused.at(&local(path)));
+        }
         if self.0.stat(&local(path)).is_ok() {
             self.0
                 .edit(&local(path), |entry| entry.attrs.remove(Attrs::READ_ONLY));

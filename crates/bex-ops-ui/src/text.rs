@@ -250,6 +250,12 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
         };
         return format!("Couldn't {} {what}{to}", verb.plain);
     }
+    if finished && let Some(outcome) = outcome.filter(|outcome| only_going(outcome)) {
+        return match outcome.going.as_slice() {
+            [only] => will_go(only),
+            _ => format!("{what} will be deleted when they are closed"),
+        };
+    }
     if finished && outcome.is_some_and(nothing_done) {
         return format!("Skipped {what}");
     }
@@ -260,6 +266,27 @@ pub(crate) fn title(about: &About, what: &str, phase: &Phase, outcome: Option<&O
 /// Whether every item was skipped: then nothing was copied, and nothing may say so.
 pub(crate) fn nothing_done(outcome: &Outcome) -> bool {
     outcome.items == 0 && outcome.skipped > 0
+}
+
+/// Whether all that was to be deleted waits for the programs that have it open.
+pub(crate) fn only_going(outcome: &Outcome) -> bool {
+    outcome.items == 0 && outcome.skipped == 0 && !outcome.going.is_empty()
+}
+
+fn will_go(item: &Location) -> String {
+    format!("{} will be deleted when it is closed", quoted(item))
+}
+
+/// The same behind what was done.
+fn and_will_go(outcome: &Outcome, words: &Words) -> String {
+    match outcome.going.as_slice() {
+        [] => String::new(),
+        [only] => format!(". {}.", will_go(only)),
+        all => format!(
+            ". {} will be deleted when they are closed.",
+            items(all.len() as u64, words)
+        ),
+    }
 }
 
 /// Whether the Recycle Bin took nothing of a delete, and the person has said that it may go for good.
@@ -275,8 +302,10 @@ fn is_all_gone(about: &About, outcome: &Outcome) -> bool {
 pub(crate) fn what_was_done(about: &About, outcome: &Outcome, words: &Words) -> Option<String> {
     let deletes = matches!(about.kind, JobKind::Delete | JobKind::Recycle)
         && about.direction == Direction::Forward;
-    (about.items > usize::from(!deletes) && outcome.items > 0 && outcome.skipped > 0)
-        .then(|| items(outcome.items, words))
+    (about.items > usize::from(!deletes)
+        && outcome.items > 0
+        && (outcome.skipped > 0 || !outcome.going.is_empty()))
+    .then(|| items(outcome.items, words))
 }
 
 /// What an undo takes back of an operation that was stopped: of 5 chosen items 1 was copied. The title of the operation
@@ -394,6 +423,10 @@ pub(crate) fn notice(
         Direction::Undo => undone_except(about.kind, stays, words),
         Direction::Redo => String::new(),
     };
+    let limits = match (only_going(outcome), and_will_go(outcome, words)) {
+        (false, more) if !more.is_empty() => and_then(limits, &more),
+        _ => limits,
+    };
     if let Some(text) = damaged(about, outcome, words) {
         return Some(and_then(text, &limits));
     }
@@ -429,7 +462,7 @@ pub(crate) fn notice(
     if nothing_done(outcome) {
         let skipped = items(outcome.skipped, words);
         return Some(match about.direction {
-            Direction::Forward => format!("Skipped {skipped}"),
+            Direction::Forward => format!("Skipped {skipped}{limits}"),
             Direction::Undo => format!("Nothing was undone, skipped {skipped}"),
             Direction::Redo => format!("Nothing was redone, skipped {skipped}"),
         });
@@ -593,6 +626,10 @@ fn finished(
         0 => String::new(),
         skipped => format!(", {} skipped", words.number(skipped)),
     };
+    let going = match outcome.going.len() as u64 {
+        0 => String::new(),
+        going => format!(", {} still open", words.number(going)),
+    };
     let limits = match (about.direction, self::stays(outcome)) {
         // What was moved goes back, and only what it replaced is gone.
         (Direction::Forward, stays @ 1..)
@@ -622,7 +659,7 @@ fn finished(
         }
         _ => String::new(),
     };
-    format!("{amount} in {}{skipped}{limits}", took(outcome.took))
+    format!("{amount} in {}{skipped}{going}{limits}", took(outcome.took))
 }
 
 /// "0.4 seconds", "12 seconds", "3 minutes".
@@ -1148,6 +1185,7 @@ mod tests {
             needs: 0,
             can_elevate: false,
             emptied: false,
+            goes_later: false,
         }
     }
 
@@ -1558,6 +1596,48 @@ mod tests {
             Some("Deleted 2 items permanently, skipped 1")
         );
         assert_eq!(what_was_done(&delete, &done(3, 0), &words), None);
+    }
+
+    /// A program holds it in a way that Bex can't see beforehand. It is deleted, so nothing may say that it was skipped.
+    #[test]
+    fn what_goes_when_it_is_closed_was_not_skipped() {
+        let words = words();
+        let say = |chosen: usize, outcome: &Outcome| {
+            let delete = about(JobKind::Delete, chosen, None);
+            let what =
+                what_was_done(&delete, outcome, &words).unwrap_or_else(|| what(&delete, &words));
+            (
+                notice(&delete, &what, 0, outcome, &words).unwrap(),
+                title(&delete, &what, &Phase::Finished, Some(outcome)),
+                finished(&delete, 0, Progress::default(), Some(outcome), &words),
+            )
+        };
+        let outcome = |items: u64, skipped: u64, going: &[&str]| Outcome {
+            skipped,
+            going: going
+                .iter()
+                .map(|name| at(&format!(r"S:\hold\{name}")))
+                .collect(),
+            undo: Undoable::No,
+            ..done(items, 0)
+        };
+        let one = "“a.txt” will be deleted when it is closed";
+        let (notice, title, line) = say(1, &outcome(0, 0, &["a.txt"]));
+        assert_eq!((&*notice, &*title), (one, one));
+        assert_eq!(line, "0 items in 0.4 seconds, 1 still open");
+        let (notice, title, _) = say(2, &outcome(0, 0, &["a.txt", "b.txt"]));
+        let two = "2 items will be deleted when they are closed";
+        assert_eq!((&*notice, &*title), (two, two));
+        let (notice, title, line) = say(10, &outcome(8, 1, &["a.txt"]));
+        assert_eq!(
+            notice,
+            format!("Deleted 8 items permanently, skipped 1. {one}.")
+        );
+        assert_eq!(title, "Deleted 8 items permanently");
+        assert_eq!(line, "8 items in 0.4 seconds, 1 skipped, 1 still open");
+        // The folder it is in stays, and that is skipped.
+        let (notice, ..) = say(1, &outcome(0, 1, &["a.txt"]));
+        assert_eq!(notice, format!("Skipped 1 item. {one}."));
     }
 
     #[test]

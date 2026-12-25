@@ -139,7 +139,11 @@ impl Flyout {
             Phase::Finished if row.has_problems() => {
                 Icon::new(IconName::Warning).color(colors.system_fill_color_caution)
             }
-            Phase::Finished if !row.outcome.as_ref().is_some_and(text::nothing_done) => {
+            Phase::Finished
+                if !(row.outcome.as_ref()).is_some_and(|outcome| {
+                    text::nothing_done(outcome) || text::only_going(outcome)
+                }) =>
+            {
                 Icon::new(IconName::Done)
             }
             _ => Icon::new(kind_icon(row.about.kind)),

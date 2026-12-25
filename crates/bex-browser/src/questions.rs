@@ -87,6 +87,7 @@ fn ask_problem(
         | ProblemKind::IntoItself
         | ProblemKind::WholeDrive
         | ProblemKind::Link => ("Skip", Answer::Skip),
+        ProblemKind::BeingDeleted if problem.goes_later => ("OK", Answer::Skip),
         ProblemKind::BeingDeleted if !problem.target_is_going() => ("Skip", Answer::Skip),
         _ => ("Try again", Answer::TryAgain),
     };
