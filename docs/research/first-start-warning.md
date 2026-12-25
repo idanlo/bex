@@ -736,8 +736,9 @@ An earlier try at the first case had the blue window at 22 s and was cut off by 
 came back 6 s before Bex appeared, and about 10 s of its 54 are the late click. Pictures, outside the repository:
 `shots/start/first-start/1-smartscreen-and-defender-scan-notice.jpg` and `2-after-run-nothing-for-the-rest.jpg`.
 
-**The same again, with Run pressed at once [F].** Every start from a fresh process, one run each, on a Mac that was busier than
-before (load 20 to 58), so the short times are longer than they would be on a quiet one. Seconds until the blue window, and until
+**The same again, with Run pressed at once [F].** One run each unless it says two, with `smartscreen.exe` ended
+before each start. The starts came from a new process each time, except the rows "Internet" and "Three names". The Mac was busier
+than before (load 20 to 58), so the short times are longer than they would be on a quiet one. Seconds until the blue window, and until
 Bex's window:
 
 | Network | First start: blue window | Bex | Second start: blue window | Bex |
