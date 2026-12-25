@@ -72,7 +72,7 @@ mod zone;
 pub use archives::{ArchiveInfo, Archives};
 pub use create::{CreateOptions, Created, zip_name};
 pub use error::is_damaged;
-pub use format::{Codec, Format};
+pub use format::{Codec, Format, folder_name};
 pub use names::Encoding;
 pub use options::{Answers, Ask, Conflict, ExtractOptions, Layout, Resolution, Summary};
 pub use problem::{Problem, Why};

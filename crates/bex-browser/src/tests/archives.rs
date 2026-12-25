@@ -98,6 +98,24 @@ fn an_archive_in_an_archive_starts_beside_the_outer_one() {
     assert_eq!(folder("s3://a/b.zip"), None);
 }
 
+/// The menu says which folder there will be.
+#[gpui::test]
+fn the_menu_names_the_folder_that_is_made(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let mut f = Fixture::with_archive(cx, real.path(), "t70.tar.gz", NOVEMBER);
+    f.click(0, Modifiers::none());
+    let workbench = f.workbench.clone();
+    let name = f.cx.update(|window, cx| {
+        let scope = workbench.read(cx).command_scope(window, cx);
+        crate::commands::extract_name(&scope, cx)
+    });
+    assert_eq!(name, "Extract to “t70\\”");
+    f.act(|tab, window, cx| tab.extract(Into::Folder, window, cx));
+    let job = f.last_job();
+    assert_eq!(f.ends(&job).items, 2);
+    assert!(real.path().join("t70").join("summary.csv").exists());
+}
+
 /// Somebody has worked on an extracted file, and extracts again.
 #[gpui::test]
 fn work_in_an_extracted_file_is_not_replaced(cx: &mut TestAppContext) {

@@ -25,7 +25,10 @@ use bex_platform::{Drive, KnownFolder, Places, Registration, Secret, VolumeInfo,
 use proptest::prelude::*;
 
 use crate::{
-    format::tests::{CODECS, pack},
+    format::{
+        folder_name,
+        tests::{CODECS, pack},
+    },
     sevenz::tests::{pack as pack_7z, pack_with as pack_7z_with},
     zip::tests::{Raw, RawEntry},
     *,
@@ -327,6 +330,27 @@ fn times_come_along() {
             let metadata = fs::metadata(bench.temp.path().join(path)).unwrap();
             let modified = Time::from(metadata.modified().unwrap());
             assert_eq!(modified.unix_seconds(), Some(WHEN as i64), "{name} {path}");
+        }
+    }
+}
+
+/// The folder is the one that the menu names, whatever the ending.
+#[test]
+fn a_packed_tar_goes_to_a_folder_without_either_ending() {
+    let tar = tar_of(&[("a.txt", vec![1]), ("b.txt", vec![2])]);
+    for (codec, ends) in CODECS.into_iter().zip([
+        [".tar.gz", ".tgz", ".TAR.GZ"],
+        [".tar.bz2", ".tbz2", ".Tar.Bz2"],
+        [".tar.xz", ".txz", ".TXZ"],
+        [".tar.zst", ".tzst", ".tar.ZST"],
+    ]) {
+        for end in ends {
+            let bench = Bench::new();
+            let name = format!("t70{end}");
+            assert_eq!(folder_name(&name), "t70");
+            bench.extract(&bench.archive(&name, &pack(codec, &tar)), Layout::Folder);
+            let files = bench.files("out");
+            assert!(files.contains_key("t70/a.txt"), "{name} {files:?}");
         }
     }
 }
