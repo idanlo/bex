@@ -103,9 +103,7 @@ impl PagesView {
             px_box,
             if one_each { room } else { Size::default() },
         );
-        let is_it =
-            |other: &Weak<dyn PagedDoc>| std::ptr::addr_eq(other.as_ptr(), Arc::as_ptr(doc));
-        if self.laid_out == Some(key) && self.laid_out_for.as_ref().is_some_and(is_it) {
+        if self.laid_out == Some(key) && is_of(&self.laid_out_for, doc) {
             return ScrollPane::view(room, self.widest).height;
         }
         let same_zoom = self
@@ -150,6 +148,12 @@ impl PagesView {
         }
         view
     }
+}
+
+/// Whether something that was made for `known` is for this document.
+pub(super) fn is_of(known: &Option<Weak<dyn PagedDoc>>, doc: &Arc<dyn PagedDoc>) -> bool {
+    let is_it = |known: &Weak<dyn PagedDoc>| std::ptr::addr_eq(known.as_ptr(), Arc::as_ptr(doc));
+    known.as_ref().is_some_and(is_it)
 }
 
 /// Draws the pages in a place as large as `room`.
