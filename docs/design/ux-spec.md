@@ -28,7 +28,7 @@ From top to bottom: tab strip with caption buttons, navigation row (Back, Forwar
 
 Windows and the graphics driver need a moment before Bex can draw, and much longer after the PC was switched on. Until then the empty window is there: the frame, the strip for the tabs, and the plain surfaces of the panes, with nothing on them.
 
-- It stands where the real window will be: the same place, size, monitor and maximized state, light or dark, with Mica or the plain colour. The person sees one window that fills.
+- It stands where the real window will be: the same place, size, monitor and maximized state, light or dark, with the plain grey that Windows shows for the first moment of Mica, or the plain colour without it. The person sees one window that fills.
 - It answers nothing. It has no button on the taskbar, is not in Alt+Tab and never gets the keyboard: the real window does, as soon as it is there.
 - The window doesn't grow or fade in when Bex starts. It is there at once, and what is in it comes in one step.
 - It doesn't come when the start is handed to a Bex that runs already, for a window that opens minimized or maximized by its shortcut, with a contrast theme, or when the place of last time can't be read. The window then opens as Windows opens any other.

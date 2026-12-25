@@ -10,7 +10,7 @@
 
 use bex_settings::{DataFolder, Document as _, Settings, State, TabPosition, WindowState};
 use bex_ui::{AccentRamp, Colors, Sizes, ThemeChoice, ThemeMode, metrics};
-use gpui::{Bounds, DevicePixels, Hsla, Pixels, Size, point, px, size};
+use gpui::{Bounds, DevicePixels, Hsla, Pixels, Size, point, px, rgb, size};
 use serde::de::DeserializeOwned;
 
 #[cfg(windows)]
@@ -61,7 +61,8 @@ struct Plan {
     /// Where its visible frame goes. For a maximized one that is its place when it is made smaller again.
     frame: Bounds<DevicePixels>,
     scale: f32,
-    maximized: bool,
+    /// The place it fills when it is maximized.
+    maximized: Option<Bounds<DevicePixels>>,
     /// What the person has chosen. `System` is asked for later.
     theme: ThemeChoice,
     /// The person wants no Mica, whatever Windows can draw.
@@ -89,7 +90,7 @@ fn plan(settings: &Settings, state: &State, screens: &[Screen]) -> Option<Plan> 
             if on(screen) == 0 || on(screen) != most {
                 return None;
             }
-            (frame, screen.scale, maximized)
+            (frame, screen.scale, maximized.then_some(screen.work))
         }
         None => {
             let screen = screens.iter().find(|screen| screen.is_main)?;
@@ -98,7 +99,7 @@ fn plan(settings: &Settings, state: &State, screens: &[Screen]) -> Option<Plan> 
             let middle = Bounds::centered_at(work.center(), usual);
             let origin = point(middle.left().max(work.left()), middle.top().max(work.top()));
             let frame = Bounds::new(origin, usual).to_device_pixels(screen.scale);
-            (frame, screen.scale, false)
+            (frame, screen.scale, None)
         }
     };
     let width = |saved: Option<f32>, usual: Pixels, least: Pixels, most: Pixels| {
@@ -170,8 +171,26 @@ fn area(bounds: Bounds<DevicePixels>) -> i64 {
     i64::from(bounds.size.width.0.max(0)) * i64::from(bounds.size.height.0.max(0))
 }
 
-/// What is painted into a client area of this size, from the back to the front. Without Mica the first one covers
-/// everything.
+/// What stands behind the tabs in the first picture of the real window.
+///
+/// Windows begins every Mica with a plain grey, the one of a window that is not in front, and lets the wallpaper's
+/// colours in over 0.2 s (seen on 24H2). So the early window has that grey and no Mica: with it, the title bar would go
+/// from the wallpaper's colours back to grey as the real window comes.
+fn backdrop(look: Look, colors: &Colors) -> Hsla {
+    match look {
+        Look { mica: false, .. } => colors.solid_background_fill_color_base_alt,
+        Look {
+            mode: ThemeMode::Light,
+            ..
+        } => rgb(0xE8E8E8).into(),
+        Look {
+            mode: ThemeMode::Dark,
+            ..
+        } => rgb(0x202020).into(),
+    }
+}
+
+/// What is painted into a client area of this size, from the back to the front. The first one covers everything.
 fn surfaces(
     plan: &Plan,
     client: Size<DevicePixels>,
@@ -192,12 +211,11 @@ fn surfaces(
         point(left, top),
         size(whole.size.width - left, metrics::NAVROW_HEIGHT),
     );
-    let mut all = Vec::new();
-    if !look.mica {
-        all.push((whole, colors.solid_background_fill_color_base_alt));
-    }
-    all.push((row, colors.layer_on_mica_base_alt_fill_color_default));
-    all.push((from(left, below), colors.surface_chrome));
+    let mut all = vec![
+        (whole, backdrop(look, &colors)),
+        (row, colors.layer_on_mica_base_alt_fill_color_default),
+        (from(left, below), colors.surface_chrome),
+    ];
     if plan.files {
         let has_navigation = whole.size.width - left >= metrics::BREAKPOINT_NAVPANE;
         let beside = if has_navigation {
@@ -317,12 +335,13 @@ mod tests {
         let there = |state: &State| plan(&settings, state, &screens()).expect("a place");
         let on_main = there(&state(100., 60., 1000., 700.));
         assert_eq!(on_main.frame, physical(150, 90, 1500, 1050));
-        assert_eq!((on_main.scale, on_main.maximized), (1.5, false));
+        assert_eq!((on_main.scale, on_main.maximized), (1.5, None));
         let mut left = state(-1800., 20., 900., 600.);
         left.windows[1].maximized = true;
         let left = there(&left);
         assert_eq!(left.frame, physical(-1800, 20, 900, 600));
-        assert_eq!((left.scale, left.maximized), (1., true));
+        let work = physical(-1920, 0, 1920, 1032);
+        assert_eq!((left.scale, left.maximized), (1., Some(work)));
     }
 
     #[test]
@@ -334,7 +353,7 @@ mod tests {
         let none = state(0., 0., 0., 0.);
         for state in [State::default(), gone, odd, none] {
             let plan = plan(&settings, &state, &screens()).expect("a place");
-            assert_eq!((plan.frame, plan.maximized), (middle, false));
+            assert_eq!((plan.frame, plan.maximized), (middle, None));
         }
         // A window is no larger than its screen.
         let small = [Screen {
@@ -388,10 +407,12 @@ mod tests {
             mica: true,
         };
         let colors = Colors::new(ThemeMode::Dark, &AccentRamp::default());
+        let whole = physical(0, 0, 1500, 1050);
         let on_mica = surfaces(&plan, client, look);
         assert_eq!(
             on_mica,
             [
+                (whole, rgb(0x202020).into()),
                 (
                     physical(0, 60, 1500, 66),
                     colors.layer_on_mica_base_alt_fill_color_default
@@ -400,27 +421,18 @@ mod tests {
                 (physical(372, 186, 1128, 828), colors.surface_content),
             ]
         );
-        let painted = surfaces(
-            &plan,
-            client,
-            Look {
-                mica: false,
-                ..look
-            },
-        );
-        assert_eq!(
-            painted[0],
-            (
-                physical(0, 0, 1500, 1050),
-                colors.solid_background_fill_color_base_alt
-            ),
-            "nobody sees through it without Mica"
-        );
-        assert_eq!(painted[1..], on_mica);
+        let solid = Look {
+            mica: false,
+            ..look
+        };
+        let painted = surfaces(&plan, client, solid);
+        let own = colors.solid_background_fill_color_base_alt;
+        assert_eq!(painted[0], (whole, own), "its own colour without Mica");
+        assert_eq!(painted[1..], on_mica[1..]);
         plan.side_tabs = Some(px(200.));
         let side = surfaces(&plan, client, look);
-        assert_eq!(side[0].0, physical(300, 0, 1200, 66));
-        assert_eq!(side[1].0, physical(300, 66, 1200, 984));
+        assert_eq!(side[1].0, physical(300, 0, 1200, 66));
+        assert_eq!(side[2].0, physical(300, 66, 1200, 984));
 
         // A tab that has no list.
         state.windows[1].tabs = vec![TabState {
@@ -429,6 +441,6 @@ mod tests {
             data: serde_json::Value::Null,
         }];
         let other = super::plan(&settings, &state, &screens()).expect("a place");
-        assert_eq!(surfaces(&other, client, look).len(), 2);
+        assert_eq!(surfaces(&other, client, look).len(), 3);
     }
 }

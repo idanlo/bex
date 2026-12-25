@@ -1,5 +1,5 @@
-//! The window itself, in plain Win32: nothing here is newer than Windows 10, and what only Windows 11 draws is asked for
-//! as GPUI does it.
+//! The window itself, in plain Win32: nothing here is newer than Windows 10, and the rounded corners of Windows 11 are
+//! only asked for.
 
 use std::{
     cell::Cell,
@@ -18,18 +18,16 @@ use windows::{
         Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TABBEDWINDOW, DWMWA_CLOAK,
-                DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE,
-                DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-                DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmFlush, DwmGetWindowAttribute,
-                DwmSetWindowAttribute,
+                DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
+                DwmGetWindowAttribute, DwmSetWindowAttribute,
             },
             Gdi::{
-                AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BLENDFUNCTION,
+                AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
                 CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
                 EnumDisplayMonitors, GdiAlphaBlend, GdiFlush, GetDC, GetMonitorInfoW, HDC,
-                HMONITOR, MONITORINFO, PatBlt, ReleaseDC, SelectObject,
+                HMONITOR, MONITORINFO, ReleaseDC, SelectObject,
             },
         },
         System::{
@@ -39,7 +37,6 @@ use windows::{
         },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
-            Controls::MARGINS,
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::*,
         },
@@ -127,6 +124,9 @@ pub fn follow(cx: &mut App) {
         window.on_next_frame(move |_, cx| {
             // GPUI draws and shows the window right after this, and only then are other tasks run.
             cx.spawn(async move |_| {
+                // The real one covers it already. While both can be seen, so can both shadows, one on the other. Its own
+                // thread may take a moment to destroy it.
+                set(hwnd(early), DWMWA_CLOAK, BOOL::from(true)).ok();
                 // SAFETY: only numbers are sent. A window that is gone is an error.
                 let told = unsafe {
                     PostMessageW(Some(hwnd(early)), SHOWN, WPARAM(real.0 as usize), LPARAM(0))
@@ -201,7 +201,7 @@ fn stand_in(folder: &DataFolder) -> Result<Option<String>> {
     }
     let since = process::age();
     let real = window.wait();
-    let same = real.is_none_or(|real| window.give_way_to(real));
+    let same = real.is_none_or(|real| window.stands_like(real));
     let until = process::age();
     drop(window);
     if let Some(real) = real {
@@ -390,7 +390,7 @@ impl Early {
                 bottom: to.y.0 + border.bottom - visible,
             }
         };
-        let style = if plan.maximized {
+        let style = if plan.maximized.is_some() {
             STYLE | WS_MAXIMIZE
         } else {
             STYLE
@@ -434,24 +434,15 @@ impl Early {
         set(window.0, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND).ok();
         let visible = get::<u32>(window.0, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS).ok();
         TOP.set(visible.unwrap_or(0) as i32);
-        if look.mica {
-            // GDI writes no alpha, so what is painted with it is see-through in a sheet of glass.
-            let everywhere = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            // SAFETY: Windows reads the margins during the call.
-            unsafe { DwmExtendFrameIntoClientArea(window.0, &everywhere)? };
-            let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TABBEDWINDOW;
-            set(window.0, DWMWA_SYSTEMBACKDROP_TYPE, backdrop)?;
-        }
-        let at = place(visible.unwrap_or(1) as i32);
-        let place = if plan.maximized {
-            SWP_NOMOVE | SWP_NOSIZE
-        } else {
-            SET_WINDOW_POS_FLAGS(0)
+        let at = match plan.maximized {
+            None => place(visible.unwrap_or(1) as i32),
+            // Windows maximizes a tool window over the taskbar too.
+            Some(work) => RECT {
+                left: work.left().0 + border.left,
+                top: work.top().0 + border.left,
+                right: work.right().0 + border.right,
+                bottom: work.bottom().0 + border.bottom,
+            },
         };
         // SAFETY: a window of this thread. This one call shows it, and not `ShowWindow`: the first of those in a process
         // belongs to the real one.
@@ -463,9 +454,9 @@ impl Early {
                 at.top,
                 at.right - at.left,
                 at.bottom - at.top,
-                place | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             )?;
-            // The real one opens in front. Without this the frame and Mica would have the colours of one that isn't.
+            // The real one opens in front. Without this the frame would have the colours of one that isn't.
             SendMessageW(window.0, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
         }
         Ok(window)
@@ -484,7 +475,7 @@ impl Early {
         unsafe {
             let target = GetDC(Some(self.0));
             let source = CreateCompatibleDC(Some(target));
-            let done = fill(target, source, client, &surfaces(plan, size, look));
+            let done = fill(target, source, &surfaces(plan, size, look));
             // What is painted has to have arrived before anybody sees the window.
             let _ = GdiFlush();
             let _ = DeleteDC(source);
@@ -513,26 +504,8 @@ impl Early {
         None
     }
 
-    /// Waits until the real window has been drawn on top of this one. Returns whether the two stand in the same place.
-    fn give_way_to(&self, real: HWND) -> bool {
-        // SAFETY: a window that is gone is an error, and nothing is pointed to.
-        unsafe {
-            // Windows may have opened the real one behind the program that the person works in.
-            SetWindowPos(
-                self.0,
-                Some(real),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-            .ok();
-            // The next picture of the screen may have been begun already. The one after it has the real window.
-            for _ in 0..2 {
-                DwmFlush().ok();
-            }
-        }
+    /// Whether the two stand in the same place.
+    fn stands_like(&self, real: HWND) -> bool {
         let frame = |window| get::<RECT>(window, DWMWA_EXTENDED_FRAME_BOUNDS).ok();
         frame(self.0) == frame(real)
     }
@@ -542,12 +515,7 @@ impl Early {
 ///
 /// # Safety
 /// Both have to be alive, and `source` must have nothing of anybody else's selected.
-unsafe fn fill(
-    target: HDC,
-    source: HDC,
-    client: RECT,
-    surfaces: &[(Bounds<DevicePixels>, Hsla)],
-) -> Result<()> {
+unsafe fn fill(target: HDC, source: HDC, surfaces: &[(Bounds<DevicePixels>, Hsla)]) -> Result<()> {
     let one_pixel = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -577,7 +545,6 @@ unsafe fn fill(
             0,
         )?;
         let before = SelectObject(source, bitmap.into());
-        let _ = PatBlt(target, 0, 0, client.right, client.bottom, BLACKNESS);
         let mut done = Ok(());
         for (at, color) in surfaces {
             let color = color.to_rgb();
