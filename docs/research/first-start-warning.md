@@ -766,9 +766,11 @@ Reasoned, not seen:
 - 1.5 + 10.6 = 12 s fits the "5 to 12 seconds" that this project wrote until 0.1.5. That is a sum, not an observation.
 - With another antivirus Defender's part should not apply, but that program may have a wait of its own.
 
-**A quick test:** `Test-NetConnection wdcp.microsoft.com -Port 443` in PowerShell. "Name resolution … failed" at once: the waits
-should be small. About 20 seconds: this PC has the problem. The name is found and the connection fails quickly: that is the
-row "Refused" of table C, where the waits stayed. `docs/testing/windows-10.md`, steps 39 to 46, has the longer test.
+**A quick test:** `Test-NetConnection wdcp.microsoft.com -Port 443` in PowerShell. "Name resolution of … failed" at once: the waits
+should be small. "TCP connect to … failed" after 20 to 30 seconds: this PC has the problem. The same words within a few
+seconds: that is the row "Refused" of table C, where the waits stayed. What the command says was looked at on one of the test
+PCs, on a very busy Mac: under a second for a name that does not exist, 26 s for an address that never answers, and 6 s for
+a refused connection. What it means for the waits is our conclusion from table C. `docs/testing/windows-10.md`, steps 39 to 46, has the longer test.
 
 ### What was not tried
 

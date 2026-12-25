@@ -232,9 +232,10 @@ and for a file that is not unblocked about 10 seconds plus the blue window with 
 neither a managed PC nor Windows 10. Each new version of Bex is a new file, so its first start waits again.
 
 **A quick test** shows whether a PC without internet has these waits. Open PowerShell and run
-`Test-NetConnection wdcp.microsoft.com -Port 443`. If it says at once that the name can't be resolved, the waits should be
-small (we conclude that from our tests). If it takes about 20 seconds, expect them. If it finds the name and still says
-`TcpTestSucceeded : False` after a short time, expect them too: in our test a refused connection did not shorten the wait.
+`Test-NetConnection wdcp.microsoft.com -Port 443`. If it says at once "Name resolution of wdcp.microsoft.com failed", the
+waits should be small (we conclude that from our tests). If it takes 20 to 30 seconds to say "TCP connect to … failed",
+expect them. If it says that within a few seconds, expect them too: in our test a refused connection did not shorten the
+wait.
 
 **If the browser holds it back.** Bex is not signed yet, so Edge says "bex.exe isn't commonly downloaded. Make sure you
 trust bex.exe before you open it." and shows no button. Move the mouse over that message and click the three dots, then
