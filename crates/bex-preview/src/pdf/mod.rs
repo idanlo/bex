@@ -168,7 +168,14 @@ impl PdfDoc {
     ) -> Result<Self, Fail> {
         let len = source.len();
         let whole = most_in_memory(source.reach());
-        if len > whole {
+        // The system reads such a file twice from end to end before it refuses it, so on a share it isn't asked.
+        let cut = len > whole && source.reach() == Reach::Share && !has_end(&*source, cancel)?;
+        if cut {
+            log::info!("pdf: the end of this file is missing");
+            if len > SECOND_LOOK_SHARE {
+                return Err(Fail::TooLarge(len));
+            }
+        } else if len > whole {
             match Self::open_with_system(source.clone(), password, cancel) {
                 // The system can't open every file, and what it says about those isn't always right. On a share it may
                 // still be worth reading the file.
@@ -350,6 +357,16 @@ fn most_in_memory(reach: Reach) -> u64 {
         Reach::Share => IN_MEMORY_SHARE,
         Reach::Local | Reach::CloudPlaceholder => IN_MEMORY,
     }
+}
+
+/// Whether the file ends as a PDF does, with the place of its list of objects. One that was cut off while it was copied
+/// doesn't.
+fn has_end(source: &dyn ByteSource, cancel: &Cancel) -> Result<bool, Fail> {
+    /// Readers look for it in the last 1,024 bytes. Some programs leave more behind it.
+    const TAIL: u64 = 16 << 10;
+    const WORD: &[u8] = b"startxref";
+    let tail = source.read_up_to(source.len().saturating_sub(TAIL), TAIL as usize, cancel)?;
+    Ok(tail.windows(WORD.len()).any(|word| word == WORD))
 }
 
 /// Whether a file on a share is read whole for hayro after the system refused it, or what is said instead. `readable` fails
