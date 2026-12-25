@@ -2,7 +2,8 @@
 //!
 //! A preview keeps its file open while more of it may be needed: the next page, the next rows. It shares everything, so
 //! the file can be renamed and deleted meanwhile. Windows still refuses to put another file in its place, and to rename
-//! the folder around it, for as long as there is any handle. A server may know no way around that. So whoever keeps such
+//! the folder around it, for as long as there is any handle. A server may know no way around that, and only marks a file
+//! as deleted until the last handle is closed: it stays in the list. So whoever keeps such
 //! a file open [`register`]s it, and an operation that was refused runs once more inside [`give_way`].
 //!
 //! Nothing of this costs an operation anything that isn't refused.

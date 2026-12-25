@@ -45,7 +45,7 @@ use windows::{
 use super::{bin_folder::BinFolder, error, file_ops, pcwstr, places, text};
 use crate::{
     AdminTask, DriveKind, Owner, Recyclable, RecycleBin, Recycled, fast_ops::FastOps,
-    refusal::Refusal,
+    give_way::give_way, refusal::Refusal,
 };
 
 /// The recycle bins of the drives of this computer.
@@ -327,7 +327,17 @@ impl Bins {
             }
             _ => {
                 volume.holds = None;
-                in_apartment(|| recycle_by_shell(item, job))?
+                let step = || in_apartment(|| recycle_by_shell(item, job));
+                step().or_else(|e| match e.kind() {
+                    // A folder can't be moved while a preview of ours has something in it open.
+                    ErrorKind::AccessDenied | ErrorKind::InUse => {
+                        give_way(|was_open| match was_open {
+                            true => step().map_err(|_| e),
+                            false => Err(e),
+                        })
+                    }
+                    _ => Err(e),
+                })?
             }
         };
         volume.ours += size.bytes;

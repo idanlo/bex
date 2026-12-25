@@ -128,11 +128,17 @@ impl FastOps for WindowsFileOps {
         copy: &LocalPath,
         job: &JobCtl,
     ) -> Result<()> {
-        let file = open(
+        let file = match open(
             path,
             DELETE.0 | FILE_READ_ATTRIBUTES.0,
             FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
+        ) {
+            // This is another try, and the one before has deleted it.
+            Err(e) if e.kind() == ErrorKind::AccessDenied && is_going(path) => {
+                return until_gone(path);
+            }
+            file => file?,
+        };
         // With the right to date it: a second handle would cost each file that goes to a server more round trips.
         let look = |access| open(copy, access, FILE_FLAG_OPEN_REPARSE_POINT);
         let copied = look(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
@@ -172,7 +178,12 @@ impl FastOps for WindowsFileOps {
             }
         }
         // By the same handle, so there is no moment in between.
-        delete_open(&file, path, true)
+        let marked = delete_open(&file, path, true)?;
+        drop(file);
+        match marked {
+            Marked::Gone => Ok(()),
+            Marked::WhenClosed => until_gone(path),
+        }
     }
 
     fn keeps_streams(&self, folder: &LocalPath) -> Result<bool> {
@@ -787,21 +798,81 @@ fn set_raw<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Resul
     .map_err(error)
 }
 
-/// Deletes a file, a link or an empty folder, by handle: one way for all three, and links are never followed.
+/// Deletes a file, a link or an empty folder, by handle: one way for all three, and links are never followed. When it
+/// says that it is done, the name is gone. Bex's own previews are never the reason that it isn't.
 pub fn delete(path: &LocalPath, also_read_only: bool) -> Result<()> {
     if path.is_root() {
         return Err(Error::unsupported());
     }
-    let file = open(
-        path,
-        DELETE.0 | FILE_READ_ATTRIBUTES.0,
-        FILE_FLAG_OPEN_REPARSE_POINT,
-    )?;
-    delete_open(&file, path, also_read_only)
+    let step = || {
+        let file = open(
+            path,
+            DELETE.0 | FILE_READ_ATTRIBUTES.0,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        delete_open(&file, path, also_read_only)
+    };
+    let marked = match step() {
+        Err(e) if e.kind() == ErrorKind::AccessDenied && is_going(path) => Marked::WhenClosed,
+        Err(e)
+            if matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse)
+                && e.reason().is_none() =>
+        {
+            give_way(|was_open| match was_open {
+                true => step().map_err(|_| e),
+                false => Err(e),
+            })?
+        }
+        done => done?,
+    };
+    match marked {
+        Marked::Gone => Ok(()),
+        Marked::WhenClosed => until_gone(path),
+    }
 }
 
-/// Deletes what is open. `path` is where it is.
-fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<()> {
+/// What Windows means by "deleted".
+enum Marked {
+    /// The name goes with the handle that deleted it.
+    Gone,
+    /// It goes when nobody has it open any more. Until then it is in every listing, and nobody can open it.
+    WhenClosed,
+}
+
+/// Whether it is deleted already and only waits for somebody who has it open. Windows says "access denied" to everybody
+/// who asks for it, which is no matter of permission where the person may put something into the folder.
+fn is_going(path: &LocalPath) -> bool {
+    open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)
+        .is_err_and(|e| e.kind() == ErrorKind::AccessDenied)
+        && may_create_in(path)
+}
+
+/// Sees to it that something is gone that was deleted where that waits for the last who has it open. If that is a
+/// preview of ours, it closes the file. Anybody else gets a second: a scanner or the listing of another program needs
+/// no more. After that it is in use, and that is what the person has to hear.
+fn until_gone(path: &LocalPath) -> Result<()> {
+    let is_there = || match open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT) {
+        Ok(_) => true,
+        Err(e) => matches!(e.kind(), ErrorKind::AccessDenied | ErrorKind::InUse),
+    };
+    let goes_within = |waits: &[u64]| {
+        waits.iter().any(|wait| {
+            std::thread::sleep(Duration::from_millis(*wait));
+            !is_there()
+        })
+    };
+    // A connection to a server closes a file a moment after we did.
+    if !is_there()
+        || give_way(|was_open| was_open && goes_within(&[0, 20, 100]))
+        || goes_within(&[20, 80, 200, 300, 400])
+    {
+        return Ok(());
+    }
+    Err(Error::from_windows(ERROR_SHARING_VIOLATION.0))
+}
+
+/// Marks what is open as deleted. `path` is where it is. The caller closes it, and then sees to what is left to do.
+fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Result<Marked> {
     // POSIX: the name is gone at once, even if somebody still reads the file. Without it, the folder around it could
     // not be deleted until they stop.
     let mut flags = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0;
@@ -813,7 +884,11 @@ fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Re
     };
     let modern = set(file, FileDispositionInfoEx, &info);
     let refused = match modern {
-        Ok(()) => return Ok(()),
+        // No server is known to do this. One that says so and only means the other way is not believed.
+        Ok(()) if places::drive_kind(&path.root()) == DriveKind::Network => {
+            return Ok(Marked::WhenClosed);
+        }
+        Ok(()) => return Ok(Marked::Gone),
         // FAT, and servers that don't know the call.
         Err(e) if matches!(e.code(), Some(1 | 50 | 87 | 124)) => {
             let about = attributes(file)?.0;
@@ -823,7 +898,7 @@ fn delete_open(file: &OwnedHandle, path: &LocalPath, also_read_only: bool) -> Re
             }
             let info = FILE_DISPOSITION_INFO { DeleteFile: true };
             match set(file, FileDispositionInfo, &info) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(Marked::WhenClosed),
                 Err(e) => {
                     if read_only && also_read_only {
                         let _ = set_read_only(path, true);
@@ -1583,6 +1658,44 @@ mod tests {
         assert!(looker.0.lock().is_some());
         rename(&new, &old, true).unwrap();
         assert_eq!(text(&t.at("old.txt")).as_deref(), Some("new"));
+
+        // Deleted means gone, by both ways that lead here.
+        let names = || fs::read_dir(t.0.path()).unwrap().count();
+        let looker = Looker::at(&old);
+        delete(&old, false).unwrap();
+        assert!(looker.0.lock().is_none());
+        assert_eq!(names(), 0);
+        let (from, copy) = (t.file("from.txt", "x"), t.at("copy.txt"));
+        copy_of(&from, &copy, false).unwrap();
+        let from = share("from.txt");
+        let _looker = Looker::at(&from);
+        original(&from, &entry(&from), &copy).unwrap();
+        assert_eq!(names(), 1);
+
+        // Somebody else who has it open keeps it there, and then it isn't done. Once they close it, it is.
+        let held = share("copy.txt");
+        let open = File::open(held.to_path_buf()).unwrap();
+        for _ in 0..2 {
+            let refused = delete(&held, false).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::InUse);
+            assert_eq!(names(), 1);
+        }
+        drop(open);
+        let gone = delete(&held, false).map_err(|e| e.kind());
+        assert!(matches!(gone, Ok(()) | Err(ErrorKind::NotFound)));
+        assert_eq!(names(), 0);
+    }
+
+    #[test]
+    fn a_preview_does_not_keep_what_is_deleted() {
+        let _alone = crate::give_way::ALONE.lock();
+        let t = Temp::new();
+        fs::create_dir(t.at("folder").to_path_buf()).unwrap();
+        let file = t.file(r"folder\a.txt", "a");
+        let _looker = Looker::at(&file);
+        delete(&file, false).unwrap();
+        delete(&t.at("folder"), false).unwrap();
+        assert_eq!(fs::read_dir(t.0.path()).unwrap().count(), 0);
     }
 
     #[test]

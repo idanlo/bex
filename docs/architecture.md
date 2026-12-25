@@ -234,7 +234,10 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 Windows from putting another file in its place and from renaming the folder around it, and the answer reads like a
 missing permission. Whoever keeps a file open to read more of it later, as the sources of a preview do, registers it.
 `FastOps::rename`, which also ends every copy, and the extraction ask all of them to close only when Windows has
-refused, and try again before one is opened anew. A new kind of source that keeps a file open has to register too.
+refused, and try again before one is opened anew. `FastOps::delete` does so where a server would keep the name until the
+last handle is closed, and says "in use", not "done", if somebody else still has it open after a second. Other people
+can't ask, so a preview also closes its file by itself when nothing has been read for three seconds, and opens it again
+on the next read (`bex-preview`, `source/quiet.rs`: one thread that sleeps until then and ends). A new kind of source that keeps a file open has to register too.
 
 COM threads are Bex's own and named: `bex-shell` for icons and names, `bex-shell-far` for icons of items on network
 drives, two `bex-thumbs` and two `bex-thumbs-far` in the same way, one `bex-menu` per context menu, one `bex-open` per

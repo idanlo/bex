@@ -16,7 +16,10 @@ use bex_core::{Attrs, Backend, Backends, Entry, Location};
 use bex_platform::give_way::{GivesWay, register};
 use parking_lot::Mutex;
 
-use super::{FileSource, for_read, interrupted};
+use super::{
+    FileSource, LastRead, for_read, interrupted,
+    quiet::{QUIET, Rests, watch},
+};
 use crate::api::{ByteSource, Cancel, Fail, Identity, Reach};
 
 /// Opens the bytes of one listed item. Blocks.
@@ -53,7 +56,11 @@ pub fn open(
         // An archive has to unpack everything before the part that is asked for, so asking for parts again and again
         // would never end.
         Location::Archive { .. } => {
-            let kept = Arc::default();
+            let kept = Arc::new(Spooled {
+                state: Mutex::default(),
+                held: AtomicUsize::new(0),
+                last_read: LastRead::now(),
+            });
             register(&kept);
             Arc::new(SpoolSource {
                 backend,
@@ -310,11 +317,11 @@ pub struct SpoolSource {
     kept: Arc<Spooled>,
 }
 
-#[derive(Default)]
 struct Spooled {
     state: Mutex<Spool>,
     /// Bytes in `state`, for whoever can't wait until a read is done.
     held: AtomicUsize,
+    last_read: LastRead,
 }
 
 impl Spooled {
@@ -341,11 +348,30 @@ impl GivesWay for Spooled {
     }
 }
 
+impl Rests for Spooled {
+    /// The archive is open for as long as the file in it has not been read to its end. Where that is far, reading on
+    /// begins anew: an archive on a share that nobody else can replace would be worse.
+    fn rest(&self, now: Instant) -> Option<Instant> {
+        let Some(mut state) = self.state.try_lock() else {
+            return Some(now + QUIET);
+        };
+        let at = self.last_read.rests_at();
+        if state.reader.is_some() && at > now {
+            return Some(at);
+        }
+        state.watched = false;
+        self.release(&mut state);
+        None
+    }
+}
+
 #[derive(Default)]
 struct Spool {
     reader: Option<Box<dyn Read + Send>>,
     bytes: Vec<u8>,
     ended: bool,
+    /// Whether [`quiet`](super::quiet) will ask it to [`rest`](Rests::rest).
+    watched: bool,
 }
 
 /// The most that is unpacked into memory for one preview.
@@ -374,6 +400,7 @@ impl ByteSource for SpoolSource {
             reader,
             bytes,
             ended,
+            watched,
         } = &mut *state;
         while (bytes.len() as u64) < end && !*ended {
             if cancel.is_cancelled() {
@@ -381,6 +408,9 @@ impl ByteSource for SpoolSource {
             }
             if reader.is_none() {
                 *reader = Some(cancel.watch(|| self.backend.open_read(&self.at, None))?);
+                if !std::mem::replace(watched, true) {
+                    watch(&self.kept);
+                }
             }
             let Some(reader) = reader else { break };
             let start = bytes.len();
@@ -400,6 +430,7 @@ impl ByteSource for SpoolSource {
             bytes.shrink_to_fit(); // it grew by doubling
             self.kept.held.store(bytes.capacity(), Relaxed);
         }
+        self.kept.last_read.touch();
         let from = (offset as usize).min(bytes.len());
         let count = (bytes.len() - from).min(buf.len());
         buf[..count].copy_from_slice(&bytes[from..from + count]);
@@ -568,6 +599,34 @@ mod tests {
         assert!(source.held_bytes() >= 499_990);
         source.release();
         assert_eq!(source.read_up_to(10, 5, &cancel).unwrap(), content[10..15]);
+    }
+
+    #[test]
+    fn an_archive_is_closed_when_nobody_reads_on() {
+        let at = place(r"C:\a.zip\inner.bin");
+        let content = bytes(500_000);
+        let (store, _) = remote(&at, &content);
+        let kept = Arc::new(Spooled {
+            state: Mutex::default(),
+            held: AtomicUsize::new(0),
+            last_read: LastRead::now(),
+        });
+        let source = SpoolSource {
+            backend: Arc::new(store.clone()),
+            at,
+            len: content.len() as u64,
+            reach: Reach::Remote,
+            kept: kept.clone(),
+        };
+        let read = || source.read_up_to(100, 10, &Cancel::new()).unwrap();
+        for opened in 1..3 {
+            assert_eq!(read(), content[100..110]);
+            assert_eq!(store.calls(Op::OpenRead), opened);
+            assert!(kept.rest(Instant::now()).is_some());
+            assert!(kept.state.lock().reader.is_some());
+            assert!(kept.rest(Instant::now() + QUIET).is_none());
+            assert!(kept.state.lock().reader.is_none());
+        }
     }
 
     #[test]
