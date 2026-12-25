@@ -493,3 +493,111 @@ fn hidden_items_are_read_when_they_are_asked_for(cx: &mut TestAppContext) {
     show(&mut f, false);
     f.until_results(&FOUND);
 }
+
+impl Fixture {
+    /// Searches for `rep`, and then for `repo` with names that are compared with the disk. Its reading waits at the
+    /// gate.
+    fn comparing(&mut self) -> bex_core::testing::Gate {
+        self.type_into_box("rep");
+        self.until_results(&FOUND);
+        std::thread::sleep(Duration::from_millis(1100));
+        let gate = self.disk.stall(Op::List, 1);
+        self.cx.simulate_input("o");
+        gate.wait();
+        self.until_shown(&FOUND);
+        gate
+    }
+
+    fn until_shown(&mut self, names: &[&str]) {
+        for _ in 0..4000 {
+            self.frames();
+            if self.shown_names() == names {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("{:?} never becomes {names:?}", self.shown_names());
+    }
+
+    /// As a job of Bex tells it when it is done.
+    fn bex_changes(&mut self, changes: Vec<Change>) {
+        let sub = at(r"C:\work\sub");
+        self.tab.read_with(&self.cx, |tab, _| {
+            tab.changed_in(std::slice::from_ref(&sub));
+            for listing in tab.listings() {
+                listing.dir.apply_in(&sub, changes.clone());
+            }
+        });
+    }
+
+    fn bex_renames(&mut self, from: &str, to: &str) {
+        let sub = at(r"C:\work\sub");
+        let place = |name: &str| sub.child(name, Kind::File).expect("a name");
+        self.disk
+            .rename(&place(from), &place(to), false)
+            .expect("renamed");
+        let to = self.disk.stat(&place(to)).expect("it is there");
+        let from = from.into();
+        self.bex_changes(vec![Change::Renamed { from, to }]);
+    }
+}
+
+#[gpui::test]
+fn a_result_renamed_while_it_is_compared_is_there_once(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", reports);
+    let gate = f.comparing();
+    f.bex_renames("old report.txt", "new report.txt");
+    let now = [FOUND[0], FOUND[1], "new report.txt"];
+    f.until_shown(&now);
+    drop(gate);
+    f.until_results(&now);
+    std::thread::sleep(Duration::from_millis(50));
+    f.until_results(&now);
+}
+
+#[gpui::test]
+fn a_name_that_nobody_would_find_stays_until_the_next_letter(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", reports);
+    let gate = f.comparing();
+    f.bex_renames("old report.txt", "x.txt");
+    let now = [FOUND[0], FOUND[1], "x.txt"];
+    f.until_shown(&now);
+    drop(gate);
+    f.until_results(&now);
+    std::thread::sleep(Duration::from_millis(50));
+    f.until_results(&now);
+    f.cx.simulate_input("r");
+    f.until_results(&FOUND[..2]);
+}
+
+#[gpui::test]
+fn an_undo_while_names_are_compared_is_seen(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", reports);
+    let sub = at(r"C:\work\sub");
+    // A rename, and what an undo says of itself.
+    let gate = f.comparing();
+    f.bex_renames("old report.txt", "new report.txt");
+    f.until_shown(&[FOUND[0], FOUND[1], "new report.txt"]);
+    let old = at(r"C:\work\sub\old report.txt");
+    f.disk
+        .rename(&at(r"C:\work\sub\new report.txt"), &old, false)
+        .expect("undone");
+    f.tab.read_with(&f.cx, |tab, cx| {
+        tab.changed_in(std::slice::from_ref(&sub));
+        tab.find_again(std::slice::from_ref(&sub), cx);
+    });
+    drop(gate);
+    f.until_results(&FOUND);
+    f.press_keys("ctrl-f escape escape");
+
+    // Deleted and brought back.
+    let gate = f.comparing();
+    f.disk.delete(&old).expect("deleted");
+    f.bex_changes(vec![Change::Removed("old report.txt".into(), None)]);
+    f.until_shown(&FOUND[..2]);
+    f.disk.add_file(&old, vec![]);
+    f.tab
+        .read_with(&f.cx, |tab, _| tab.changed_in(std::slice::from_ref(&sub)));
+    drop(gate);
+    f.until_results(&FOUND);
+}

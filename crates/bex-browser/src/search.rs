@@ -4,7 +4,7 @@
 mod walk;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     sync::{
@@ -60,6 +60,8 @@ pub(crate) struct Search {
     before: Option<Walk>,
     /// Bex has changed something since the walk began.
     outdated: Cell<bool>,
+    /// The folders in which Bex has changed something while the present word was still looked for.
+    changed: RefCell<Vec<Location>>,
     /// Lets go of the names when nobody has typed for a while.
     forget: Option<Task<()>>,
 }
@@ -92,6 +94,7 @@ impl Search {
             walk: None,
             before: None,
             outdated: Cell::new(false),
+            changed: RefCell::default(),
             forget: None,
         }
     }
@@ -250,6 +253,26 @@ impl FilesTab {
         behind.or(self.listing.as_ref())
     }
 
+    /// Bex has changed something in these folders. A search that is still running may have read them before that, or have
+    /// told what an undo has changed back by now. So it looks at them again when it is done.
+    pub(crate) fn changed_in(&self, folders: &[Location]) {
+        let running = self.listing.as_ref().is_some_and(|l| !l.is_finished());
+        if let Some(search) = self.results.as_ref().filter(|_| running) {
+            search.changed.borrow_mut().extend_from_slice(folders);
+        }
+    }
+
+    /// Looks again at what has changed while it was looking.
+    fn look_at_the_changed(&self, cx: &App) {
+        let finished = self.listing.as_ref().is_some_and(Listing::is_finished);
+        if let Some(search) = self.results.as_ref().filter(|_| finished) {
+            let mut folders = search.changed.take();
+            let mut known = HashSet::new();
+            folders.retain(|folder| known.insert(folder.folder_key()));
+            self.find_again(&folders, cx);
+        }
+    }
+
     /// An undo has changed something in these folders. What it has put back is a result again, if it was one, and what it
     /// has taken away is none any more: nobody watches all the folders that results are in.
     pub(crate) fn find_again(&self, folders: &[Location], cx: &App) {
@@ -273,22 +296,23 @@ impl FilesTab {
         cx.background_spawn(async move {
             let (mut found, mut plain) = (Vec::new(), Vec::new());
             for folder in folders {
-                let mut here = Vec::new();
+                // A result can have been given a name that nobody would find.
+                let (mut here, mut names) = (Vec::new(), HashSet::new());
                 let listed = backends.for_location(&folder).and_then(|backend| {
                     backend.list(&folder, &cancel, &mut |mut entries| {
-                        entries.retain(|entry| {
-                            let fits = matcher.fit(entry.name.as_ref(), &mut plain).is_some();
-                            fits && !options.hides(entry.attrs)
-                        });
+                        entries.retain(|entry| !options.hides(entry.attrs));
+                        names.extend(entries.iter().map(|entry| entry.name.clone()));
+                        entries
+                            .retain(|entry| matcher.fit(entry.name.as_ref(), &mut plain).is_some());
                         here.append(&mut entries);
                         ControlFlow::Continue(())
                     })
                 });
-                let all = listed.is_ok();
+                let names = listed.is_ok().then_some(names);
                 if let Err(error) = listed {
                     log::debug!("not looked through again: {error}");
                 }
-                found.push((folder, here, all));
+                found.push((folder, here, names));
             }
             let Some(dir) = dir.upgrade().filter(|_| !cancel.is_cancelled()) else {
                 return;
@@ -298,10 +322,9 @@ impl FilesTab {
             let there: HashSet<String> = slots
                 .filter_map(|&slot| Some(shown.location_of(slot)?.to_key()))
                 .collect();
-            for (folder, mut here, all) in found {
-                if all {
+            for (folder, mut here, names) in found {
+                if let Some(names) = names {
                     // Undoing a rename takes a name away, and so does undoing a copy.
-                    let names: HashSet<_> = here.iter().map(|entry| &entry.name).collect();
                     let key = folder.folder_key();
                     let slots = shown.slots().iter();
                     let gone = slots.filter_map(|&slot| {
@@ -436,6 +459,7 @@ impl FilesTab {
                         tab.old_results_arrived();
                         tab.arrived(cx);
                         tab.names_settled();
+                        tab.look_at_the_changed(cx);
                         cx.emit(TabEvent::Search);
                     }
                 });
@@ -444,6 +468,7 @@ impl FilesTab {
                 }
             }
         }));
+        search.changed.take(); // it reads everything after those changes
         let (here, top) = (folder.snapshot.clone(), folder.location().clone());
         let here = Some(here).filter(|here| !read_again && is_complete(here));
         let (names, before) = search.names(read_again, &options.clone(), || {

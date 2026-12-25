@@ -25,10 +25,17 @@ pub(super) const MEMORY: usize = 96 << 20;
 /// Before the folders below are read on a server. Somebody who types a word and somebody who only passes the box cost it
 /// the same otherwise.
 const SERVER_WAIT: Duration = Duration::from_millis(150);
-/// Folders that are read at the same time on a server: they only wait.
+/// The most folders that are read at the same time on a server. It begins with as many as on a disk of this PC.
 const SERVER_READERS: usize = 12;
+/// A server that takes this long to say what is first in a folder keeps those who read waiting, and more of them at the
+/// same time are quicker. One that is quick is held up by them, and so are the letters that are typed.
+const SLOW: Duration = Duration::from_millis(5);
+/// By so many the slow answers must outnumber the others.
+const SLOW_ANSWERS: usize = 4;
 /// What a folder that waits to be read takes, about.
 const WAITING_FOLDER: usize = 160;
+/// Parts or folders that are copied under the lock at once. Those who read wait for it, and so does the window.
+const MANY: usize = 2048;
 /// Rows that are handed over together, of a folder that is known already.
 const TOGETHER: usize = 4096;
 
@@ -127,7 +134,8 @@ pub(super) struct Reading {
     options: ViewOptions,
     limit: usize,
     cancel: Cancel,
-    backend: OnceLock<(Arc<dyn Backend>, usize)>,
+    /// And whether it is on a server.
+    backend: OnceLock<(Arc<dyn Backend>, bool)>,
     state: Mutex<State>,
     /// There are folders to read, or none any more.
     folders: Condvar,
@@ -147,6 +155,10 @@ struct State {
     busy: usize,
     /// Threads that read, or that prepare it.
     threads: usize,
+    /// As many of them as there should be.
+    readers: usize,
+    /// How many more answers of a server were slow than not.
+    slow: usize,
     /// Nobody wants more for now: the word has as many results as anybody looks through.
     rests: bool,
     /// It has reached its limit, and keeps nothing more.
@@ -289,8 +301,9 @@ impl Reading {
     fn begin(self: &Arc<Self>, backends: &Backends, here: Option<Arc<Snapshot>>) {
         let mut buffer = Vec::new();
         match self.prepare(backends, here, &mut buffer) {
-            Ok(readers) => {
-                _ = self.backend.set(readers);
+            Ok(backend) => {
+                self.state.lock().readers = local_readers();
+                _ = self.backend.set(backend);
                 self.go_on();
                 self.read_all();
             }
@@ -310,7 +323,7 @@ impl Reading {
         backends: &Backends,
         here: Option<Arc<Snapshot>>,
         buffer: &mut Vec<u64>,
-    ) -> Result<(Arc<dyn Backend>, usize)> {
+    ) -> Result<(Arc<dyn Backend>, bool)> {
         if let Some(here) = &here {
             for from in (0..here.len()).step_by(TOGETHER) {
                 let rows = here.rows(from..(from + TOGETHER).min(here.len()));
@@ -323,7 +336,7 @@ impl Reading {
         // For an archive this opens the file.
         let backend = backends.for_location(&self.top)?;
         if here.is_none() {
-            let below = self.read(&*backend, &self.top, buffer)?;
+            let below = self.read(&*backend, &self.top, buffer, &mut || {})?;
             self.state.lock().waiting.extend(below);
         }
         let known = here.and_then(|here| here.caps());
@@ -336,24 +349,24 @@ impl Reading {
             {}
         }
         self.cancel.check()?;
-        let readers = match remote {
-            true => SERVER_READERS,
-            false => local_readers(),
-        };
-        Ok((backend, readers))
+        Ok((backend, remote))
     }
 
     /// Starts as many threads as are missing. Also after it has rested.
     pub fn go_on(self: &Arc<Self>) {
         let mut state = self.state.lock();
         state.rests = false;
-        let Some(&(_, readers)) = self.backend.get() else {
+        if self.backend.get().is_none() {
             return; // the first thread is not so far, or has failed
-        };
+        }
+        self.fill_up(&mut state);
+    }
+
+    fn fill_up(self: &Arc<Self>, state: &mut State) {
         if state.full || self.cancel.is_cancelled() || state.waiting.is_empty() {
             return;
         }
-        while state.threads < readers {
+        while state.threads < state.readers {
             let reader = self.clone();
             let started = thread::Builder::new()
                 .name("bex-search".into())
@@ -370,11 +383,23 @@ impl Reading {
         }
     }
 
+    /// More threads for a server that lets them wait.
+    fn answered(self: &Arc<Self>, state: &mut State, after: Duration) {
+        if after < SLOW {
+            state.slow = state.slow.saturating_sub(1);
+        } else if state.slow < SLOW_ANSWERS {
+            state.slow += 1;
+        } else if state.readers < SERVER_READERS && !state.rests {
+            state.readers += 1;
+            self.fill_up(state);
+        }
+    }
+
     /// Reads folders until none is left. What is near comes first.
-    fn read_all(&self) {
+    fn read_all(self: &Arc<Self>) {
         let mut buffer = Vec::new();
         let mut state = self.state.lock();
-        while let Some((backend, _)) = self.backend.get() {
+        while let Some((backend, remote)) = self.backend.get() {
             if self.cancel.is_cancelled() || state.rests || state.full {
                 break;
             }
@@ -387,7 +412,10 @@ impl Reading {
             };
             state.busy += 1;
             drop(state);
-            let below = self.read(&**backend, &folder, &mut buffer);
+            let (since, mut after) = (Instant::now(), None);
+            let mut answers = || _ = after.get_or_insert_with(|| since.elapsed());
+            let below = self.read(&**backend, &folder, &mut buffer, &mut answers);
+            answers();
             state = self.state.lock();
             state.busy -= 1;
             match below {
@@ -397,6 +425,9 @@ impl Reading {
                     log::debug!("not searched: {error}");
                     state.unread += 1;
                 }
+            }
+            if let Some(after) = after.filter(|_| *remote) {
+                self.answered(&mut state, after);
             }
             self.folders.notify_all();
         }
@@ -409,16 +440,18 @@ impl Reading {
         self.names.notify_all();
     }
 
-    /// Reads one folder and keeps what is in it. Returns the folders in it.
+    /// Reads one folder and keeps what is in it. Returns the folders in it. `answers` is called with every part of it.
     fn read(
         &self,
         backend: &dyn Backend,
         folder: &Arc<Location>,
         buffer: &mut Vec<u64>,
+        answers: &mut dyn FnMut(),
     ) -> Result<Vec<Arc<Location>>> {
         let (mut below, mut any) = (Vec::new(), false);
         let listed = backend.list_with(folder, buffer, &self.cancel, &mut |entries| {
             any = true;
+            answers();
             match self.keep(folder, entries) {
                 Some(more) => below.extend(more),
                 None => return ControlFlow::Break(()),
@@ -464,8 +497,6 @@ impl Reading {
 
     /// The parts behind the first `at`, as soon as there are any. `None` when no more will come, or `is_over` says so.
     pub fn next(&self, at: usize, is_over: impl Fn() -> bool) -> Option<Vec<Arc<Part>>> {
-        /// Copying the list of them must not hold up those who read.
-        const MANY: usize = 2048;
         let mut state = self.state.lock();
         let ends = || self.cancel.is_cancelled() || is_over();
         while state.parts.len() <= at && state.threads > 0 && !ends() {
@@ -504,22 +535,48 @@ impl Reading {
 
     /// What it has not kept. `None` if that is nothing.
     pub fn left(&self) -> Option<Rest> {
-        let state = self.state.lock();
-        let (backend, readers) = self.backend.get()?;
-        if !state.full {
-            return None;
+        let (backend, _) = self.backend.get()?;
+        let (cut, readers) = {
+            let state = self.state.lock();
+            if !state.full {
+                return None;
+            }
+            (state.cut.clone(), state.readers)
+        };
+        // At its limit it keeps nothing more, and nobody is reading. So the lists stay as they are between two of these.
+        let mut folders = VecDeque::new();
+        loop {
+            let state = self.state.lock();
+            let from = folders.len().min(state.waiting.len());
+            let to = (from + MANY).min(state.waiting.len());
+            if from == to {
+                break;
+            }
+            folders.extend(state.waiting.range(from..to).cloned());
         }
         let mut known: HashMap<Arc<Location>, HashSet<Name>> = HashMap::new();
-        for part in &state.parts {
-            if state.cut.iter().any(|cut| Arc::ptr_eq(cut, &part.folder)) {
-                let names = part.items().map(|(name, _)| name.to_name());
-                known.entry(part.folder.clone()).or_default().extend(names);
+        let mut at = 0;
+        loop {
+            let parts = {
+                let state = self.state.lock();
+                let more = state.parts.get(at..).unwrap_or_default();
+                more[..more.len().min(MANY)].to_vec()
+            };
+            if parts.is_empty() {
+                break;
+            }
+            at += parts.len();
+            for part in parts {
+                if cut.iter().any(|cut| Arc::ptr_eq(cut, &part.folder)) {
+                    let names = part.items().map(|(name, _)| name.to_name());
+                    known.entry(part.folder.clone()).or_default().extend(names);
+                }
             }
         }
         Some(Rest {
             backend: backend.clone(),
-            readers: *readers,
-            folders: state.waiting.clone(),
+            readers,
+            folders,
             known,
         })
     }
@@ -558,6 +615,66 @@ mod tests {
         let shared: Arc<dyn Backend> = Arc::new(disk.clone());
         backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
         (disk, backends)
+    }
+
+    /// A server that takes a while to answer.
+    struct Slow(MemBackend, Duration);
+
+    impl Backend for Slow {
+        fn caps(&self) -> bex_core::Caps {
+            self.0.caps()
+        }
+
+        fn volume(&self, at: &Location) -> bex_core::backend::VolumeKey {
+            self.0.volume(at)
+        }
+
+        fn list(
+            &self,
+            at: &Location,
+            cancel: &Cancel,
+            sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+        ) -> Result<()> {
+            thread::sleep(self.1);
+            self.0.list(at, cancel, sink)
+        }
+
+        fn stat(&self, at: &Location) -> Result<Entry> {
+            self.0.stat(at)
+        }
+
+        fn open_read(
+            &self,
+            at: &Location,
+            range: Option<std::ops::Range<u64>>,
+        ) -> Result<Box<dyn std::io::Read + Send>> {
+            self.0.open_read(at, range)
+        }
+
+        fn open_write(
+            &self,
+            _: &Location,
+            _: &bex_core::backend::WriteOpts,
+        ) -> Result<Box<dyn bex_core::backend::Sink + '_>> {
+            Err(Error::unsupported())
+        }
+
+        fn create_dir(&self, _: &Location) -> Result<()> {
+            Err(Error::unsupported())
+        }
+
+        fn delete(&self, _: &Location) -> Result<()> {
+            Err(Error::unsupported())
+        }
+
+        fn delete_many(
+            &self,
+            _: &[Location],
+            _: &Cancel,
+            _: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+        ) -> Result<Vec<(Location, Error)>> {
+            Err(Error::unsupported())
+        }
     }
 
     fn walk(backends: &Backends, limit: usize) -> Walk {
@@ -706,18 +823,92 @@ mod tests {
         assert_eq!(reading.result(), Ok(1));
     }
 
-    #[test]
-    fn a_server_is_asked_by_more_at_once() {
+    /// A server with 40 folders that takes `answer` for each.
+    fn readers_for(answer: Duration) -> usize {
         let (disk, backends) = disk(1);
+        for folder in 0..40 {
+            disk.add_dir(&at(&format!(r"C:\w\{folder}")));
+        }
         disk.set_caps(bex_core::Caps {
             remote: true,
             ..disk.caps()
         });
+        let slow: Arc<dyn Backend> = Arc::new(Slow(disk, answer));
+        backends.register(Scheme::Local, move |_, _| Ok(slow.clone()));
         let since = Instant::now();
         let walk = walk(&backends, MEMORY);
-        assert_eq!(all(walk.reading().unwrap()).len(), 11);
+        assert_eq!(all(walk.reading().unwrap()).len(), 51);
         assert!(since.elapsed() >= SERVER_WAIT);
-        assert_eq!(walk.reading().unwrap().backend.get().unwrap().1, 12);
+        walk.reading().unwrap().state.lock().readers
+    }
+
+    #[test]
+    fn a_server_that_is_slow_is_asked_by_more_at_once() {
+        assert_eq!(readers_for(SLOW * 2), SERVER_READERS);
         assert!((2..=4).contains(&local_readers()));
+    }
+
+    #[test]
+    fn single_slow_answers_bring_nobody() {
+        let (_, backends) = disk(1);
+        let walk = walk(&backends, MEMORY);
+        let reading = walk.reading().unwrap();
+        all(reading);
+        let mut state = reading.state.lock();
+        for _ in 0..100 {
+            for after in [SLOW, Duration::ZERO, Duration::ZERO] {
+                reading.answered(&mut state, after);
+            }
+        }
+        assert_eq!(state.readers, local_readers());
+        for _ in 0..100 {
+            reading.answered(&mut state, SLOW);
+        }
+        assert_eq!(state.readers, SERVER_READERS);
+    }
+
+    #[test]
+    fn is_for_those_who_see_the_same() {
+        let (_, backends) = disk(1);
+        let walk = walk(&backends, MEMORY);
+        let options = ViewOptions::default();
+        assert!(walk.is_for(&options));
+        let other = |show_hidden, show_protected| ViewOptions {
+            show_hidden,
+            show_protected,
+            ..options.clone()
+        };
+        assert!(!walk.is_for(&other(!options.show_hidden, options.show_protected)));
+        assert!(!walk.is_for(&other(options.show_hidden, !options.show_protected)));
+    }
+
+    /// The window asks how a walk stands at every letter, and must not wait until half a million names are copied.
+    #[test]
+    fn copying_what_is_left_holds_up_nobody() {
+        let disk = MemBackend::new();
+        for file in 0..60_000 {
+            disk.add_file(&at(&format!(r"C:\w\{file}.txt")), vec![]);
+        }
+        disk.set_batch(1000);
+        let backends = Backends::new();
+        let shared: Arc<dyn Backend> = Arc::new(disk);
+        backends.register(Scheme::Local, move |_, _| Ok(shared.clone()));
+        let walk = walk(&backends, 2 << 20);
+        let reading = walk.reading().unwrap();
+        all(reading);
+        // On a busy PC one try can be over before anybody could ask.
+        let asked = (0..20).map(|_| {
+            thread::scope(|scope| {
+                let left = scope.spawn(|| reading.left().unwrap().known.len());
+                let mut asked = 0;
+                while !left.is_finished() {
+                    walk.standing();
+                    asked += 1;
+                }
+                assert_eq!(left.join().unwrap(), 1);
+                asked
+            })
+        });
+        assert!(asked.max().unwrap() > 1000);
     }
 }

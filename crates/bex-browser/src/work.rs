@@ -305,6 +305,9 @@ pub(crate) fn did_all(outcome: &Outcome) -> bool {
 /// Tells every open folder what changed in it, so that the result shows at once and not when the disk reports it.
 fn show_everywhere(job: &Job, outcome: &Outcome, then: &Then, cx: &mut App) {
     let complete = did_all(outcome);
+    for tab in Shared::tabs(cx) {
+        tab.read(cx).changed_in(&outcome.folders);
+    }
     if complete
         && let Then::Renamed(items, _) = then
         && items.len() == outcome.results.len()
