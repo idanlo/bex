@@ -59,6 +59,12 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `place.rs` rename and delete by path, for which nobody has the right there once the handle that made the file is
   closed. `take_name` in `bex-platform`'s `win/file_ops.rs` is how copying does it. Measured, with a proposal, in
   `~/.cache/bex/qa/reports/v015-add-only.json` ("cases").
+- **`bex-platform`, a connection that breaks while small files are copied to a share**: when the server comes back only
+  after Bex has given up, now and then one file stays under its real name, empty or with the wrong content, and the next
+  start does not remove it (seen in 1 of 6 cuts with 0.1.5, and in 2 of 8 with 16 threads). One of the file's notes had
+  been struck out, so perhaps `note.end` in `win/file_ops.rs` hears an error there that it doesn't take for a lost
+  connection. The operation does say that items had a problem. To see it: `cut.ps1` in
+  `~/.cache/bex/out/fast-repair-net-ops-kit`.
 
 Whoever finds another one writes it here.
 
