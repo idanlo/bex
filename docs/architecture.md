@@ -354,6 +354,7 @@ still waiting when the last window closes is written then.
 | `folders.json` | View, sort and column widths per folder, capped at 2,000 entries |
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |
+| `unfinished/` | One list per running Bex of the files it has not finished. A Bex that was ended leaves its list, and the next start deletes what is on it, if it still is what Bex wrote (`bex_platform::unfinished`). For that the next start contacts the shares that Bex was writing to when it was ended, by itself, for up to 30 days if they don't answer. Files are never looked for by name, and no operation takes over or empties a file or folder that it finds: an extraction always makes its hidden folder new, `.<name>.bex-partial` or the next number (`.<name> (2).bex-partial`), and one that is there stays as it is. A hidden folder that holds anything Bex did not leave there, a link too, is kept whole and struck off the list |
 | `cache/` | Folder-size cache (off by default) |
 | `cache/storage/` | The last scan of up to eight large places, 200 MB at most, whose map the Storage tab shows at once while it reads the place again |
 | `logs/bex.log` | Log, rotated at 1 MB. `BEX_LOG=debug` raises the level. `BEX_PERF=1` adds start-up and navigation timings |

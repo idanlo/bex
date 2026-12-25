@@ -639,7 +639,8 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 - **Compress to** starts at once, next to the items, named after the single item or the folder, and opens the name for editing. No dialog.
 - Files that are copied in an archive with Ctrl+C can be pasted in Bex, not in other programs. Pasting extracts them.
 - A protected archive asks for its password when it is opened like a folder, and again when a file in it is opened if that was cancelled. The answer holds for the list, the preview and everything opened from it. While the names are protected too, the list says "“payroll.7z” is protected." with the button "Enter password…".
-- Progress, conflicts, problems and undo are the same as for copying, but for one starting choice: a newer file from an archive starts with "Keep both", because what it would replace is gone for good. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written.
+- Progress, conflicts, problems and undo are the same as for copying, but for one starting choice: a newer file from an archive starts with "Keep both", because what it would replace is gone for good. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written. That folder is always a new one: if Bex was ended by force and somebody has changed a file in the hidden folder that stayed, extracting again leaves it alone.
+- If Bex is ended by force (Task Manager, power), the next start of Bex on that PC removes the unfinished files it left, without a message. It removes only what it wrote down itself and nobody has changed since. When in doubt a file stays.
 
 | Case | Text |
 | --- | --- |

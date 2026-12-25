@@ -19,8 +19,13 @@ use crate::Owner;
 
 /// How the name of a file ends while its content is written: `report.pdf.k3x90a1b.bex-partial`.
 ///
-/// A folder view can leave out names that end like this. On Windows such a file deletes itself when Bex is killed or the
-/// connection is lost. One that stays is from a PC that lost power or a stick that was pulled out, and can be deleted.
+/// A folder view can leave out names that end like this. On Windows such a file deletes itself while its content is
+/// written, when Bex is killed or the connection is lost. Not in the moment after Windows has made it, and not between
+/// its last byte and its real name, which are several trips to a server: a Bex that was killed while it replaced
+/// thousands of small files left one to six. They are written down in the data folder, and the next start of Bex deletes
+/// them, see [`crate::unfinished`].
+///
+/// The name proves nothing. A person can call a file so, and another Bex can be writing one. Never delete by it.
 pub const PARTIAL_SUFFIX: &str = ".bex-partial";
 
 /// A name for the content of `name` until it is complete.
@@ -72,7 +77,8 @@ pub trait FastOps: Send + Sync {
     /// `progress` gets the bytes copied so far. Pausing and cancelling through `job` work within the file.
     ///
     /// The content never stands under the name of `to` before it is complete, or it deletes itself: a copy that did not
-    /// finish leaves nothing there, also when Bex is killed or a connection is lost.
+    /// finish leaves nothing there, also when Bex is killed or a connection is lost. Killed in the wrong moment, a file
+    /// without content can stay until the next start of Bex ([`crate::unfinished`]).
     fn copy(
         &self,
         from: &LocalPath,

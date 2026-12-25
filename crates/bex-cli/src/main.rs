@@ -77,6 +77,7 @@ fn main() -> ExitCode {
     bex_preview::pdf::serve_if_asked();
     let folder = bex_settings::DataFolder::open();
     bex_settings::logger::init(&folder);
+    bex_platform::unfinished::keep_in(folder.path().join("unfinished"));
     bex_settings::perf::init(bex_platform::process::age());
 
     let mut arguments = std::env::args_os().skip(1);
