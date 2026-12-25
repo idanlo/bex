@@ -338,6 +338,23 @@ fn is_close(a: Time, b: Time) -> bool {
     a.is_known() && b.is_known() && a.since(b).max(b.since(a)) <= CLOSE
 }
 
+/// Whether the date is still the one that the disk gave the file when Bex made it, so that a complete copy would have
+/// another one: Windows gives it the date of the original last.
+///
+/// That is clear when the two are far apart. When the original was saved right before, they are not, and then every doubt
+/// counts, because the original may be gone: a copy keeps its date to the last digit only on a disk that has so many
+/// digits, and it was saved before the copy was made.
+fn has_own_date(left: &Left, found: &Found) -> bool {
+    const MILLISECOND: i64 = 10_000;
+    let (is, original) = (found.modified.filetime(), left.modified.filetime());
+    // exFAT counts in hundredths of a second, FAT and some servers in one or two whole ones.
+    let is_precise = is % (10 * MILLISECOND) != 0;
+    !is_close(found.modified, left.modified)
+        || is_precise
+            && is.abs_diff(original) >= MILLISECOND as u64
+            && is >= found.created.filetime()
+}
+
 /// Whether the file at the path that was written down is the one Bex left there. `last` is when that Bex wrote its last
 /// line.
 ///
@@ -350,9 +367,11 @@ fn is_close(a: Time, b: Time) -> bool {
 /// last write in the seconds in which it was made: Bex was ended before it got its date, or its content. So it is at
 /// most a complete copy of a file that is still where it was, because a move deletes the original last.
 ///
-/// Under its own name only a file without any content goes, and only if it was not written to later. Bex makes such a
-/// file only where there is none, so whoever wanted to have one of the same name there would have had to be quicker. A
-/// complete one stays: it is the copy that the person wanted.
+/// Under its own name only a file without any content goes, and only if nothing about it was changed later. Bex makes
+/// such a file only where there is none, so whoever wanted to have one of the same name there would have had to do it in
+/// those same seconds, and leave it empty. A complete one stays: it is the copy that the person wanted. An empty file is
+/// never that, because an empty original is not cleaned up after. One of the full size with only zeros in it can be, and
+/// its date tells, see [`has_own_date`].
 ///
 /// A server whose clock is wrong by more than these seconds keeps everything, and so does a disk that can't tell when a
 /// file was changed (FAT) for the files under random names.
@@ -361,9 +380,9 @@ fn verdict(left: &Left, found: &Found, last: Time) -> Verdict {
         return Verdict::Stay;
     }
     let whole = found.size == left.size;
-    let dated = is_close(found.modified, left.modified);
     match left.kind {
         Kind::Partial => {
+            let dated = is_close(found.modified, left.modified);
             let untouched = found.changed.is_known()
                 && last.is_known()
                 && found.changed.since(last.max(left.noted)) <= CLOSE;
@@ -376,10 +395,13 @@ fn verdict(left: &Left, found: &Found, last: Time) -> Verdict {
                 Verdict::Stay
             }
         }
-        Kind::OwnName if left.size > 0 && !dated && is_close(found.modified, left.noted) => {
+        Kind::OwnName if left.size > 0 && is_close(found.modified, left.noted) => {
+            // Both by the clock of the disk or server. It doesn't have this one on FAT.
+            let untouched =
+                !found.changed.is_known() || found.changed.since(found.created) <= CLOSE;
             match found.size {
-                0 => Verdict::Delete,
-                1..=READ if whole => Verdict::DeleteZeros,
+                0 if untouched => Verdict::Delete,
+                1..=READ if whole && untouched && has_own_date(left, found) => Verdict::DeleteZeros,
                 _ => Verdict::Stay,
             }
         }
@@ -1083,6 +1105,116 @@ mod tests {
                 "{there:?}"
             );
         }
+    }
+
+    /// A document that was saved and copied at once: its date and the one of a leftover are seconds apart.
+    #[test]
+    fn a_leftover_of_a_file_that_was_just_saved_goes_too() {
+        let noted = Time::from_filetime(THEN.filetime() + 1_234_567);
+        let after = |ms: i64| Time::from_filetime(noted.filetime() + ms * 10_000);
+        let left = |modified| Left {
+            kind: Kind::OwnName,
+            size: 9,
+            modified,
+            noted,
+            path: LocalPath::parse(r"C:\a.txt").unwrap_or_else(|| LocalPath::parse("/a").unwrap()),
+        };
+        let found = |size, created, modified| Found {
+            size,
+            created,
+            modified,
+            changed: modified,
+        };
+        // An empty file is never the copy of one with content, whatever its date.
+        for saved in [noted, after(3), after(-300), after(-4000), after(2000)] {
+            let there = found(0, after(3), after(3));
+            assert_eq!(verdict(&left(saved), &there, noted), Verdict::Delete);
+        }
+        // Room was made for the content, and the date is still that of the making.
+        for saved in [after(-300), after(-4000), after(2000)] {
+            let there = found(9, after(3), after(3));
+            assert_eq!(verdict(&left(saved), &there, noted), Verdict::DeleteZeros);
+        }
+        // Complete, and really full of zeros. The original may be gone since.
+        let saved = after(-300);
+        let whole = Time::from_filetime(THEN.filetime()); // to the second, as some disks keep it
+        for (saved, there) in [
+            (saved, found(9, after(3), saved)),
+            (after(2000), found(9, after(3), after(2000))), // from a server that is ahead
+            (saved, found(9, after(3), whole)),
+            (
+                after(2000),
+                found(
+                    9,
+                    after(3),
+                    Time::from_filetime(whole.filetime() + 20_000_000),
+                ),
+            ),
+            // Saved once more after Bex had listed it.
+            (after(-3000), found(9, after(3), saved)),
+            // Too close to tell.
+            (noted, found(9, noted, noted)),
+        ] {
+            let verdict = verdict(&left(saved), &there, noted);
+            assert_eq!(verdict, Verdict::Stay, "{there:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_file_that_somebody_touched_stays() {
+        let now = Time::now();
+        let after = |s: i64| Time::from_filetime(now.filetime() + s * 10_000_000);
+        let left = Left {
+            kind: Kind::OwnName,
+            size: 9,
+            modified: now,
+            noted: now,
+            path: LocalPath::parse(r"C:\a.txt").unwrap_or_else(|| LocalPath::parse("/a").unwrap()),
+        };
+        let found = |created, modified, changed| Found {
+            size: 0,
+            created,
+            modified,
+            changed,
+        };
+        // FAT has no date of the last change.
+        for changed in [now, Time::UNKNOWN] {
+            let there = found(now, now, changed);
+            assert_eq!(verdict(&left, &there, now), Verdict::Delete);
+        }
+        for there in [
+            found(now, now, after(60)), // hidden, renamed, or its dates set back
+            found(now, after(60), after(60)),
+            found(after(60), after(60), after(60)),
+            found(after(-60), after(-60), after(-60)),
+            found(after(-60), now, now),
+        ] {
+            // Also if Bex was at work long after.
+            for last in [now, after(60)] {
+                assert_eq!(verdict(&left, &there, last), Verdict::Stay, "{there:?}");
+            }
+        }
+    }
+
+    /// The same with files, from the note to the next start.
+    #[test]
+    fn a_file_that_was_just_saved_leaves_no_empty_copy() {
+        let b = Bench::new();
+        let saved = Time::now();
+        let empty = b.file("a.txt", b"", Time::UNKNOWN);
+        let complete = b.file("b.txt", b"hello", saved);
+        let zeros = b.file("c.txt", &[0; 5], saved);
+        let nothing = b.file("d.txt", b"", saved); // the copy of an empty file
+        for (path, size) in [(&empty, 5), (&complete, 5), (&zeros, 5), (&nothing, 0)] {
+            Note::own_name(path, size, saved).leave();
+        }
+        b.end();
+        b.tidy();
+        assert!(!is_there(&empty));
+        for path in [&complete, &zeros, &nothing] {
+            assert!(is_there(path), "{path}");
+        }
+        assert_eq!(b.lists(), 0);
     }
 
     #[test]
