@@ -35,7 +35,13 @@ pub struct Rules {
     /// How long a preview stays after its item is no longer selected, if nothing else can be shown. Counted from then
     /// and not from the newest selection: with a held key it would otherwise stand under the name of every file that
     /// goes by.
+    ///
+    /// A photo that comes late, of a file that was passed, stays no longer either, and goes when the selection has rested
+    /// for this long.
     pub hold_previous: Duration,
+    /// A photo that is being decoded when the selection moves on is given up this long after that. Until then it may
+    /// finish, so that something goes by while a key is held; once the selection rests it is given up at once.
+    pub finish_passed: Duration,
     /// When a preview that is still loading may say so, counted from when it may begin.
     pub spinner: Duration,
     /// How long a decoder may take to react to being cancelled before its thread is given up.
@@ -85,6 +91,7 @@ impl Default for Rules {
             reload_most: ms(1000),
             reload_patience: ms(10_000),
             hold_previous: ms(100),
+            finish_passed: ms(500),
             spinner: ms(400),
             stuck: ms(2000),
             most_stuck: 2,

@@ -15,6 +15,7 @@ use bex_core::{
 use bex_platform::Thumbnails;
 use parking_lot::Mutex;
 
+mod passed;
 mod trouble;
 
 use super::*;
@@ -56,6 +57,18 @@ impl Actor {
         self.gates.lock().push((name.to_owned(), begun, may_end));
         (has_begun, end)
     }
+
+    fn wait_at(&self, name: &str) {
+        let gate = {
+            let mut gates = self.gates.lock();
+            let at = gates.iter().position(|(gate, ..)| gate == name);
+            at.map(|at| gates.remove(at))
+        };
+        if let Some((_, begun, may_end)) = gate {
+            let _ = begun.send(());
+            let _ = may_end.recv();
+        }
+    }
 }
 
 struct Shared(Arc<Actor>);
@@ -93,15 +106,7 @@ impl Provider for Shared {
             emit(Content::Image(bitmap(10, 10)));
             return Ok(());
         }
-        let gate = {
-            let mut gates = self.0.gates.lock();
-            let at = gates.iter().position(|(name, ..)| *name == *req.name);
-            at.map(|at| gates.remove(at))
-        };
-        if let Some((_, begun, may_end)) = gate {
-            let _ = begun.send(());
-            let _ = may_end.recv();
-        }
+        self.0.wait_at(&req.name);
         let is = |start| req.name.starts_with(start);
         if is("panic") {
             panic!("on purpose");
@@ -145,6 +150,7 @@ impl PagedDoc for Book {
     }
     fn render(&self, page: usize, px: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
         self.0.log.lock().push(format!("page {page} {}", px.0));
+        self.0.wait_at(&format!("page {page}"));
         if page == 3 {
             return Err(Fail::Damaged);
         }
