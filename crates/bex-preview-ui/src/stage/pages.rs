@@ -103,9 +103,7 @@ impl PagesView {
             px_box,
             if one_each { room } else { Size::default() },
         );
-        let is_it =
-            |other: &Weak<dyn PagedDoc>| std::ptr::addr_eq(other.as_ptr(), Arc::as_ptr(doc));
-        if self.laid_out == Some(key) && self.laid_out_for.as_ref().is_some_and(is_it) {
+        if self.laid_out == Some(key) && is_of(&self.laid_out_for, doc) {
             return ScrollPane::view(room, self.widest).height;
         }
         let same_zoom = self
@@ -144,12 +142,25 @@ impl PagesView {
             && same_zoom
             && old != self.pages
         {
-            let top = self.pages.get(self.current).map_or(px(0.), |page| page.0);
-            self.scroll
-                .set_offset(point(px(0.), -(top + before).max(px(0.))));
+            let page = self.pages.get(self.current).copied();
+            let (top, high) = page.unwrap_or_default();
+            let y = match one_each {
+                // A slide stands in the middle of its space, also after one of another shape. If the deck has become
+                // shorter than that, it is the last one.
+                true if high < view => view * self.current.min(self.count.saturating_sub(1)) as f32,
+                true => top + before.max(-PADDING),
+                false => top + before,
+            };
+            self.scroll.set_offset(point(px(0.), -y.max(px(0.))));
         }
         view
     }
+}
+
+/// Whether something that was made for `known` is for this document.
+pub(super) fn is_of(known: &Option<Weak<dyn PagedDoc>>, doc: &Arc<dyn PagedDoc>) -> bool {
+    let is_it = |known: &Weak<dyn PagedDoc>| std::ptr::addr_eq(known.as_ptr(), Arc::as_ptr(doc));
+    known.as_ref().is_some_and(is_it)
 }
 
 /// Draws the pages in a place as large as `room`.
@@ -361,6 +372,28 @@ mod tests {
         assert_eq!((height, view.widest), (left, px(520.)));
         assert_eq!(view.height, left * 3.);
         assert_eq!(view.pages[2], (left * 2. + px(12.), px(260.)));
+    }
+
+    #[test]
+    fn a_slide_of_another_shape_stands_where_a_fresh_one_would() {
+        let mut view = PagesView::default();
+        let room = size(px(500.), px(300.));
+        let (wide, high) = (slides(3, (400., 200.)), slides(3, (400., 300.)));
+        let px_box = (400, 300);
+        view.lay_out(&high, px_box, room, true, 1.);
+        // At the second slide, as after a key.
+        view.scroll
+            .set_offset(point(px(0.), PADDING - view.pages[1].0));
+        view.current = 1;
+        view.lay_out(&wide, px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, px(-300.));
+        view.lay_out(&high, px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, PADDING - view.pages[1].0);
+        // Saved again without its last two slides.
+        view.current = 2;
+        view.lay_out(&slides(1, (400., 200.)), px_box, room, true, 1.);
+        assert_eq!(view.scroll.offset().y, px(0.));
+        view.lay_out(&slides(0, (400., 200.)), px_box, room, true, 1.);
     }
 
     #[test]

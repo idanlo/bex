@@ -1,6 +1,11 @@
 //! The small slides or pages at the side of Quick Look.
 
-use std::{collections::HashMap, num::NonZero, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    num::NonZero,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use bex_preview::{Cancel, PagedDoc, api::fit, pipeline::Preview};
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, TypeExt as _, metrics};
@@ -11,7 +16,7 @@ use gpui::{
     px, size, uniform_list, white,
 };
 
-use super::Stage;
+use super::{Stage, pages::is_of};
 use crate::previews::Pic;
 
 /// The whole strip.
@@ -39,6 +44,8 @@ pub(super) struct Strip {
     wanted: std::ops::Range<usize>,
     drawing: HashMap<usize, Drawing>,
     waiting: Waiting,
+    /// The document that the three above are for: the file that is shown may be saved again.
+    drawn_from: Option<Weak<dyn PagedDoc>>,
 }
 
 /// What to do about the slides that are missing.
@@ -116,10 +123,26 @@ fn space_for(doc: &dyn PagedDoc) -> gpui::Size<Pixels> {
 
 impl Strip {
     pub fn reset(&mut self, cx: &mut App) {
+        self.forget(cx);
+        *self = Self::default();
+    }
+
+    /// Drops the pictures, and stops what is being drawn. It stays where it is scrolled to.
+    fn forget(&mut self, cx: &mut App) {
         for picture in std::mem::take(&mut self.pictures).into_values().flatten() {
             cx.drop_image(picture, None);
         }
-        *self = Self::default();
+        self.drawing.clear();
+        self.waiting = Waiting::No;
+        self.drawn_from = None;
+    }
+
+    /// Everything from here on is for this document. Slides of the one before must not stand beside its own.
+    fn draw_from(&mut self, doc: &Arc<dyn PagedDoc>, cx: &mut App) {
+        if !is_of(&self.drawn_from, doc) {
+            self.forget(cx);
+            self.drawn_from = Some(Arc::downgrade(doc));
+        }
     }
 
     /// The next one to draw: of those on the screen the first that is missing.
@@ -222,6 +245,7 @@ fn draw(stage: &mut Stage, doc: Arc<dyn PagedDoc>, scale: f32, cx: &mut Context<
     if matches!(view.preview, Some(Preview::Pages(pages)) if pages.is_remembered()) {
         return;
     }
+    stage.pages.strip.draw_from(&doc, cx);
     let most = at_once(stage.pages.slides);
     if stage.pages.strip.next(most).is_none() {
         return;
@@ -396,6 +420,8 @@ fn slide(stage: &Stage, page: usize, doc: &dyn PagedDoc, cx: &mut Context<Stage>
 
 #[cfg(test)]
 mod tests {
+    use bex_preview::{Bitmap, Fail};
+
     use super::*;
 
     impl Strip {
@@ -433,6 +459,58 @@ mod tests {
         assert_eq!(strip.next(3), Some(0));
         strip.pictures.insert(0, None);
         assert_eq!(strip.next(3), None);
+    }
+
+    struct Deck;
+
+    impl PagedDoc for Deck {
+        fn page_count(&self) -> usize {
+            3
+        }
+
+        fn page_size(&self, _: usize) -> (f32, f32) {
+            (960., 540.)
+        }
+
+        fn render(&self, _: usize, _: (u16, u16), _: &Cancel) -> Result<Bitmap, Fail> {
+            Err(Fail::Unsupported)
+        }
+
+        fn text(&self, _: usize, _: &Cancel) -> Result<String, Fail> {
+            Err(Fail::Unsupported)
+        }
+
+        fn byte_len(&self) -> usize {
+            0
+        }
+    }
+
+    #[gpui::test]
+    fn no_small_slide_of_a_deck_that_was_replaced_stays(cx: &mut gpui::TestAppContext) {
+        let (old, new): (Arc<dyn PagedDoc>, Arc<dyn PagedDoc>) = (Arc::new(Deck), Arc::new(Deck));
+        let mut strip = Strip {
+            wanted: 0..3,
+            current: Some(1),
+            ..Strip::default()
+        };
+        cx.update(|cx| {
+            strip.draw_from(&old, cx);
+            strip.pictures.insert(0, None);
+            strip.begin(1);
+            strip.waiting = Waiting::Over;
+            let under_way = strip.drawing[&1].cancel.clone();
+            // The same one, with every frame.
+            strip.draw_from(&old, cx);
+            assert_eq!(strip.next(3), Some(2));
+            assert!(!under_way.is_cancelled());
+            // Saved again: all of them are missing, and one of the old deck that is still being drawn never arrives.
+            strip.draw_from(&new, cx);
+            assert_eq!(strip.next(3), Some(0));
+            assert!(under_way.is_cancelled() && strip.drawing.is_empty());
+            // Its large slide comes first again, and the strip stays where it was.
+            assert_eq!(strip.waiting.next(false), Next::Wait);
+            assert_eq!(strip.current, Some(1));
+        });
     }
 
     #[test]
