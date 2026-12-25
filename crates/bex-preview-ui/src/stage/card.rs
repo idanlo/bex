@@ -47,7 +47,7 @@ pub(super) fn waiting(
     }
     let say = {
         let previews = stage.previews.read(cx);
-        match (previews.item(), previews.subject()) {
+        match (previews.item_in(stage.place), previews.subject()) {
             (Some(item), _) => Say::One(item.entry.clone()),
             (None, Subject::Several(several)) => Say::Several(several.count),
             _ => Say::Nothing,

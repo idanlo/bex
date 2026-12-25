@@ -450,9 +450,10 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | Nothing | "Select a file to preview it." |
 | One file | The content, then facts that the list doesn't have |
 | One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
-| Several | "3 items selected", total size, and the count of each type. The size is left out if there is a folder among them that nobody has counted. More than 5,000 items are only counted: no size and no types |
+| Several | "3 items selected", total size, and the count of each type. It follows when one of the files gets another size. The size is left out if there is a folder among them that nobody has counted. The pane says the same while Quick Look shows one of them. More than 5,000 items are only counted: no size and no types |
 | An archive | Its list of files |
-| A `.tar.gz` (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) that is large | Such a file has no list, so all before an entry has to be unpacked to find it. After 256 MB unpacked or 5 seconds it stops, and says "More than 1,234 files, 5 folders". On a network drive it stops after 16 MB read or 1 second, in S3 after 16 MB read or 5 seconds. If nothing was found until then: "This file is too large to preview (4.20 GB)." with "Preview anyway", which goes on with the limits of this PC. A plain `.tar` has its headers read and the files skipped; on a network drive it stops after 16 MB read, too |
+| A `.tar.gz` (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) that is large | Such a file has no list, so all before an entry has to be unpacked to find it. After 256 MB unpacked or 5 seconds it stops, and says "More than 1,234 files, 5 folders". On a network drive it stops after 16 MB read or 1 second (5 seconds if the file itself is no larger than 16 MB), in S3 after 16 MB read or 5 seconds. If nothing was found until then: "This file is too large to preview (4.20 GB)." with "Preview anyway", which goes on with the limits of this PC. A plain `.tar` has its headers read and the files skipped; on a network drive it stops after 16 MB read, too, and in S3 after 16 MB read or 5 seconds |
+| A single compressed file (`.log.gz`) | Its text, of a long one the first 4 MB up to the last whole line. Then "First 37,558 lines" is below, and the fact says "Lines: First 37,558". One that is no text is a list with its name, without a size if that isn't known |
 | A sheet of more than 100,000 rows | The first of them, and "First 100,000 rows" below |
 | A Word document with a table of more than 400,000 cells | The first rows of it, and "First 6,349 rows" below them, in the text. A row that holds more than a few pages of text has its cells cut, with "…" at the end |
 | A table in a Word, Markdown or RTF file | It fills the width of the text. Numbers, dates, invoice numbers and short words are never broken: the columns with long text give way. A table that is still too wide scrolls sideways (Shift+wheel, or the bar below it or at the bottom of the view) and starts at the right if it runs from right to left. A number at the edge of the view is shown as "####", as in a sheet |
@@ -464,6 +465,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | A damaged file | "This file is damaged or not what its name says." |
+| A file that can't be read | "“long.csv” was moved or deleted." "You don't have permission to open this file." "This file is open in another program." "Can't reach this file. Check the network or VPN." "This file is archived and has to be restored before it can be read." (S3) For anything else "This file can't be read." What the system says about it is in the log and never in the pane |
 | One that takes too much | "This file took too long to open." or "This file is too large or complex to preview." |
 
 - While Down is held, what is quick to show is shown, and the rest waits for 80 ms of rest: the list always goes first. The old preview stays until the new one is ready, for a tenth of a second at most. After that the icon stands there, so that no content is seen under another file's name ([preview.md](../research/preview.md), section 8.3).
@@ -942,6 +944,8 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 | Terminal find, none | "No matches" inside the search box. Otherwise "12 matches", and "3 of 12" at one of them | |
 
 If a folder disappears while it is open, the tab stays and shows the message: it doesn't jump to the parent. Its rows are gone for the mouse, the keys, the commands and the preview too. When it comes back, for example a USB stick, the list returns by itself.
+
+A tab inside an archive looks at the archive's file again when the tab or the window comes to the front, and shows the new list if the file is another one.
 
 After a crash, the next start restores the tabs and shows a line under the command bar: "Bex closed unexpectedly. Your tabs are back." with "Copy details" and a close button.
 

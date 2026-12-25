@@ -512,6 +512,15 @@ impl Previews {
         }
     }
 
+    /// The one item that is shown in this place. With several selected Quick Look shows one of them, while the pane behind
+    /// it goes on summing them up.
+    pub(crate) fn item_in(&self, place: Place) -> Option<&SelectedItem> {
+        match &self.subject {
+            Subject::Several(_) if place == Place::Pane => None,
+            _ => self.item(),
+        }
+    }
+
     pub(crate) fn subject(&self) -> &Subject {
         &self.subject
     }
@@ -745,7 +754,8 @@ impl Previews {
             Some(Preview::Text(doc)) => {
                 let (lines, complete) = doc.line_count();
                 if complete {
-                    add("Lines", format.number(lines));
+                    let first = if doc.is_first_part() { "First " } else { "" };
+                    add("Lines", format!("{first}{}", format.number(lines)));
                 }
                 add("Encoding", doc.encoding().to_string());
             }

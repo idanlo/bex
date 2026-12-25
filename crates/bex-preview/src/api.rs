@@ -146,6 +146,17 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
+    /// Reads only these bytes, for somebody who wants a few here and there. Where [`read_at`](Self::read_at) fetches more
+    /// than it was asked for, because reading usually goes on, this doesn't, and nothing of it is kept.
+    fn read_apart(&self, offset: u64, buf: &mut [u8], cancel: &Cancel) -> io::Result<usize> {
+        self.read_at(offset, buf, cancel)
+    }
+
+    /// Whether these are only the first bytes of something longer, of which the rest can't be had.
+    fn is_first_part(&self) -> bool {
+        false
+    }
+
     /// Whether the end may be looked for, such as the last row of a table, when only the start is shown. Not where that
     /// would leave a large file in memory.
     fn may_be_read_whole(&self) -> bool {
