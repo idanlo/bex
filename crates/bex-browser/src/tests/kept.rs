@@ -531,6 +531,13 @@ fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
     };
     f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     assert!(move_to(&mut f, 20.), "it waits");
+    // Also when the person has stopped the look at the folder: then it starts once more.
+    let again = f.disk.stall(Op::List, 1);
+    f.tab
+        .update(&mut f.cx, |tab, _| tab.listing.as_mut().unwrap().stop());
+    assert!(move_to(&mut f, 25.), "it still waits");
+    assert_eq!(f.listing(|listing| listing.check), Check::Running);
+    again.release();
     gate.release();
     f.compared();
     assert_eq!(taken(&mut f), [r"C:\work\b.txt"]);
@@ -611,6 +618,101 @@ fn a_slow_server_is_waited_for_in_sight(cx: &mut TestAppContext) {
     f.settle();
     assert!(f.cx.debug_bounds("files.loading").is_none());
     assert_eq!(f.status(), ["2 items"]);
+}
+
+/// Esc ends the wait for a server that doesn't answer, and the old list stays an old one.
+#[gpui::test]
+fn esc_stops_the_wait_for_a_slow_server(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"\\files01\team", |disk| {
+        disk.add_file(&at(r"\\files01\team\sub\x.txt"), vec![]);
+        disk.add_file(&at(r"\\files01\team\plan.txt"), vec![1; 10]);
+    });
+    f.click(1, Modifiers::none());
+    assert_eq!(f.selected(), ["plan.txt"]);
+    let back = |f: &mut Fixture| {
+        f.goes(r"\\files01\team\sub");
+        let gate = f.disk.stall(Op::List, 1);
+        f.back();
+        f.wait(0);
+        gate
+    };
+    let check = |f: &mut Fixture| f.listing(|listing| listing.check);
+
+    // Nobody has seen yet that it takes long.
+    let gate = back(&mut f);
+    f.keys("escape");
+    assert_eq!(check(&mut f), Check::Running);
+    f.wait(301);
+    assert!(f.cx.debug_bounds("files.loading").is_some());
+    f.keys("delete escape");
+    f.wait(6000);
+    assert!(f.cx.debug_bounds("files.loading").is_none());
+    assert_eq!(check(&mut f), Check::Stopped);
+    assert_eq!(f.status()[0], "2 items");
+    assert_eq!(f.selected(), ["plan.txt"], "the rows stay as they were");
+
+    // The late answer is nobody's any more. The Delete was taken back.
+    gate.release();
+    f.pause();
+    assert!(!f.asks());
+    assert_eq!(check(&mut f), Check::Stopped);
+
+    // F5 looks again.
+    f.disk.add_file(&at(r"\\files01\team\new.txt"), vec![1; 10]);
+    f.tab.update(&mut f.cx, |tab, cx| tab.refresh(cx));
+    f.compared();
+    assert_eq!(f.names().len(), 3);
+
+    // And so does Delete, before it takes a file that nobody has seen.
+    let gate = back(&mut f);
+    f.wait(301);
+    f.keys("escape");
+    assert_eq!(check(&mut f), Check::Stopped);
+    f.removes(r"\\files01\team\plan.txt");
+    f.disk
+        .add_file(&at(r"\\files01\team\plan.txt"), vec![7; 5555]);
+    gate.release();
+    let gate = f.disk.stall(Op::List, 1);
+    f.keys("delete");
+    assert_eq!(check(&mut f), Check::Running);
+    f.wait(301);
+    assert!(f.cx.debug_bounds("files.loading").is_some());
+    assert!(!f.asks(), "it waits for the folder");
+    gate.release();
+    f.compared();
+    f.pause();
+    assert!(f.asks());
+    assert!(f.is_there(r"\\files01\team\plan.txt"));
+    let size = f.listing(|listing| {
+        let row = listing.snapshot.find(NameRef::new("plan.txt"));
+        row.and_then(|row| listing.snapshot.row(row)?.size)
+    });
+    assert_eq!(size, Some(5555), "the new one is on the screen");
+}
+
+/// The wait goes on where a search has covered it for a while.
+#[gpui::test]
+fn after_a_search_the_wait_is_seen_and_can_be_stopped(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    f.goes(r"C:\work\sub");
+    let _gate = f.disk.stall(Op::List, 1);
+    f.back();
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.set_search_scope(SearchScope::Subfolders, window, cx);
+            tab.search(Some("a"), window, cx);
+        });
+    });
+    f.wait(100);
+    f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.search(None, window, cx)));
+    assert_eq!(f.listing(|listing| listing.check), Check::Running);
+    f.wait(301);
+    assert!(f.cx.debug_bounds("files.loading").is_some());
+    f.cx.update(|_, cx| tab.update(cx, |tab, cx| assert!(tab.stop_loading(cx))));
+    f.wait(0);
+    assert!(f.cx.debug_bounds("files.loading").is_none());
+    assert_eq!(f.listing(|listing| listing.check), Check::Stopped);
 }
 
 /// What was opened, left and opened again on the way must not get into another list.

@@ -391,6 +391,10 @@ impl FilesTab {
         if let Some(results) = self.listing.replace(search.folder) {
             results.discard(cx);
         }
+        let check = self.listing.as_ref().map(|folder| folder.check);
+        if check == Some(Check::Running) {
+            self.follow_check(cx);
+        }
     }
 
     fn find_below(&mut self, query: &str, read_again: bool, cx: &mut Context<Self>) {
@@ -471,7 +475,7 @@ impl FilesTab {
         search.changed.take(); // it reads everything after those changes
         let (here, top) = (folder.snapshot.clone(), folder.location().clone());
         // A list from memory is still being compared with the folder.
-        let read_again = read_again || folder.check == Check::Running;
+        let read_again = read_again || folder.check.is_old();
         let here = Some(here).filter(|here| !read_again && is_complete(here));
         let (names, before) = search.names(read_again, &options.clone(), || {
             Walk::start(services.backends, top, here, options, walk::MEMORY)

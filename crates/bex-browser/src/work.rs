@@ -740,8 +740,8 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(listing) = self.ready()
-            && listing.check == Check::Running
+        if !self.is_compared(cx)
+            && let Some(listing) = self.ready()
         {
             // Another file can have the name by now.
             let seen = listing.snapshot.clone();
