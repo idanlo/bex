@@ -46,6 +46,13 @@ or Win32" questions with code that ran.
    and S3 endpoints the user named, and, when an S3 server leaves out its issuer's certificate, one plain http request for
    each such certificate, to the address that the certificate names for it (decided by the owner on 24 Dec 2026, so that S3 works with
    nothing to set up; Settings switches it off). Everything Bex needs is inside the exe or already part of Windows (10 22H2 and 11).
+10. **On the Mac, end only a process that you started yourself.** Never `pkill` or `killall`, and never `kill` a
+    parent id that you looked up: a command you start is a child of the program that runs you and every other
+    engineer. On 25 Dec 2026 one `kill` of the parent of a hanging test ended that program, and with it the work of
+    all twenty engineers. To stop a build or test of yours that hangs, stop your own background command with the tool
+    for that, or `kill` the id of the `cargo` process itself, after `ps -o pid,ppid,command -p <id>` has shown that
+    its command line names your own worktree folder and is not `claude`. In a VM, likewise: end what you started, by
+    its id (`taskkill /IM bex.exe` in a lane you hold is the one exception).
 
 ## Open hazards
 
