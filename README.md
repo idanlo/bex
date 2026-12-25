@@ -31,7 +31,32 @@ checksums, and there is a short [website](https://idanlo.github.io/bex/).
 
 ## How fast it is
 
-The same folder of 100,000 files, on the same Windows 11 virtual machine, measured on 24 December 2026:
+Version 0.1.6 is about speed. In seconds, the middle of several tries, measured on 25 December 2026. For each line both
+versions took turns on the same Windows 11 virtual machine:
+
+| | 0.1.5 | 0.1.6 |
+| --- | --- | --- |
+| Start: the window is there, still empty | 0.25 | 0.09 |
+| Start: Home is complete | 0.47 | 0.22 |
+| Back to a folder of 100,000 files | 0.12 | 0.04 |
+| Search drive C: for "report": the first result | 0.36 | 0.08 |
+| Right-click menu | 0.18 | 0.05 |
+| Word report of 37 MB with photos: its text in the preview pane | 0.29 | 0.09 |
+| Excel sheet of 200,000 rows: the table stands still | 0.68 | 0.09 |
+| PDF of a large plan on this PC, when you come back to it | 0.21 | 0.05 |
+| PNG picture of 47 MB on a network drive | 5.2 | 1.1 |
+| 500 small files in 25 folders, copied to a network drive | 8.2 | 1.9 |
+
+The network drives were on test machines too, with a delay of a thousandth of a second added to each answer. With
+Windows' file memory emptied, as after a restart, the empty window came after 0.6 to 0.8 instead of 1.1 to 1.5 seconds,
+but Home was not reliably complete any sooner: after 1.7 to 2.0 seconds, against 1.4 to 2.0 with 0.1.5. Small folders,
+the first look at a PDF or a photo, copying on the PC's own drive, and copying many files into one single folder of a
+network drive are as fast as in 0.1.5. All lines were measured with builds from shortly before the finished one, and
+none of them on Windows 10, on a spinning disk or with a real file server. What the speed costs is under [Known
+problems](#known-problems).
+
+**Beside File Explorer,** with an older version of Bex: the same folder of 100,000 files, on the same Windows 11 virtual
+machine, measured on 24 December 2026:
 
 | | Bex | File Explorer |
 | --- | --- | --- |
@@ -39,7 +64,7 @@ The same folder of 100,000 files, on the same Windows 11 virtual machine, measur
 | From Enter to the whole list, sorted | 80 to 134 ms | 617 to 720 ms |
 | Sort it by size | 74 to 116 ms | 704 to 1,082 ms |
 
-The rest was measured for Bex alone, on the same day:
+This was measured for Bex alone, on the same day and with the same older version:
 
 | | Measured |
 | --- | --- |
@@ -47,17 +72,16 @@ The rest was measured for Bex alone, on the same day:
 | A file that was not loaded ahead | 17 ms for a PDF of 300 pages, 36 ms for a deck of 30 slides, 156 ms for a photo of 48 megapixels. Web pages take 0.3 to 0.7 seconds, the first one sometimes more than a second |
 | Copy 20,000 small files (66 MB) to another folder on the same drive | 4.8, 4.9 and 11 seconds in three runs |
 | Map a whole drive in a Storage tab | 3.1 seconds for 477,850 files |
-| Start with a folder of 4,483 files | Half of 31 starts within 158 ms, the slowest 421 ms. With nothing in Windows' memory yet, as after a restart, 0.7 to 0.8 seconds. While the Mac was busiest, up to 1.5 seconds. Counted until Bex began to draw, which can be a little before the window is on the screen |
 | Memory (working set) | 56 MB with Home open, 76 MB with ten tabs, 85 MB with the 100,000 files, up to 223 MB while previewing about 85 files |
 | Processor time with the window open and nobody touching it | 141 ms in 10 minutes |
 
-These come from ARM64 release builds of that day, made before version 0.1.2, in virtual machines (4 cores, 6 GB) on a
-Mac that was busy with other work. Where no preview is named, the preview pane was closed. **Bex
-has not been measured on an Intel PC yet.** Not everything is faster: archives with thousands of small files take as long
-to extract as in File Explorer.
+The last two tables come from ARM64 release builds of 24 December, made before version 0.1.2. All tables were measured with
+ARM64 builds in virtual machines (4 cores, 6 GB) on a Mac that was busy with other work. In the last two, the preview pane
+was closed where no preview is named. **Bex has not been measured on an Intel PC yet.** Not everything is faster: archives
+with thousands of small files take as long to extract as in File Explorer.
 
 Up to version 0.1.4 Bex was not at rest in two cases: while a copy waited for your answer it used about 7% of a processor
-core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Version 0.1.5 does
+core, and after a Storage tab had been opened it woke up a few times a second until you closed Bex. Since 0.1.5 it does
 neither. How the measuring is done is in [docs/testing/baseline.md](docs/testing/baseline.md).
 
 ## What you can do with it
@@ -377,7 +401,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.5, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.6, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -396,6 +420,14 @@ These can cost you a file or a change:
 - **If the PC loses power** while Bex copies many small files, some of the copies can be empty or unreadable although
   their names look right. The next start of Bex removes those it can be sure about; we did not try this with a real
   power cut. The originals are not touched. Copy them again.
+- **If the connection to a network drive breaks while Bex copies to it,** empty files can stay there under their real
+  names, or files of the right size with only zeros in them. Bex does not always say so, and the next start does not
+  remove them. Your originals are untouched. Copy the same files again and choose Replace, not Skip or "Keep both". To
+  find empty ones, compare the sizes; a file of zeros shows only when you open it. Version 0.1.5 has this fault too, but
+  0.1.6 writes more small files at once, so a break hits more of them: 26 files in 11 breaks in our test, against 3 files
+  in 9.
+- **If you change a setting or the sort order and sign out or shut the PC down in the same moment,** that change can be
+  lost. Bex writes it down a moment later.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -403,6 +435,34 @@ These can cost you a file or a change:
 
 These are only in the way:
 
+- **The speed of 0.1.6 costs memory:** about 100 MB instead of 77 after some use in our test. While a search is open it
+  is about 85 MB instead of 50 on drive C:, and 62 instead of 45 on a network drive. While you go quickly through many
+  documents with pictures it can be about 240 MB instead of 162 for a moment (measured once).
+- **If you hold Down over large Word files on a network drive,** Bex can read more from it than 0.1.5 did: 29 to 43 MB
+  instead of 23 for 15 files of 22 MB.
+- **A few things come a little later than in 0.1.5:** letters typed very fast into a search of drive C: (after about 0.06
+  instead of 0.02 seconds), the last photo of 24 megapixels after a held Down key (0.06 instead of 0.02), and the icons of
+  programs on a network drive.
+- **If you go Back and press Delete at once,** Bex can ask although nothing is wrong, for example when you have just deleted
+  something inside that folder yourself.
+- **The preview asks before it loads a large file:** above 128 MB on this PC and on network drives, and in S3 above 8
+  MB, or 64 MB for PowerPoint. "Preview anyway" shows it. PowerPoint files, texts and archives on this PC and on network
+  drives have no such limit. A PDF on a network drive that Windows can't open asks above 64 MB already. On this PC a
+  Word file counts without its pictures.
+- **When a Word or Markdown file is saved again while you look at it,** the preview can jump to its beginning. At the
+  end of a log that grows, the preview stays where you are and does not run along.
+- **In S3, and on a server that does not report changes,** the preview does not notice that a file has changed. Press F5 or
+  select it again. We read this in the code and did not try it.
+- **A PowerPoint file whose pictures state a wrong size** shows grey boxes in their place.
+- **Ctrl+Z does nothing while the preview pane has the keyboard.** Click into the list first.
+- **If you press Delete twice,** Bex can say that there was a problem, although the file is in the Recycle Bin as it should
+  be.
+- **While Bex asks what to do because a drive is full,** the status bar still shows the free space from before the copy.
+- **If you stop a copy or move right after it began,** the total in the message can be too small, for example "Stopped
+  after 3 of 406 items" when there were 526. The number of finished items is right.
+- **"This file is open in another program" stays in the preview** after that program has closed the file. Select another
+  file and come back.
+- **If the animations of Windows are switched on or off** while Bex is open, it notices only at its next start.
 - **Bex sometimes closes by itself while it shows PDF files** on our test PCs, which imitate an Intel processor. A small
   test program showed that the imitation makes the mistake, so a real Intel PC should not have it. If you see it, turn
   the preview pane off with Alt+P and tell us.
@@ -444,7 +504,8 @@ These are only in the way:
 - **If somebody replaces an archive while a tab is inside it,** the new content shows when you come back to the tab or
   press F5, not at once. A text or table that you are looking at just then can show old and new lines together without
   saying so. Nothing on the disk is wrong.
-- **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test.
+- **Replacing thousands of small files on a network drive** is slow: 15,000 took more than a minute in our test. That was
+  with an older version, and we have not measured it again.
 - **Files cut in another program** turn pale in Bex a third of a second later than before. If that program hangs, they
   do not turn pale at all. Pasting works.
 - **The open preview pane takes room and memory.** In a window of the first size, the list leaves out the "Type" column
@@ -498,10 +559,10 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.5 itself
-  was tried only in virtual machines with Windows 11 that imitate an Intel processor, with network drives only from
-  shares on the same machine, and with S3 only on small test servers. Try it on copies before you trust it with the only
-  version of something.
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.6 itself
+  was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
+  drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
+  only version of something.
 
 ## For developers
 
