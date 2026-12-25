@@ -14,7 +14,7 @@ use std::{
 };
 
 use bex_core::{
-    backend::{Backend, Backends, Caps, Sink, VolumeKey, WriteOpts},
+    backend::{Backend, Backends, Caps, Meta, Sink, VolumeKey, WriteOpts},
     entry::{Attrs, Entry, Time},
     error::{Error, ErrorKind, Reason, Result},
     job::{Cancel, JobCtl},
@@ -37,6 +37,8 @@ pub struct Crowd {
     large: [AtomicUsize; 2],
     all: [AtomicUsize; 2],
     renames: [AtomicUsize; 2],
+    /// How long a server takes for a small file.
+    pub small_takes: Mutex<Duration>,
     /// How often somebody was asked to allow something as an administrator.
     pub prompts: AtomicUsize,
     /// They say no.
@@ -104,6 +106,10 @@ impl Crowd {
         }
         if is_large {
             std::thread::sleep(Duration::from_millis(3)); // or none would meet another
+        }
+        let takes = *self.small_takes.lock().unwrap();
+        if !is_large && !takes.is_zero() {
+            std::thread::sleep(takes);
         }
         let result = run();
         of.iter().for_each(|[now, _]| {
@@ -318,6 +324,56 @@ impl FastOps for MemFast {
 }
 
 /// S3: folders exist by having something in them, so nothing needs a parent.
+/// The same disk as seen through a network drive.
+struct Share(MemBackend);
+
+impl Backend for Share {
+    fn caps(&self) -> Caps {
+        Caps {
+            remote: true,
+            recycle_bin: false,
+            ..self.0.caps()
+        }
+    }
+    fn volume(&self, at: &Location) -> VolumeKey {
+        self.0.volume(at)
+    }
+    fn list(
+        &self,
+        at: &Location,
+        cancel: &Cancel,
+        sink: &mut dyn FnMut(Vec<Entry>) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.0.list(at, cancel, sink)
+    }
+    fn stat(&self, at: &Location) -> Result<Entry> {
+        self.0.stat(at)
+    }
+    fn open_read(&self, at: &Location, range: Option<Range<u64>>) -> Result<Box<dyn Read + Send>> {
+        self.0.open_read(at, range)
+    }
+    fn open_write(&self, at: &Location, options: &WriteOpts) -> Result<Box<dyn Sink + '_>> {
+        self.0.open_write(at, options)
+    }
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.0.create_dir(at)
+    }
+    fn set_meta(&self, at: &Location, meta: &Meta) -> Result<()> {
+        self.0.set_meta(at, meta)
+    }
+    fn delete(&self, at: &Location) -> Result<()> {
+        self.0.delete(at)
+    }
+    fn delete_many(
+        &self,
+        items: &[Location],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64, &Location) -> ControlFlow<()>,
+    ) -> Result<Vec<(Location, Error)>> {
+        self.0.delete_many(items, cancel, progress)
+    }
+}
+
 struct Cloud(MemBackend, Arc<Crowd>);
 
 impl Cloud {
@@ -554,6 +610,41 @@ impl Lab {
             cloud,
             engine,
         }
+    }
+
+    /// The same with everything on network drives, whose files take this long each. `C:` keeps its bin.
+    pub fn on_shares(takes: Duration) -> Self {
+        let lab = Self::new(true);
+        lab.disk.set_caps(Caps {
+            remote: true,
+            ..lab.disk.caps()
+        });
+        *lab.crowd.small_takes.lock().unwrap() = takes;
+        lab
+    }
+
+    /// Only `D:` is a network drive.
+    pub fn with_one_share(takes: Duration) -> Self {
+        let backends = Backends::new();
+        let there = backends.clone();
+        let lab = Self::with(true, |setup| {
+            let before = std::mem::replace(&mut setup.backends, backends);
+            setup
+                .backends
+                .register(Scheme::S3, move |at, _| before.for_location(at));
+        });
+        let (disk, share) = (
+            Arc::new(lab.disk.clone()),
+            Arc::new(Share(lab.disk.clone())),
+        );
+        there.register(Scheme::Local, move |at, _| {
+            Ok(match at.to_string().starts_with("D:") {
+                true => share.clone(),
+                false => disk.clone(),
+            })
+        });
+        *lab.crowd.small_takes.lock().unwrap() = takes;
+        lab
     }
 
     /// A few folders with something in them, below `C:\in`.

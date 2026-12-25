@@ -70,6 +70,12 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `SystemParametersInfo(SPI_SETCLIENTAREAANIMATION, ..., SPIF_SENDCHANGE)`: Bex keeps what it read when it started, in
   both directions, also seconds later. `watch_look` in `win/events.rs` relies on `AnimationsEnabledChanged` alone; not
   tried with the switch in Windows' own Settings.
+- **`bex-platform`, a connection that breaks while small files are copied to a share**: when the server comes back only
+  after Bex has given up, now and then one file stays under its real name, empty or with the wrong content, and the next
+  start does not remove it (seen in 1 of 6 cuts with 0.1.5, and in 2 of 8 with 16 threads). One of the file's notes had
+  been struck out, so perhaps `note.end` in `win/file_ops.rs` hears an error there that it doesn't take for a lost
+  connection. The operation does say that items had a problem. To see it: `cut.ps1` in
+  `~/.cache/bex/out/fast-repair-net-ops-kit`.
 
 Whoever finds another one writes it here.
 

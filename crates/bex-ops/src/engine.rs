@@ -17,6 +17,7 @@ use bex_core::{
     error::{Error, Result},
     job::{JobCtl, Transit},
     location::Location,
+    path::LocalPath,
 };
 use bex_platform::{FastOps, RecycleBin, Services};
 use parking_lot::{Condvar, Mutex};
@@ -404,6 +405,8 @@ struct Plan {
     /// The disks to line up for. Empty if nothing is copied.
     volumes: Vec<(VolumeKey, Location)>,
     lanes: Option<Lanes>,
+    /// Files are made on a network drive.
+    adds_to_share: bool,
     folders: Vec<Location>,
 }
 
@@ -457,6 +460,12 @@ impl Shared {
                 let mut state = inner.state.lock();
                 state.stages.extend(plan.stages);
                 state.lanes = engine.lanes.or(plan.lanes).unwrap_or(Lanes::SSD);
+                if plan.lanes == Some(Lanes::SHARE) {
+                    state.spread();
+                    if plan.adds_to_share {
+                        state.limit_folders();
+                    }
+                }
                 state.folders = plan.folders;
             }
             if engine.enter(&inner, plan.volumes, now) {
@@ -793,6 +802,11 @@ impl Inner {
             return plan;
         }
         let stage = |works, in_order| vec![Stage { works, in_order }];
+        if let What::Recycle(items) | What::Delete(items) = &what
+            && self.is_any_on_share(items)
+        {
+            plan.lanes = Some(Lanes::SHARE);
+        }
         match what {
             What::Copy(items, to) => {
                 self.plan_transfer(&mut plan, items, to, Goal::Copy);
@@ -868,11 +882,25 @@ impl Inner {
         Some(self.tools.backends.for_location(at).ok()?.caps())
     }
 
+    /// Whether anything is on a network drive. Asks once for each drive, because a drive can take a moment to answer.
+    fn is_any_on_share(&self, items: &[Source]) -> bool {
+        let mut roots = Vec::new();
+        items.iter().any(|item| {
+            let Some(root) = item.at.local().map(LocalPath::root) else {
+                return false;
+            };
+            if roots.last() == Some(&root) || roots.contains(&root) {
+                return false;
+            }
+            roots.push(root);
+            self.caps(&item.at).is_some_and(is_share)
+        })
+    }
+
     fn plan_transfer(&self, plan: &mut Plan, items: Vec<Source>, to: Location, goal: Goal) {
         let backends = &self.tools.backends;
-        let mut lanes = Lanes::SSD;
         let mut can_rename = true;
-        let mut seeks = false;
+        let (mut seeks, mut elsewhere, mut on_share) = (false, false, false);
         let mut look = |at: &Location| {
             let Ok(backend) = backends.for_location(at) else {
                 return None; // the items will say what is wrong
@@ -880,15 +908,13 @@ impl Inner {
             let caps = backend.caps();
             can_rename &= caps.rename;
             seeks |= caps.seek_penalty;
-            if caps.seek_penalty {
-                lanes = Lanes::HDD;
-            } else if caps.remote && lanes != Lanes::HDD {
-                lanes = Lanes::NETWORK;
-            }
+            on_share |= is_share(caps);
+            elsewhere |= caps.remote && !is_share(caps);
             Some((backend.volume(at), at.clone()))
         };
         plan.touch(Some(to.clone()));
         let target = look(&to);
+        plan.adds_to_share = self.caps(&to).is_some_and(is_share);
         let mut volumes: Vec<_> = target.iter().cloned().collect();
         let mut from: Vec<Location> = Vec::new();
         for source in &items {
@@ -920,7 +946,12 @@ impl Inner {
             }
             plan.volumes = different;
         }
-        plan.lanes = Some(lanes);
+        plan.lanes = Some(match () {
+            _ if seeks => Lanes::HDD,
+            _ if elsewhere => Lanes::NETWORK,
+            _ if on_share => Lanes::SHARE,
+            _ => Lanes::SSD,
+        });
         let works = items.into_iter().enumerate().map(|(number, source)| {
             let mut item = item(source, goal, Act::Start);
             item.into = Some(to.clone());
@@ -944,6 +975,7 @@ impl Inner {
         let outcome = {
             let mut state = self.state.lock();
             state.stop_clock();
+            debug_assert!(state.is_at_rest(), "a thread is still counted in a folder");
             Outcome {
                 cancelled: self.ctl.is_cancelled(),
                 items: progress.items_done,
@@ -988,6 +1020,11 @@ impl Inner {
             self.state.lock().note(problem);
         }
     }
+}
+
+/// Whether something is on a network drive, and not in S3.
+fn is_share(caps: Caps) -> bool {
+    caps.remote && caps.real_paths
 }
 
 fn whole_drive(at: &Location) -> Problem {
