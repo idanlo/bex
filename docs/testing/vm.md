@@ -2,9 +2,11 @@
 
 Bex is **built on the Mac** (`tools/build-win`, see [`../architecture.md`](../architecture.md) section 9) and run in
 Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are four
-VMs, called lanes: lane 1 is the person's own VM, and lanes 3, 5 and 6 are copies of it for testing (5 and 6 with
-4 GB of memory instead of 6; lanes 2 and 4 were deleted on 2026-12-25 to give the Mac its disk back, and
-`tools/vm/lane status` lists the lanes that exist). Take lane 1 only when no other is free, and change none of its settings. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
+VMs, called lanes: lane 1 is the person's own VM, and lanes 3, 5 and 6 are copies of it for testing (lanes 2 and 4 were
+deleted on 2026-12-25 to give the Mac its disk back, and `tools/vm/lane status` lists the lanes that exist).
+Take lane 1 only when no other is free, and change none of its settings. Work that makes a share, a firewall
+rule, a registry key or a certificate must not run there at all: ask with `tools/vm/lane acquire --not 1`, and
+lane 1 is never handed out. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
 `tools/vm/lane release <n>`. Never use a VM you have not acquired.
 
 Everything below was run on 2026-12-23 unless it says otherwise.
@@ -12,7 +14,7 @@ Everything below was run on 2026-12-23 unless it says otherwise.
 | | |
 | --- | --- |
 | VM id | Whatever `tools/vm/lane acquire` printed (pass it as `vm` to every tool) |
-| Hardware | 4 vCPU, 6 GB (lanes 5 and 6: 4 GB), 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
+| Hardware | 4 vCPU, 6 GB, 1440x900 at 100% and 120 Hz, "VMPal VirtIO GPU 3D" (Direct3D feature level 12_1) |
 | `Z:\bex-out\<stage>\` | What `tools/build-win` staged on the Mac (`~/.cache/bex/out/<stage>/`), read-only |
 | `Z:\bex\tools\vm\run.ps1` | Starts a staged build: copies it to `C:\dev\run\<stage>`, empty data folder, launches it |
 | `C:\dev\launch.ps1` | What `run.ps1` uses to start a GUI app on the desktop (below) |
