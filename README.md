@@ -413,6 +413,9 @@ These are only in the way:
   The file stays as it is and your old tabs come back at the next start, but the tabs of that one run are not kept. If the
   file was damaged, Bex keeps it aside and saves your tabs as soon as the other program lets go; the same goes for the
   settings.
+- **If you rename a folder that is open in another tab,** that tab keeps the old address and the old list, and files do not
+  open from there. Go to the folder again under its new name.
+- **A `.zst` file that was put together from several parts** shows only its first part in the preview, without saying so.
 - **With more than 5,000 items selected, or with a folder among them,** the preview pane shows no total size. The status
   bar has the size of the files.
 - **After you change "Refuse" in Settings back to another choice,** S3 tabs that show the page about it stay as they
