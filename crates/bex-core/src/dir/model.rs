@@ -203,6 +203,8 @@ pub(super) struct Model {
     held: Vec<Held>,
 
     listing: u64,
+    /// The last one that ended, however it did.
+    ended: u64,
     refresh: Option<Vec<Entry>>,
     state: LoadState,
     /// Names that something happened to since the listing began. The listing may have read them before that, so what
@@ -251,6 +253,7 @@ impl Model {
             plain: None,
             held: Vec::new(),
             listing: 0,
+            ended: 0,
             refresh: None,
             state: LoadState::Loading,
             touched: HashMap::new(),
@@ -302,7 +305,8 @@ impl Model {
                 let place = self.place_number(place);
                 self.add_all(&batch, place)
             }
-            Message::Finished(_, result) => {
+            Message::Finished(listing, result) => {
+                self.ended = listing; // first: whoever waits for it has to hear of it also when the rest panics
                 self.finish(result);
                 Urgency::Now
             }
@@ -1208,6 +1212,7 @@ impl Model {
             total: self.live,
             hidden,
             sequence: self.sequence,
+            ended: self.ended,
             content: self.content,
             timing: self.timing,
         }

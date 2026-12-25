@@ -25,7 +25,7 @@ impl Fixture {
         panic!("nobody asks");
     }
 
-    fn push(&mut self, button: &'static str) {
+    pub(super) fn push(&mut self, button: &'static str) {
         let button = self.cx.debug_bounds(button).expect("the button");
         self.cx
             .simulate_click(button.center(), Modifiers::default());

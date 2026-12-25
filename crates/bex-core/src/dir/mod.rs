@@ -274,6 +274,8 @@ struct Listing {
     running: bool,
     /// A rescan is planned.
     planned: bool,
+    /// See [`Dir::leave`].
+    left: bool,
     /// Where the rows that are shown end, if there is more. Moves on with every batch.
     rest: Option<ListPlace>,
 }
@@ -334,6 +336,14 @@ impl Dir {
         }
     }
 
+    /// Whether a snapshot has the end of the newest listing in it. Its [`state`](Snapshot::state) alone doesn't say it:
+    /// right after [`refresh`](Self::refresh), and for a moment after the disk has answered, the newest snapshot is
+    /// still from before.
+    pub fn is_up_to_date(&self, snapshot: &Snapshot) -> bool {
+        let listing = self.0.listing.lock();
+        !listing.running && listing.number == snapshot.ended
+    }
+
     /// Loads the next part of a folder that is [`LoadState::Partial`]: call it when the person scrolls near the end.
     /// It shows as [`LoadState::Loading`] again until the part is there. Also goes on after [`stop`](Self::stop) and
     /// after a failure. Does nothing when there is no more, or when it is loading already, so it can be called as
@@ -359,6 +369,18 @@ impl Dir {
         // Said here and not by the listing thread, which may be stuck in a call to a dead server.
         self.0
             .post(Message::Finished(listing.number, Err(Error::cancelled())));
+    }
+
+    /// Ends everything that goes on in the folder or is planned, until [`refresh`](Self::refresh): for a folder that is
+    /// kept while nobody looks at it. Unlike after [`stop`](Self::stop), what a watcher has said is forgotten too, so
+    /// the rows are out of date from here on.
+    pub fn leave(&self) {
+        self.stop();
+        {
+            let mut listing = self.0.listing.lock();
+            (listing.left, listing.planned) = (true, false);
+        }
+        *self.0.noticed.lock() = Noticed::default();
     }
 
     /// Applies changes to items in this folder whose details are known: the results of our own operations. They show
@@ -546,6 +568,7 @@ impl Shared {
             ended: None,
             running: true,
             planned: false,
+            left: false,
             rest: rest.clone(),
         };
         self.post(Message::Started(number, start));
@@ -596,6 +619,9 @@ impl Shared {
     /// something changes would never get to the end of a slow folder.
     fn plan_rescan(self: &Arc<Self>) {
         let mut listing = self.listing.lock();
+        if listing.left {
+            return;
+        }
         if std::mem::replace(&mut listing.planned, true) || listing.running {
             return;
         }
@@ -628,8 +654,12 @@ impl Shared {
         let location = shared.location.clone();
         drop(shared);
         let found = waiting.look_up(ignore_case, |name| {
-            let reading_all = this.upgrade()?.listing.lock().planned;
-            (!reading_all).then(|| stat(&*backend, &location, name))
+            let for_nothing = {
+                let shared = this.upgrade()?;
+                let listing = shared.listing.lock();
+                listing.planned || listing.left
+            };
+            (!for_nothing).then(|| stat(&*backend, &location, name))
         });
         let (Some((changes, gone)), Some(shared)) = (found, this.upgrade()) else {
             return;
@@ -989,6 +1019,54 @@ mod tests {
             all.item(slot).unwrap().name,
             stopped.item(slot).unwrap().name
         );
+    }
+
+    #[test]
+    fn a_snapshot_from_before_a_refresh_is_not_up_to_date() {
+        let test = open(20, |_| {});
+        let before = test.done();
+        assert!(test.dir.is_up_to_date(&before));
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        assert!(!test.dir.is_up_to_date(&before));
+        let news = Entry::file("news", 1);
+        test.dir.apply(vec![Change::Added(news)]);
+        let meanwhile = test.until("news", |s| s.len() == 21);
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+        drop(gate);
+        let after = test.until("read", |s| test.dir.is_up_to_date(s));
+        assert_eq!(after.state(), &LoadState::Done);
+        assert!(!test.dir.is_up_to_date(&before), "not the old ones");
+        assert!(!test.dir.is_up_to_date(&meanwhile));
+
+        let gate = test.disk.stall(Op::List, 1);
+        test.dir.refresh();
+        test.dir.stop();
+        let stopped = test.until("stopped", |s| test.dir.is_up_to_date(s));
+        assert_eq!(stopped.state(), &LoadState::Stopped);
+        drop(gate);
+    }
+
+    #[test]
+    fn a_folder_that_was_left_is_not_read_again() {
+        let test = open(20, |_| {});
+        test.done();
+        let asked = |test: &Test| (test.disk.calls(Op::List), test.disk.calls(Op::Stat));
+        let before = asked(&test);
+        test.disk.add_file(&at(r"C:\f\news"), [0]);
+        test.dir.notice(vec![Notice::Rescan]);
+        test.dir.leave();
+        // A watcher may still say something while it is being ended.
+        test.dir.notice(vec![Notice::Rescan]);
+        test.dir.notice(vec![Notice::Added("news".into())]);
+        thread::sleep(RESCAN_EVERY + Duration::from_millis(200));
+        assert_eq!(asked(&test), before);
+        test.dir.refresh();
+        test.until("read again", |s| s.len() == 21);
+        // From here on it hears again.
+        test.disk.add_file(&at(r"C:\f\more"), [0]);
+        test.dir.notice(vec![Notice::Added("more".into())]);
+        test.until("the notice", |s| s.len() == 22);
     }
 
     #[test]

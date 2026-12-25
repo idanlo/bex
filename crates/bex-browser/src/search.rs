@@ -29,7 +29,7 @@ use gpui::{App, AppContext as _, Context, SharedString, Task, Window};
 use parking_lot::{Condvar, Mutex};
 
 use crate::{
-    listing::{Listing, Wake, next_wakes},
+    listing::{Check, Listing, Wake, next_wakes},
     messages::{Answer, Message},
     shared::Shared,
     tab::{FilesTab, view_options},
@@ -470,6 +470,8 @@ impl FilesTab {
         }));
         search.changed.take(); // it reads everything after those changes
         let (here, top) = (folder.snapshot.clone(), folder.location().clone());
+        // A list from memory is still being compared with the folder.
+        let read_again = read_again || folder.check == Check::Running;
         let here = Some(here).filter(|here| !read_again && is_complete(here));
         let (names, before) = search.names(read_again, &options.clone(), || {
             Walk::start(services.backends, top, here, options, walk::MEMORY)

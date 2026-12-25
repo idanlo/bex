@@ -199,7 +199,7 @@ Three separate things: the **selection** (any number of items), the **focus** (o
 - The anchor and the selection follow the items, not their positions. Sorting, grouping, a new file appearing or a refresh keep both. If the anchor disappears, the focused item takes over.
 - If a selected item is deleted by someone else, it leaves the selection quietly.
 - After a delete, the item that took the place of the first deleted one gets focus and selection. After deleting the last item, the one before it does.
-- A new folder starts with the first item focused but not selected, and no ring. The first Down selects it. Going back or up restores what was selected.
+- A new folder starts with the first item focused but not selected, and no ring. The first Down selects it. Going back or up restores what was selected, except what has another name by now.
 - The focus ring shows only after keyboard input, and disappears with the next mouse press.
 - When the list loses focus or the window is inactive, the selection turns neutral. It is never hidden.
 
@@ -266,6 +266,17 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 4. Icons start as the generic one for the type and are replaced when the shell answers. A file never shows the icon of a folder. Row height never changes. On a network drive, the icons that programs, shortcuts and the like have of their own are fetched once their rows have stayed in view for 200 ms, from the top down, and drawn several at a time.
 5. The Type column has Windows' name for a type from the first moment. Only a type that nobody has seen since Bex started says "PDF File" until Windows has answered. When another program takes over a type, open folders follow.
 6. Pressing Back at any time cancels the load.
+
+**Folders the tab has been in** show at once, with what was selected and where the list was scrolled to, on Back, Forward, Up and any other way that leads there. That is the list as it was. The folder is read again behind it, and what has changed since then goes in, out or to its new place without moving the first visible row.
+
+- Up to 8 folders of one tab are kept, up to 200,000 items in one tab and 400,000 in all tabs. The one that was left first goes first, and all of them go with the tab. Folders in S3, folders that are empty or were not read to their end, and larger ones are read from the start, as when they are opened for the first time.
+- What was on a USB stick, a disc or a share with a letter is forgotten when Windows says that a drive has come, gone or changed.
+- Until the folder has been read, what is done works on the names in the list, and a file that is gone by then fails as any file that has just been deleted. An item that turns out to have another name leaves the selection. An edit of a name ends when its item is gone.
+- Delete and Shift+Delete wait until the folder has been read, because another file can have the name by now. On a disk nobody notices. If everything that was selected is as the person saw it, Delete goes on as always. If something is gone, has another name, or has another size or date, the question of section 13 comes for what is still selected, with what is there now, also where the setting says that the Recycle Bin needs none. The same for a Delete in the first second after such a change. If nothing is selected any more, nothing happens. Selecting something else, or leaving the folder, takes the Delete back. A drag starts only once the folder has been read, too. Cut works at once and on the names: whatever has the name when it is pasted is moved as a whole, and Undo brings it back.
+- Who scrolls the list before the folder has been read stays where they are.
+- When reading takes longer than 300 ms, as on a slow server, the waiting bar moves over the list. After 5 seconds the status bar says "26 items, still waiting for \\files01…". When it fails, the message of section 20 takes the place of the rows, as for a folder that disappears while it is open.
+
+**The selected folder is read ahead.** When one folder has been selected with a key or a click for 100 ms, Bex starts to read it, so that Enter finds the list ready. One at a time, and only an ordinary folder on the fixed disk that the person's own folders are on: not a link, not a folder of a cloud drive, nothing on a server, a USB stick or a second disk, which may be asleep. The list goes when something else is selected or when it has more than 200,000 items. When it is opened, it is compared with the folder once more, as one that was kept.
 
 History holds 100 entries per tab. Each has its selection and scroll position. Press and hold Back or Forward for 400 ms, or right-click it, for the list.
 
@@ -1047,7 +1058,7 @@ Messages sit in the middle of the list, 14 / 20: one sentence in primary text, a
 
 | Case | Text | Buttons |
 | --- | --- | --- |
-| Loading over 300 ms | The waiting bar under the header. No text and no placeholder rows | |
+| Loading over 300 ms | The waiting bar under the header. No text and no placeholder rows. A list from before stays below it (section 5) | |
 | Loading over 5 seconds | "Still waiting for \\files01…" | Stop |
 | Empty folder | "This folder is empty." | |
 | Only hidden items | "This folder has 3 hidden items." | Show hidden items |

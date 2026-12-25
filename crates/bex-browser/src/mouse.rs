@@ -11,7 +11,12 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{header::ROW_MARGIN, tab::FilesTab, tips::Part};
+use crate::{
+    header::ROW_MARGIN,
+    listing::{Check, Listing},
+    tab::FilesTab,
+    tips::Part,
+};
 
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
@@ -314,6 +319,12 @@ impl FilesTab {
             return;
         }
         if press.on_item {
+            // A list from memory. The drag starts with the next move after the list is right: what is dropped on the
+            // Recycle Bin must be what the person sees.
+            let compares = |listing: &Listing| listing.check == Check::Running;
+            if self.ready().is_some_and(compares) {
+                return;
+            }
             return self.drag_files(window, cx);
         }
         let (start, modifiers) = (press.at, press.modifiers);

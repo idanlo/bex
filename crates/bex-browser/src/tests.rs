@@ -29,6 +29,7 @@ use serde_json::json;
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod archives;
+mod kept;
 mod objects;
 mod pins;
 mod places;

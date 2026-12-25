@@ -44,7 +44,7 @@ impl Watcher for Watching {
 }
 
 impl Watching {
-    fn is_on(&self, folder: &str) -> bool {
+    pub(super) fn is_on(&self, folder: &str) -> bool {
         let folders = self.folders.lock();
         folders
             .iter()
@@ -76,12 +76,14 @@ pub(super) struct Drives {
     /// Of 100 GB, on each of them. `None`: they don't answer.
     free: Arc<Mutex<Option<u64>>>,
     changed: Arc<Mutex<Option<Changed>>>,
+    /// The folder of the person who is signed in. Windows always has one, and most tests don't care.
+    pub(super) profile: Arc<Mutex<Option<LocalPath>>>,
     /// What File Explorer and Clover say. Neither is there without it.
     pub(super) outside: Arc<Mutex<HashMap<PinSource, Result<OutsidePins>>>>,
 }
 
 impl Drives {
-    fn set(&self, letters: &str) {
+    pub(super) fn set(&self, letters: &str) {
         *self.letters.lock() = letters.chars().collect();
         let changed = self.changed.lock().clone();
         if let Some(changed) = changed {
@@ -92,6 +94,9 @@ impl Drives {
 
 impl Places for Drives {
     fn known_folder(&self, which: KnownFolder) -> Option<LocalPath> {
+        if which == KnownFolder::Profile {
+            return self.profile.lock().clone();
+        }
         (which == KnownFolder::Documents).then(|| LocalPath::parse(r"C:\work").expect("a path"))
     }
 

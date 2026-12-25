@@ -206,9 +206,13 @@ fn names_of_types_stay_until_windows_changes_them(cx: &mut TestAppContext) {
     assert_eq!(*windows.types.lock(), ["txt", "pdf"], "only what is new");
 
     // Another program is there for all of them. The open folder follows, and so does the next one.
+    let kept = |f: &mut Fixture| f.tab.read_with(&f.cx, |tab, _| tab.shelf.items());
+    assert!(kept(&mut f) > 0, "C:\\work is there for Back");
     *windows.word.lock() = "New";
     let changed = windows.changed.lock().clone().expect("somebody listens");
     changed();
+    f.settle();
+    assert_eq!(kept(&mut f), 0, "it has the old names");
     f.until("the open folder has the new names", |tab| {
         let listing = tab.listing.as_ref().expect("a folder");
         let mut rows = listing.snapshot.rows(0..2);
