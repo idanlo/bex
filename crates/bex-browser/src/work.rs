@@ -737,7 +737,7 @@ impl FilesTab {
             let seen = listing.snapshot.clone();
             let selected = listing.selection.selected_rows(&seen);
             let slots: Vec<Slot> = selected.map(|item| item.slot).collect();
-            self.late_delete = (!slots.is_empty()).then(|| LateDelete {
+            self.late_delete = (!slots.is_empty()).then_some(LateDelete {
                 permanently,
                 listing: listing.number,
                 slots,
