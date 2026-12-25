@@ -1048,6 +1048,7 @@ Then Bex says so in a message box of Windows, titled "Bex", with one button, "OK
 - It comes only while no window of this start has been seen, never beside one. A start that hands its folder to the Bex that runs already is no failure.
 - It doesn't come where nobody could press "OK": in a service, a task that runs while nobody is signed in, or over SSH. `BEX_NO_BOX=1` turns it off for scripts and tests. The exit code and the log are the same.
 - A data folder that can't be made or read is no reason: Bex opens its window with the defaults.
+- A drive that keeps short names, as C: does, hides the long path: File Explorer then starts `C:\Users\sam\LONGNA~1\bex.exe`, and the window opens as always. Many servers keep none, and there the box comes.
 
 Writing rules: say what happened and what to do. No "please", no "sorry", no "oops", no exclamation marks. Name the file, drive or server. Error codes come last. A button says what it does, and the result uses the same verb.
 
