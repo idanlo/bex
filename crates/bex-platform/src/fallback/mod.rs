@@ -271,8 +271,8 @@ impl Clipboard for MemoryClipboard {
         Ok(())
     }
 
-    fn has_content(&self) -> bool {
-        self.0.lock().content.is_some()
+    fn has_picture(&self) -> bool {
+        matches!(self.0.lock().content, Some(Pasted::Picture(_)))
     }
 
     fn content(&self, reply: Reply<Option<Pasted>>) {

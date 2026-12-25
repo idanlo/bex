@@ -239,6 +239,7 @@ impl FilesTab {
             }
             content => content.clone(),
         };
+        let called = name.clone();
         let read = move || {
             let bytes = match content {
                 NewContent::Bytes(bytes) => bytes,
@@ -249,13 +250,15 @@ impl FilesTab {
             };
             Ok((name, bytes))
         };
-        self.make_file(folder, read, window, cx);
+        self.make_file(folder, &called, read, window, cx);
     }
 
-    /// Makes a file with the name and the content that `read` gives, and starts editing its name. `read` may block.
+    /// Makes a file with the name and the content that `read` gives, and starts editing its name. `read` may block, and
+    /// until it is done the file is spoken of as `called`.
     pub(crate) fn make_file(
         &mut self,
         folder: Location,
+        called: &bex_core::Name,
         read: impl FnOnce() -> bex_core::error::Result<(bex_core::Name, Vec<u8>)> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -264,6 +267,7 @@ impl FilesTab {
         let services = &Shared::of(cx).services;
         let backends = services.backends.clone();
         let into = folder.clone();
+        let item = folder.child(called, Kind::File).unwrap_or(folder.clone());
         let make = move |job: &bex_ops::External| {
             let (name, bytes) = read()?;
             job.ctl().checkpoint()?; // it may have been cancelled meanwhile
@@ -274,7 +278,7 @@ impl FilesTab {
         };
         let job = services
             .ops
-            .run(JobKind::NewFile, vec![folder.clone()], Some(folder), make);
+            .run(JobKind::NewFile, vec![item], Some(folder), make);
         self.follow(job, Then::Edit, window, cx);
     }
 }

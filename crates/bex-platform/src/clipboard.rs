@@ -83,8 +83,8 @@ pub trait Clipboard: Send + Sync {
     /// another program is reading it right now, it is emptied a moment later.
     fn take_back(&self, owner: Owner) -> Result<()>;
 
-    /// Whether there is a picture or text and no files. Quick, for enabling the Paste command.
-    fn has_content(&self) -> bool;
+    /// Whether there is a picture. Quick.
+    fn has_picture(&self) -> bool;
 
     /// Asks for the picture on the clipboard, or else the text. `None` if there are files, or neither. The program that
     /// owns it may be slow. More than 256 MB is an error.

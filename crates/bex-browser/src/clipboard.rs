@@ -52,7 +52,7 @@ impl OnClipboard {
                 while changes.try_recv().is_ok() {}
                 let Ok(cut) = this.update(cx, |this, cx| {
                     this.has_files = this.clipboard.has_files();
-                    this.has_content = this.clipboard.has_content();
+                    this.has_content = this.clipboard.has_picture() || this.clipboard.has_text();
                     this.ours.clear();
                     cx.notify();
                     ask_cut(&*this.clipboard)
@@ -232,20 +232,25 @@ impl FilesTab {
     /// Makes a file of the picture or text on the clipboard. The program it is from may take a while to hand it over,
     /// so the job waits for that.
     fn paste_content(&mut self, into: Location, window: &mut Window, cx: &mut Context<Self>) {
+        const PICTURE: &str = "Pasted picture.png";
+        const TEXT: &str = "Pasted text.txt";
         let clipboard = Shared::of(cx).services.platform.clipboard.clone();
-        if into.local().is_none() || !clipboard.has_content() {
-            return;
-        }
+        let name = match clipboard.has_picture() {
+            _ if into.local().is_none() => return,
+            true => PICTURE,
+            false if clipboard.has_text() => TEXT,
+            false => return,
+        };
         let read = move || {
             let (reply, content) = std::sync::mpsc::channel();
             clipboard.content(Box::new(move |content| _ = reply.send(content)));
             match content.recv().ok().transpose()?.flatten() {
-                Some(Pasted::Picture(png)) => Ok(("Pasted picture.png".into(), png)),
-                Some(Pasted::Text(text)) => Ok(("Pasted text.txt".into(), text.into_bytes())),
+                Some(Pasted::Picture(png)) => Ok((PICTURE.into(), png)),
+                Some(Pasted::Text(text)) => Ok((TEXT.into(), text.into_bytes())),
                 None => Err(Error::other("the clipboard is empty by now")),
             }
         };
-        self.make_file(into, read, window, cx);
+        self.make_file(into, &name.into(), read, window, cx);
     }
 
     /// Copies or moves files into a folder.
@@ -325,8 +330,8 @@ mod tests {
         fn take_back(&self, owner: Owner) -> Result<()> {
             self.memory.take_back(owner)
         }
-        fn has_content(&self) -> bool {
-            self.memory.has_content()
+        fn has_picture(&self) -> bool {
+            self.memory.has_picture()
         }
         fn content(&self, _: Reply<Option<Pasted>>) {
             panic!("nobody pastes");

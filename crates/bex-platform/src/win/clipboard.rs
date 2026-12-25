@@ -573,12 +573,8 @@ impl Clipboard for WindowsClipboard {
         Ok(())
     }
 
-    fn has_content(&self) -> bool {
-        !has(FILES)
-            && [Form::Png, Form::Dib, Form::Text]
-                .map(number_of)
-                .into_iter()
-                .any(has)
+    fn has_picture(&self) -> bool {
+        has(number_of(Form::Png)) || has(number_of(Form::Dib))
     }
 
     fn content(&self, reply: Reply<Option<Pasted>>) {
@@ -722,7 +718,7 @@ mod tests {
             };
             clipboard.set_files(Owner::NONE, &all).unwrap();
             assert!(clipboard.has_files() && !clipboard.has_text());
-            assert!(!clipboard.has_content());
+            assert!(!clipboard.has_picture());
             assert_eq!(files(), Some(all.clone()));
             let cut = (intent == FileIntent::Cut).then_some(all);
             assert_eq!(cut_files(&clipboard), cut);
@@ -738,13 +734,14 @@ mod tests {
             clipboard.content(Box::new(move |content| tx.send(content.unwrap()).unwrap()));
             wait(&rx)
         };
-        assert!(clipboard.has_content());
+        assert!(!clipboard.has_picture());
         assert_eq!(content(), Some(Pasted::Text("one\r\ntwo\r\nü ".into())));
         // A picture comes before the text beside it, and "PNG" before the picture that Windows knows.
         let mut dib = [0; 48];
         (dib[0], dib[4], dib[8], dib[12], dib[14]) = (40, 2, 1, 1, 24);
         let both = [(CF_DIB.0 as u32, &dib[..]), (TEXT, &[65, 0, 0, 0])];
         put(Owner::NONE, &both).unwrap();
+        assert!(clipboard.has_picture());
         assert!(matches!(content(), Some(Pasted::Picture(png)) if png.starts_with(b"\x89PNG")));
         put(Owner::NONE, &[both[0], (number_of(Form::Png), b"png")]).unwrap();
         assert_eq!(content(), Some(Pasted::Picture(b"png".into())));
