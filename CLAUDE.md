@@ -125,6 +125,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   session, and 80 to 82 against 62 to 65 MB a minute after walking a folder of large mixed files with the preview pane
   open (three rounds, `memab.ps1` in `~/.cache/bex/out/rc-previews-kit/`). The difference is there 1.5 s after the first
   file is shown, so a neighbour that is read ahead is likely.
+- **Two tests fail now and then when the whole workspace is tested**, each once in `tools/check` on 26 Dec 2026, on a
+  branch that had touched neither crate; all of the workspace passed twice the same evening. Both run threads against
+  real time. `a_held_key_loads_only_where_it_stops` in `bex-preview`'s `pipeline/session/tests.rs`: two previews were
+  waiting where it allows one (`most_waiting: 2`); not again in six runs of the crate and six of the test alone.
+  `another_server_is_another_press` in `bex-s3`'s `tests/issuers.rs`: three certificates were fetched where it expects
+  one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the file. Not found out whether the
+  tests are too strict or the code does more than it should now and then.
 
 Whoever finds another one writes it here.
 
