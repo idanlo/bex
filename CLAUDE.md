@@ -136,6 +136,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `an_undo_while_names_are_compared_is_seen` in `bex-browser`'s `tests/search.rs` failed once together on 26 Dec 2026
   (`until_shown`, line 519), while a Windows build ran beside them. Not again in six runs of `tests::search`, and not in
   two runs of the whole crate.
+  `half_a_million_files` in `bex-browser`'s `tests.rs` gave up waiting ("never happens: all are there", after 11.7 s
+  where it takes 6) once the same evening in `tools/check`, with two Windows builds beside it and a load of 15; passed
+  three times alone under a load of 12, and with the whole workspace right after.
 
 - **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
   switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
