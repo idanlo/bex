@@ -475,7 +475,10 @@ files for operations. Measure speed only in a release build, on a process that n
 (GPUI turns view caching off once one connects).
 
 Profiles: `dev` builds dependencies optimized and without debug info, so the debug exe is usable and the target
-folder stays small. `release` is `opt-level 3`, thin LTO, one codegen unit, stripped.
+folder stays small. `release` makes the smallest exe that is not slower: `opt-level "s"`, and 3 for the crates that work
+per picture, row, pixel or byte, which the root `Cargo.toml` lists with the reason; fat LTO, one codegen unit, stripped. **A
+new crate that does such work goes on that list**, or it is slow. See [`testing/baseline.md`](testing/baseline.md), "The size
+of bex.exe".
 
 **One target folder, many checkouts.** Every checkout and agent worktree builds into the same target folder, to
 save disk. Cargo names a workspace crate's files after its place in the workspace, so without help two checkouts

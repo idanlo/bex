@@ -1,0 +1,11 @@
+# Stands in for jiff-tzdb 1.0.0. See README.md.
+[package]
+name = "jiff-tzdb"
+version = "1.0.0"
+edition = "2021"
+license = "Unlicense OR MIT"
+publish = false
+
+[lib]
+name = "jiff_tzdb"
+path = "lib.rs"
