@@ -181,6 +181,7 @@ fn zip(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
         };
         tree.add_path(&name, about);
     }
+    tree.totals.same_paths = archive.has_duplicate_names();
     emit(Content::Tree(Arc::new(tree.snapshot(true))));
     Ok(())
 }
@@ -275,7 +276,10 @@ fn tar<'a, R: Read + 'a>(
     emit: &mut dyn FnMut(Content),
     stop: &dyn Fn() -> bool,
 ) -> Result<(), Fail> {
-    let mut tree = Builder::default();
+    let mut tree = Builder {
+        slash_only: true,
+        ..Builder::default()
+    };
     let mut told = Instant::now();
     let mut pause = Duration::from_millis(50);
     for entry in entries {
@@ -780,6 +784,43 @@ mod tests {
             load(bytes[..bytes.len() - 60].to_vec(), "a.zip"),
             Err(Fail::Damaged)
         ));
+    }
+
+    #[test]
+    fn a_zip_says_that_a_path_is_in_it_twice() {
+        // The writer refuses the same name twice, so the second one gets it afterwards.
+        let zip = |second: &str| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in ["one.txt", second] {
+                let options = zip::write::SimpleFileOptions::default();
+                zip.start_file(name, options).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let bytes = zip("two.txt");
+        assert!(!tree(bytes.clone(), "a.zip").summary().same_paths);
+        let mut same = bytes;
+        while let Some(at) = same.windows(7).position(|name| name == b"two.txt") {
+            same[at..at + 7].copy_from_slice(b"one.txt");
+        }
+        let doc = tree(same, "a.zip");
+        assert!(doc.summary().same_paths);
+        assert_eq!(doc.children(None).len(), 1);
+    }
+
+    /// As `bex-archive` reads it, or a path would lead to another file.
+    #[test]
+    fn a_backslash_in_a_tar_is_part_of_the_name() {
+        let mut out = tar::Builder::new(Vec::new());
+        for path in [r"a\b.txt", "a/b.txt"] {
+            let mut header = tar::Header::new_old();
+            header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(0);
+            header.set_cksum();
+            out.append(&header, io::empty()).unwrap();
+        }
+        let doc = tree(out.into_inner().unwrap(), "a.tar");
+        assert_eq!(draw(&*doc), ["a/ 0", "a/b.txt 0", r"a\b.txt 0"]);
     }
 
     #[test]

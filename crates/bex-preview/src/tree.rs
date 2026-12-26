@@ -27,6 +27,9 @@ struct Builder {
     nodes: Vec<Item>,
     /// Folders by the folder they are in and their name.
     folders: HashMap<(Option<u32>, Arc<str>), u32>,
+    /// A backslash is a character like any other, as in a tar. Otherwise it separates folders: some programs for Windows
+    /// have written it into a zip.
+    slash_only: bool,
     /// Counts what is not in `nodes`; the rest is worked out in `snapshot`.
     totals: TreeSummary,
 }
@@ -91,8 +94,9 @@ impl Builder {
     /// Adds an item by its path in an archive, with the folders it is in. Parts like `..` are shown as they are: this
     /// is only a list, and a person should see what is in there.
     fn add_path(&mut self, path: &str, about: About) {
+        let slash_only = self.slash_only;
         let mut parts = path
-            .split(['/', '\\'])
+            .split(|c| c == '/' || c == '\\' && !slash_only)
             .filter(|part| !part.is_empty() && *part != ".")
             .peekable();
         let mut parent = None;

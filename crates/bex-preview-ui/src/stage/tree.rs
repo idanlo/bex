@@ -30,10 +30,11 @@ pub(super) struct TreeView {
     /// What `rows` was made from: the list, what is in it, and how many folders were changed. `Weak` keeps no archive in
     /// memory, but another one can't get its address: the same file is another list once it has changed.
     made_for: Option<(Weak<dyn TreeDoc>, u64, usize)>,
-    /// The folder that `rows` is the inside of, or the inside of the archive.
+    /// The folder that `rows` is the inside of, or the inside of the archive. `None` if nothing in it can be opened.
     top: Option<Location>,
-    /// The row that was clicked last, and `top` at that time.
-    clicked: Option<(u32, Option<Location>)>,
+    /// What was clicked last, if it can be opened, and `top` at that time. Not its id, which is another item's once the
+    /// list was made anew.
+    clicked: Option<(SelectedItem, Option<Location>)>,
 }
 
 impl TreeView {
@@ -43,7 +44,7 @@ impl TreeView {
     fn click(&mut self, id: u32, can_expand: bool, count: usize) -> Option<SelectedItem> {
         match count {
             1 => {
-                self.clicked = Some((id, self.top.clone()));
+                self.clicked = self.item(id).map(|item| (item, self.top.clone()));
                 if can_expand {
                     if !self.changed.remove(&id) {
                         self.changed.insert(id);
@@ -53,8 +54,8 @@ impl TreeView {
                 None
             }
             2 => {
-                let (id, top) = self.clicked.take()?;
-                (top == self.top).then(|| self.item(id))?
+                let (item, top) = self.clicked.take()?;
+                (top == self.top).then_some(item)
             }
             _ => None,
         }
@@ -170,7 +171,8 @@ pub(super) fn render(
     }
     let previews = stage.previews.read(cx);
     // Not what is selected: until that is loaded, the list is still the one before.
-    stage.tree.top = previews.view().preview_of.map(|item| {
+    let shown = previews.view().preview_of;
+    stage.tree.top = shown.filter(|_| !summary.same_paths).map(|item| {
         if item.entry.kind.is_container() {
             item.location.clone()
         } else {
@@ -405,6 +407,20 @@ mod tests {
 
         assert!(view.click(6, false, 1).is_none());
         assert!(!view.changed.contains(&6));
+        assert_eq!(
+            view.click(6, false, 2).unwrap().location,
+            at(r"C:\work\top_1.txt")
+        );
+
+        // The list was made anew in between, and the id is another item's.
+        view.click(6, false, 1);
+        let rows = view.rows.iter().cloned();
+        view.rows = rows
+            .map(|(depth, mut node)| {
+                node.id = (node.id + 1) % 7;
+                (depth, node)
+            })
+            .collect();
         assert_eq!(
             view.click(6, false, 2).unwrap().location,
             at(r"C:\work\top_1.txt")
