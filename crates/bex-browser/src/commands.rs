@@ -666,11 +666,14 @@ impl FilesTab {
                     return;
                 }
             }
-            if let Some(folder) = file.parent() {
+            open(Box::new(move |result| _ = reply.send(result)));
+            let opened = opened.await;
+            if matches!(opened, Ok(Ok(())))
+                && let Some(folder) = file.parent()
+            {
                 cx.update(|cx| crate::recents::worked_in(&folder, cx));
             }
-            open(Box::new(move |result| _ = reply.send(result)));
-            if let Ok(Err(error)) = opened.await
+            if let Ok(Err(error)) = opened
                 && !error.is_cancelled()
             {
                 log::warn!("cannot open {}: {error}", path.display());
