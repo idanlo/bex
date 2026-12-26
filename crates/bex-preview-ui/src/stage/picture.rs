@@ -8,7 +8,7 @@ use gpui::{
     checkerboard, div, px, rgb, size,
 };
 
-use super::Stage;
+use super::{Stage, device};
 use crate::previews::Pic;
 
 /// Thumbnails that come from Windows are at most this large. They stand for a picture that is larger.
@@ -32,12 +32,17 @@ pub(super) fn render(
     stage: &mut Stage,
     picture: Picture<Pic>,
     state: State,
+    room: Size<Pixels>,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
     let scale = window.scale_factor();
-    let place = stage.place;
-    let space = stage.previews.read(cx).box_of(place);
+    // The facts below take their part of what it was made for. A high picture is drawn smaller then, not decoded again.
+    let space = stage.previews.read(cx).box_of(stage.place);
+    let space = (
+        space.0.min(device(room.width, scale)),
+        space.1.min(device(room.height, scale)),
+    );
     let zoom = stage.zoom_now(cx);
     let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
     // The facts of the next item come before its picture.
@@ -69,7 +74,7 @@ pub(super) fn render(
     let image = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            // On whole pixels, and exactly as large as the picture: then no pixel of it is blended with the next.
+            // On whole pixels: where it is exactly as large as the picture, no pixel is blended with the next.
             let at = Bounds {
                 origin: window.pixel_snap_point(bounds.origin),
                 size: on_screen,

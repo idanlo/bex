@@ -250,8 +250,13 @@ fn poster(stage: &Stage, picture: Picture<Pic>, window: &Window, cx: &App) -> An
     let scale = window.scale_factor();
     let space = stage.previews.read(cx).box_of(stage.place);
     let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
+    // In the pane the facts below take a part of that space.
+    let share = match stage.place {
+        Place::Pane => 0.6,
+        Place::QuickLook => 0.7,
+    };
     let fit = (f32::from(space.0) / w)
-        .min(f32::from(space.1) * 0.7 / h)
+        .min(f32::from(space.1) * share / h)
         .min(1.);
     let (w, h) = (px((w * fit).round() / scale), px((h * fit).round() / scale));
     drawn(picture.image, w, h)

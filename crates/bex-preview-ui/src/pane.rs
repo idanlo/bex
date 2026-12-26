@@ -8,8 +8,8 @@ use bex_ui::{
 };
 use bex_workbench::{Pane, PreviewView, ShellLayout, Workbench};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
@@ -23,9 +23,8 @@ use crate::{
 
 const HEADER: Pixels = px(44.);
 const FACT_HEIGHT: Pixels = px(22.);
-/// A picture gets the same space however many facts there are: they arrive after it, and another size means that it is
-/// decoded once more.
-const FACTS: usize = 4;
+/// More facts than this are scrolled to.
+const MOST_LINES: usize = 8;
 
 pub(crate) struct PreviewPane {
     workbench: WeakEntity<Workbench>,
@@ -35,6 +34,8 @@ pub(crate) struct PreviewPane {
     /// What is below the content, and the kind of that content. Until something of the next file is there both stay, so that
     /// the pane does not change its shape twice for every step through the list.
     last: (Kind, Vec<Row>, Option<Location>),
+    /// How many lines there is room for below the content.
+    lines: usize,
     _follow: [Subscription; 4],
 }
 
@@ -58,6 +59,7 @@ impl PreviewPane {
             stage,
             focus,
             last: (Kind::Nothing, Vec::new(), None),
+            lines: 0,
             _follow: follow,
         };
         this.look(window, cx);
@@ -173,6 +175,49 @@ pub(crate) fn open(previews: &Entity<Previews>, window: &mut Window, cx: &mut Ap
     );
 }
 
+/// Measures the pane and says how large a picture is made for it: for all that is below the header, whatever facts there
+/// are. They arrive after the picture, and another size would mean that it is decoded once more.
+fn measure(say: impl Fn((u16, u16), &mut App) + 'static) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let scale = window.scale_factor();
+            let wide = (bounds.size.width - PADDING * 2.).max(px(16.));
+            let high = (bounds.size.height - HEADER - PADDING * 2.).max(px(16.));
+            let px = |side: Pixels| (side.as_f32() * scale).floor().min(16_000.) as u16;
+            say((px(wide), px(high)), cx);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// How many lines there is room for below something that has `facts` facts so far, after there was room for `before`. A
+/// picture or a page would move with every change, so until its facts are `complete` it keeps the room of the one before,
+/// and at least the line that nearly all of them need.
+fn lines(facts: usize, before: usize, kind: Kind, complete: bool) -> usize {
+    let facts = facts.min(MOST_LINES);
+    if complete || !kind.is_framed() {
+        facts
+    } else {
+        facts.max(before).max(1)
+    }
+}
+
+/// The strip below the content, which is not there without a line.
+fn below(rows: &[Row], lines: usize, theme: &Theme) -> Option<impl IntoElement> {
+    let height = FACT_HEIGHT * theme.fonts.scale * lines as f32 + PADDING * 2.;
+    (lines > 0).then(|| {
+        div()
+            .id("preview.facts")
+            .flex_none()
+            .h(height)
+            .p(PADDING)
+            .overflow_y_scroll()
+            .child(facts(rows, theme))
+    })
+}
+
 /// The facts below the content.
 fn facts(rows: &[Row], theme: &Theme) -> impl IntoElement {
     div()
@@ -271,52 +316,27 @@ impl Render for PreviewPane {
                 let names = self.last.1.iter().map(|(name, _)| name.clone());
                 rows = names.map(|name| (name, SharedString::default())).collect();
             }
-            _ => self.last = (kind, rows.clone(), shown.cloned()),
+            state => {
+                let complete = state != State::Loading || !view.facts.is_empty();
+                self.lines = lines(rows.len(), self.lines, kind, complete);
+                self.last = (kind, rows.clone(), shown.cloned());
+            }
         }
         let framed = kind.is_framed();
         let previews = self.previews.read(cx);
         let page = self.stage.read(cx).page();
         let page = page.filter(|_| previews.kind() == Kind::Pages);
 
-        let fact_height = FACT_HEIGHT * theme.fonts.scale;
-        let reserved = fact_height * FACTS as f32 + PADDING * 2.;
-        let shown_rows = rows.len().min(8);
         let previews = self.previews.clone();
-        // Measures the pane and says how large a picture may be in it, whatever is in it now.
-        let measure = canvas(
-            move |bounds, window, cx| {
-                let scale = window.scale_factor();
-                let wide = (bounds.size.width - PADDING * 2.).max(px(16.));
-                let high = (bounds.size.height - HEADER - reserved - PADDING * 2.).max(px(16.));
-                let px = |side: Pixels| (side.as_f32() * scale).floor().min(16_000.) as u16;
-                let changed = previews.update(cx, |previews, _| {
-                    previews.set_box(Place::Pane, (px(wide), px(high)))
-                });
-                // Pages were laid out for the box before, and nothing else would draw them again.
-                if changed {
-                    let previews = previews.clone();
-                    cx.defer(move |cx| previews.update(cx, |_, cx| cx.notify()));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        let below = (!rows.is_empty() || framed).then(|| -> AnyElement {
-            let height = if framed {
-                reserved
-            } else {
-                fact_height * shown_rows as f32 + PADDING * 2.
-            };
-            div()
-                .id("preview.facts")
-                .flex_none()
-                .h(height)
-                .p(PADDING)
-                .overflow_y_scroll()
-                .child(facts(&rows, &theme))
-                .into_any_element()
+        let measure = measure(move |space, cx| {
+            let changed = previews.update(cx, |previews, _| previews.set_box(Place::Pane, space));
+            // Pages were laid out for the box before, and nothing else would draw them again.
+            if changed {
+                let previews = previews.clone();
+                cx.defer(move |cx| previews.update(cx, |_, cx| cx.notify()));
+            }
         });
+        let below = below(&rows, self.lines, &theme);
         let header = one.then(|| {
             self.header(name, entry.as_ref(), page, window, cx)
                 .into_any_element()
@@ -418,4 +438,79 @@ fn focus_edge(focus: &FocusHandle, theme: &Theme, window: &Window) -> impl IntoE
         focus.is_focused(window) && window.last_input_was_keyboard(),
         |edge| edge.shadow(bex_ui::focus_ring_shadows(theme)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{TestAppContext, VisualTestContext, size};
+
+    use super::*;
+
+    /// The pane without what is in it.
+    struct Host {
+        facts: usize,
+        space: Rc<Cell<(u16, u16)>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows: Vec<Row> = (0..self.facts)
+                .map(|at| (format!("Fact {at}").into(), "Value".into()))
+                .collect();
+            let space = self.space.clone();
+            let stage = div().flex_1().min_h_0();
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .child(measure(move |px, _| space.set(px)))
+                .child(div().flex_none().h(HEADER))
+                .child(stage.debug_selector(|| "stage".into()))
+                .children(below(&rows, rows.len(), &cx.theme()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_is_made_for_the_same_box_whatever_facts_there_are(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(bex_ui::ThemeChoice::Light, cx));
+        let mut look = |facts| {
+            let space = Rc::new(Cell::default());
+            let host = Host {
+                facts,
+                space: space.clone(),
+            };
+            let window = cx.add_window(|_, _| host);
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_resize(size(px(360.), px(700.)));
+            let scale = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.scale_factor()
+            });
+            let (w, h) = space.get();
+            let stage = cx.debug_bounds("stage").unwrap().size.height;
+            (f32::from(w) / scale, f32::from(h) / scale, stage)
+        };
+        assert_eq!(look(0), (336., 632., px(656.)));
+        assert_eq!(look(1), (336., 632., px(656. - 46.)));
+        assert_eq!(look(4), (336., 632., px(656. - 112.)));
+    }
+
+    #[test]
+    fn the_strip_waits_for_the_facts_of_a_picture() {
+        // The first one, before its facts and with them.
+        assert_eq!(lines(0, 0, Kind::Picture, false), 1);
+        assert_eq!(lines(3, 1, Kind::Picture, true), 3);
+        // The next one keeps that room until its own facts are there, or none have come.
+        assert_eq!(lines(0, 3, Kind::Picture, false), 3);
+        assert_eq!(lines(1, 3, Kind::Picture, true), 1);
+        assert_eq!(lines(0, 3, Kind::Picture, true), 0);
+        // The number of pages is known before the author.
+        assert_eq!(lines(1, 3, Kind::Pages, false), 3);
+        // A text does not stand in the middle.
+        assert_eq!(lines(1, 3, Kind::Text, false), 1);
+        assert_eq!(lines(20, 0, Kind::Card, true), MOST_LINES);
+    }
 }

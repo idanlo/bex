@@ -593,7 +593,7 @@ of 40,000 files, position is information. It doesn't expand or fade. While dragg
 ### Preview pane
 
 1 px left divider. Header 44: icon 16, name in body strong, page count, an Open button. Then the stage: `layer-on-mica-base-alt-fill-color-secondary`, 12 px padding, content centered. Then facts: label column 88, value, 6 px between
-rows, 12 px padding. Pages are white in both themes with a 1 px black 8% edge and `bex-elevation-tooltip`.
+rows, 12 px padding, only as high as the facts there are, and not there without any. Pages are white in both themes with a 1 px black 8% edge and `bex-elevation-tooltip`.
 
 Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, paging is scrolling.
 
