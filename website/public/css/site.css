@@ -99,9 +99,9 @@ h1 img { width: .92em; }
   letter-spacing: -.015em;
 }
 .get { width: max-content; max-width: 100%; padding-bottom: 4px; }
-/* As wide as the button and the link above it. */
+/* As wide as the button above it. */
 .get p { width: 0; min-width: 100%; margin-top: 2px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
-.get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; }
+.get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; text-wrap: balance; }
 .whole { white-space: nowrap; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 .links a:not(.button) { padding-block: 12px; }
@@ -214,15 +214,8 @@ h1 img { width: .92em; }
   }
 }
 
-/* js/site.js shows these. */
-.send, .more { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px; text-underline-offset: .25em; cursor: pointer; }
-.send { min-height: 44px; align-content: center; font-weight: 600; }
-.get .send { margin-block: -3px -12px; }
-.send, .more { display: none; }
-@media (max-width: 63.9em) {
-  .send:not([hidden]) { display: block; }
-  .get:has(.send:not([hidden])) a.whole { display: none; }
-}
+/* js/site.js shows this. */
+.more { display: none; border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px; text-underline-offset: .25em; cursor: pointer; }
 
 .speed { --scale: 1082; --columns: clamp(40px, 7vw, 104px); margin-top: var(--room); padding-block: var(--room); background: var(--ink); color: #fff; }
 .speed :focus-visible { outline-color: var(--coral); }
@@ -338,7 +331,6 @@ footer a { display: inline-block; padding-block: 10px; }
 @media (min-width: 40.01em) and (max-width: 63.9em) and (max-height: 31em) {
   :root { --room: 56px; }
   .top { flex-direction: row; align-items: flex-end; gap: 24px; padding-block: 20px 16px; }
-  .top .wide { display: none; }
   h1 { font-size: 4.5rem; }
   .subtitle { margin-top: 8px; font-size: 1.375rem; }
 }
@@ -347,8 +339,7 @@ footer a { display: inline-block; padding-block: 10px; }
   :root { --room: 56px; }
   h1 { font-size: min(5rem, 21vw); }
   .top { padding-block: 28px 24px; gap: 22px; }
-  .wide { display: none; }
-  /* One line about Windows in every typeface, so that nothing jumps when ours arrives. */
+  /* The words under the button get the whole width. */
   .get { width: 100%; }
   .folder, .last {
     --tab: 2.75rem;
@@ -402,7 +393,7 @@ footer a { display: inline-block; padding-block: 10px; }
   .button, .play { transition: transform .16s var(--ease), background-color .15s, color .15s; }
   .button:active, .play:active { transform: scale(.97); transition-duration: .16s, 0s, 0s; }
   .play:active { background: var(--coral); color: var(--ink); }
-  button.send:active, .more:active { opacity: .6; }
+  .more:active { opacity: .6; }
   .get a.whole { display: inline-block; padding-block: 11px; margin-block: -11px; }
   .last-words p a { white-space: nowrap; padding-block: 10px; }
 }
@@ -420,7 +411,7 @@ footer a { display: inline-block; padding-block: 10px; }
   .button { border: 1.5px solid var(--ink); color: var(--ink); }
   .tabs .tab:nth-child(n), .sheets { filter: none; background: none; color: var(--ink); transform: none; }
   .tab:has(:checked) { text-decoration: underline; text-underline-offset: .25em; }
-  .tab::after, .play, .send, .more { display: none !important; }
+  .tab::after, .play, .more { display: none !important; }
   [data-folded] #keep-how { display: inline !important; }
   .look img { border: 1px solid var(--edge); box-shadow: none; }
   .speed tr, .speed-rest, .look-words, .look img, .last > .front { break-inside: avoid; }

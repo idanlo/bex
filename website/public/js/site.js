@@ -45,35 +45,7 @@ if (!calm.matches) {
   table.querySelectorAll(phone ? 'tbody tr' : 'tbody tr:nth-child(2)').forEach((row) => seen.observe(row));
 }
 
-// 3. On a phone a button shares the address of this page, or copies it.
-const status = document.querySelector('[role=status]');
-const address = document.querySelector('meta[property="og:url"]').content;
-const touch = matchMedia('(hover: none) and (pointer: coarse)').matches && !/Windows/.test(navigator.userAgent);
-if (touch && (navigator.share || navigator.clipboard)) {
-  document.querySelectorAll('.send').forEach((send) => {
-    const label = send.textContent;
-    const say = (text) => {
-      send.textContent = status.textContent = text;
-      setTimeout(() => { send.textContent = label; status.textContent = ''; }, 4000);
-    };
-    const copy = () => navigator.clipboard.writeText(address)
-      .then(() => say('Link copied'))
-      .catch(() => {
-        // Text, so that it can be selected.
-        const line = document.createElement('div');
-        line.className = 'send';
-        line.textContent = status.textContent = address;
-        send.replaceWith(line);
-      });
-    send.hidden = false;
-    send.addEventListener('click', () => {
-      if (!navigator.share) return copy();
-      navigator.share({ title: document.title, url: address }).catch((error) => { if (error.name !== 'AbortError') copy(); });
-    });
-  });
-}
-
-// 4. The steps for Edge are for the PC: a phone gets them folded.
+// 3. The steps for Edge are for the PC: a phone gets them folded.
 const keep = document.querySelector('#keep');
 const link = document.querySelector('a[href="#keep"]');
 const narrow = matchMedia('(max-width: 40em)');
