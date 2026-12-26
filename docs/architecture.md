@@ -428,6 +428,7 @@ tools/clippy --workspace                 lints, warnings as errors, on the Mac
 tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Windows code, which it type-checks
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
+tools/build-installer <bex.exe>          make BexSetup.exe from it
 tools/check-imports <exe>                whether Windows 10 has every function the exe needs to start. The build runs it
 tools/notices                            write the licences of what is in bex.exe again, after `Cargo.lock` changed
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
@@ -445,7 +446,7 @@ file to select. For an installer, without a window:
 
 | Argument | |
 | --- | --- |
-| `--win-e=on`, `--win-e=off` | The switch "Open Bex with Win+E" |
+| `--win-e=on`, `--win-e=off` | The switch "Open Bex with Win+E". Either also answers the card of the first start |
 | `--folders=on`, `--folders=off` | The switch "Open folders from other apps in Bex" |
 | `--restore-windows` | For an uninstaller, before it deletes `bex.exe`: both off, also when they belong to a `bex.exe` that is gone. A copy that still exists keeps them |
 
@@ -454,6 +455,19 @@ as that person. Several can be given at once; nothing else can stand beside them
 some of it didn't, and 2 when an argument is not known and nothing was done. The standard error output says why, one line each:
 `bex.exe --folders: Windows doesn't let Bex change this. It may be locked by your company.` "Off" is no error when it was off. Bex
 is a program with windows, so a Command Prompt doesn't wait for it: `start /wait bex.exe --folders=on`.
+
+**The installer.** `tools/build-installer <bex.exe> [<out folder>]` makes `BexSetup.exe` with NSIS (`brew install makensis`) from
+`tools/installer/bex.nsi`; its words are in ux-spec.md, section 22. It needs no administrator and puts `bex.exe`, the notices and
+`uninstall.exe` into `%LOCALAPPDATA%\Programs\Bex`, "Bex" into Start, and the entry for "Installed apps" into
+`HKCU\...\Uninstall\Bex`. That is all it writes: the two switches, and that the card was answered, are `bex.exe`'s own doing, by the
+arguments above. It opens no connection, starts nothing with Windows, never touches `%LOCALAPPDATA%\Bex`, and uses nothing but what
+comes with NSIS. `bex.exe` is replaced in one step, and goes last when it is removed: only after `--restore-windows` ended with 0.
+
+For many PCs, as the person and not as an administrator: `BexSetup.exe /S [/WIN-E] [/FOLDERS]`. A switch that isn't named stays as it
+is. Exit code 0 is done, 2 nothing was changed (Bex runs, for one), 3 installed, but a switch was refused. To remove it, use the
+`QuietUninstallString` of the entry, `"...\Bex\uninstall.exe" /S _?=...\Bex`, with 0 or 2; `uninstall.exe` and the
+folder go a moment after it has ended. Without `_?=` the uninstaller goes on in a
+copy of itself, and the exit code comes before the work is done.
 
 **Compiling is not verification.** A task that changes what the user sees or what happens to files is done when it
 has been run in a VM and looked at: a screenshot for anything visible, the UI Automation tree for structure, real
