@@ -151,6 +151,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   programs can't open folders once it is unplugged. Asking the disk for its bus (`IOCTL_STORAGE_QUERY_PROPERTY`) would tell.
 - **`bex-workbench`: of several files that another program shows, only the first is selected**; File Explorer selects all.
   `wait_for_selection` drops the others, and `TabRequest::select` has room for one name.
+- **`tools/installer`: every run of `BexSetup.exe` and of the uninstaller left a small `ns*.tmp` folder** with NSIS's own
+  DLLs in `%TEMP%` (seen in the ARM64 VMs on 26 Dec 2026; the cause is not found, and it is not known whether an Intel or
+  AMD PC does the same). Nothing of Bex is in them.
+- **`bex-platform`, "Show in folder" from a program that names only the file**: `SHOpenFolderAndSelectItems` called with
+  the file itself and no list of items (the documented short form) opened the folder in Bex and selected nothing. Seen
+  once by the installer's engineer on 26 Dec 2026, before the second engineer's repairs were merged; not tried since.
+  With a folder and a list of items (what Edge does) the file is selected.
 
 Whoever finds another one writes it here.
 
