@@ -970,7 +970,7 @@ which one was taken.
 `init_addresses(backends, places, cx)` makes the address bar understand paths and names, completes them, and asks no server
 while somebody types. `open_session(launch, cx)` opens the windows from last time, or the folder of the command line, and
 `Instance::claim` in `bex-platform` hands a second start to the Bex that runs already. A settings page row that nothing
-obeys is not shown: whoever starts to obey `folder_sizes`, `confirm_recycle` or `open_folders_from_other_apps` says so.
+obeys is not shown: whoever starts to obey `folder_sizes` or `confirm_recycle` says so.
 
 ```rust
 use bex_workbench::{OpenIn, Workbench, setting_is_obeyed};

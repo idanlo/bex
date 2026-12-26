@@ -137,6 +137,18 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   (`until_shown`, line 519), while a Windows build ran beside them. Not again in six runs of `tests::search`, and not in
   two runs of the whole crate.
 
+- **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
+  switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
+  desktop and File Explorer go on. No registration that falls back by itself was found (tried, with a proposal, in
+  [`docs/research/windows-shell.md`](docs/research/windows-shell.md), "Folders from other programs"). An uninstaller has to run
+  `bex.exe --restore-windows` as that person before it deletes anything. To see it: `dead.ps1` in
+  `~/.cache/bex/out/default-explorer-check-kit`.
+- **`bex-platform`: a USB hard disk counts as a place to stay.** `drive_kind` in `win/places.rs` asks `GetDriveTypeW`, which calls
+  such a disk fixed (from the documentation, not tried). So the switch can be turned on for a `bex.exe` there, and other
+  programs can't open folders once it is unplugged. Asking the disk for its bus (`IOCTL_STORAGE_QUERY_PROPERTY`) would tell.
+- **`bex-workbench`: of several files that another program shows, only the first is selected**; File Explorer selects all.
+  `wait_for_selection` drops the others, and `TabRequest::select` has room for one name.
+
 Whoever finds another one writes it here.
 
 ## Commands

@@ -9,7 +9,7 @@ use std::{
 };
 
 use bex_core::error::{Error, ErrorKind, Result};
-use bex_platform::win_e::{self, Dead, ExePlace, Opens};
+use bex_platform::win_e::{self, Dead, ExePlace, Opens, Switch};
 use bex_settings::{Settings, State, WinEOffer};
 use bex_ui::{
     ActiveTheme as _, BODY_STRONG, Button, ControlExt as _, Fonts, LIST, Theme, TooltipExt as _,
@@ -65,7 +65,7 @@ pub enum Offer {
     Off,
     /// There is none.
     Nothing,
-    /// Another copy of Bex has the key, and it may be gone. [`look_again`] after [`win_e::follow_move`].
+    /// Another copy of Bex has the key, and it may be gone. [`look_again`] after [`Switch::follow_move`].
     Later,
     /// The card says this.
     Card(Case),
@@ -539,7 +539,7 @@ impl Now {
                      bex.exe{place}, or Win+E stops working."
                 )
             }
-            Self::Failed { error, .. } => explain(error).into(),
+            Self::Failed { error, .. } => explain(Switch::WinE, error).into(),
         }
     }
 
@@ -674,7 +674,7 @@ impl OfferCard {
     /// [`Self::found`].
     fn look(&mut self, cx: &mut Context<Self>) {
         let said = self.said;
-        let looking = change(|| Ok(()), cx);
+        let looking = change(Switch::WinE, || Ok(()), cx);
         cx.spawn(async move |card, cx| {
             let Some(opens) = looking.await.opens else {
                 return;
@@ -798,6 +798,7 @@ impl OfferCard {
         let said = self.said;
         let gives_back = !on && matches!(before, Opens::OtherBex(_));
         let changing = change(
+            Switch::WinE,
             move || match before {
                 _ if on => win_e::turn_on(),
                 Opens::OtherBex(exe) => win_e::give_back(&exe),
@@ -814,7 +815,7 @@ impl OfferCard {
                     .read_with(cx, |card, _| is_working(card))
                     .unwrap_or(false)
             {
-                let Ok(looking) = cx.update(|_, cx| change(|| Ok(()), cx)) else {
+                let Ok(looking) = cx.update(|_, cx| change(Switch::WinE, || Ok(()), cx)) else {
                     return;
                 };
                 let answer = looking.await;

@@ -23,6 +23,12 @@ pub fn leave_file_explorer_button() {
     crate::win::process::leave_file_explorer_button();
 }
 
+/// Lets a program with windows write to the console it was started from. Does nothing when it was given an output already.
+pub fn write_to_console_of_parent() {
+    #[cfg(windows)]
+    crate::win::process::write_to_console_of_parent();
+}
+
 /// Until when work that the first window can do without waits at the most.
 static HELD: Mutex<Option<Instant>> = Mutex::new(None);
 static LET_GO: Condvar = Condvar::new();

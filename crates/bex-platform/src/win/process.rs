@@ -9,6 +9,7 @@ use windows::{
     Win32::{
         Foundation::{FILETIME, HANDLE, HMODULE},
         System::{
+            Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE},
             Diagnostics::Debug::{
                 EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SetErrorMode,
                 SetUnhandledExceptionFilter,
@@ -39,6 +40,15 @@ use windows::{
 };
 
 use crate::process::Memory;
+
+pub fn write_to_console_of_parent() {
+    // SAFETY: nothing is pointed to. It fails when whoever started this has no console, and then nobody reads.
+    unsafe {
+        if !GetStdHandle(STD_ERROR_HANDLE).is_ok_and(|handle| !handle.is_invalid()) {
+            _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
 
 pub fn init() {
     /// `PHCM_EXPOSE_PLACEHOLDERS`.

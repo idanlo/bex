@@ -64,6 +64,7 @@ mod secrets;
 #[cfg(any(windows, test))]
 mod settled;
 mod shell;
+pub mod show_in_folder;
 mod system;
 pub mod unfinished;
 mod unsupported;
@@ -95,7 +96,7 @@ pub use shell::{
 pub use system::{Accent, BackdropFacts, ContrastColors, Look, Rgb, System, which_windows};
 pub use unsupported::Unsupported;
 pub use watcher::{WatchEvent, Watcher};
-pub use window::{hear_first_front, keeps_mica, place_behind};
+pub use window::{hear_first_front, is_on_another_desktop, keeps_mica, place_behind};
 pub use zone::ZoneMark;
 
 #[cfg(windows)]

@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use bex_platform::win_e::Switch;
 use bex_settings::{Animation, NewTab, PreviewLimit, RowHeight, Settings, Theme, WindowBackground};
 use bex_ui::{ActiveTheme as _, IconName};
 use gpui::{App, ClipboardItem, ClipboardKind, Global, SharedString, Window};
@@ -285,7 +286,7 @@ pub fn set_shells(shells: Vec<Shell>, cx: &mut App) {
 }
 
 /// Says that something in Bex follows this field of [`Settings`]. The page shows no setting that nothing obeys, and it
-/// cannot tell by itself for these: `folder_sizes`, `confirm_recycle`, `open_folders_from_other_apps`.
+/// cannot tell by itself for these: `folder_sizes`, `confirm_recycle`.
 pub fn setting_is_obeyed(field: &'static str, cx: &mut App) {
     cx.global_mut::<Added>().obeyed.push(field);
 }
@@ -464,15 +465,9 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
                 settings.reopen_tabs,
                 |to| &mut to.reopen_tabs,
             ));
-            if obeyed("open_folders_from_other_apps") {
-                rows.push(switch(
-                    row("otherapps", "Open folders from other apps in Bex")
-                        .explanation("File Explorer stays available in Start."),
-                    settings.open_folders_from_other_apps,
-                    |to| &mut to.open_folders_from_other_apps,
-                ));
+            for switch in [Switch::Folders, Switch::WinE] {
+                rows.push(crate::win_e::row(switch, cx));
             }
-            rows.push(crate::win_e::row(cx));
             rows
         }
         SettingsSection::Preview if registry.preview.is_some() => vec![
