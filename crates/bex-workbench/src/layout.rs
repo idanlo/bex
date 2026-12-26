@@ -70,6 +70,26 @@ impl ShellLayout {
         }
     }
 
+    /// How wide the content of a tab is in this window, when the navigation pane and the preview pane are beside it.
+    ///
+    /// A tab that arranges itself by its width asks here before it has been drawn once, so that its first frame is
+    /// already the right one.
+    pub fn tab_width(window: &Window, cx: &App) -> Pixels {
+        let layout = cx.try_global::<Self>().copied().unwrap_or_default();
+        layout.tab_width_in(window.viewport_size().width)
+    }
+
+    fn tab_width_in(&self, window_width: Pixels) -> Pixels {
+        let fit = self.fit_width(window_width);
+        let nav = if fit.nav_pane {
+            // The line between the pane and the content is drawn in the content.
+            self.nav_width + metrics::STROKE_WIDTH
+        } else {
+            Pixels::ZERO
+        };
+        window_width - self.side_width() - nav - fit.preview.unwrap_or(Pixels::ZERO)
+    }
+
     /// Whether a window is wide enough for the preview pane, switched on or not.
     pub(crate) fn has_room_for_preview(&self, window: &Window) -> bool {
         let switched_on = Self {
