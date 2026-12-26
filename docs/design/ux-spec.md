@@ -1010,7 +1010,7 @@ Nobody looks for a switch they have never heard of. So Bex offers "Open Bex with
 | --- | --- | --- |
 | `not-yet` | | The card shows at each start until there is an answer. Closing the window is no answer |
 | `bad-place` | "Not now" on a card that says that `bex.exe` is in the wrong place | No card while `bex.exe` runs from such a place. One as soon as it runs from a good one, since that is what the card asked for |
-| `answered` | "Open Bex with Win+E" was pressed and worked; "Not now" or "Close" on any other card; the switch in Settings was used, either way; Win+E opens this `bex.exe` at a start | Never again, in no version. "Undo" doesn't change it |
+| `answered` | "Open Bex with Win+E" was pressed and worked; "Not now" or "Close" on any other card; the switch in Settings was used, either way; the installer asked, whatever was chosen there ([section 22](#22-the-installer)); Win+E opens this `bex.exe` at a start | Never again, in no version. "Undo" doesn't change it |
 
 It is written when it happens, not when Bex closes. An older Bex that writes `settings.json` again leaves out what it doesn't know, so `answered` is also in `state.json`, as `offer.wine` in the list `closed_sections`, which every version keeps. Either one counts. "Not now" on the card about a dead key is remembered beside it with the path of the copy that it was about, as `offer.wine.dead=T:\bex.exe`: so that card comes once for each such copy, also after an answer, and not at every start. Only the last path is kept. From a bad place it is `offer.wine.dead-here=`, which counts only in bad places: started from a good one, Bex can help and says so. It writes `bad-place` then, unless there is an answer already. A change of the switch in Settings takes the card away at once.
 
@@ -1321,3 +1321,26 @@ Beyond names:
 - Targets are at least 24 x 24. Close buttons, chevrons and check marks included.
 - Text follows Settings > Accessibility > Text size. Row height grows with it.
 - Contrast themes and reduced motion are in the design language, sections 4 and 10.
+
+## 22. The installer
+
+`BexSetup.exe`, for this person only. It is Windows' own plain dialog, always light, with the icon of Bex. No licence, no folder and no shortcut to choose. The two boxes have the names of the switches in Settings.
+
+| Where | What it says |
+| --- | --- |
+| First page | "Install Bex", "For you only. No administrator is needed." |
+| First box, and below it | "Open Bex with Win+E", "Win+E and the File Explorer button on the taskbar open Bex. Settings in Bex switches it back." |
+| Second box, and below it | "Open folders from other apps in Bex", "Folders that other apps open, and “Show in folder” in a browser, open in Bex. Settings in Bex switches it back." |
+| Below both | "On a company PC, ask IT first: security software may report these two changes." |
+| Buttons | "Install" · "Cancel" |
+| While it works | "Installing Bex", "This takes a few seconds." |
+| Last page | "Bex is installed", "You find it in Start.", the box "Start Bex", ticked, and "Close" |
+| There, when Windows refused a switch | "“Open Bex with Win+E” could not be switched on. Try it later in Bex: Settings, Startup." With both, one such sentence for each. "off" instead of "on" when a tick was taken away |
+| Bex runs | "Bex is open. Close all its windows, then try again." with "Retry" · "Cancel". Cancel leaves the older Bex whole |
+| Windows is too old | "Bex needs Windows 10 or 11, 64-bit." |
+
+- **Both boxes are ticked** the first time (decided by the owner on 26 Dec 2026). Over an installed Bex they show what is on now, so that an update switches nothing on again. An installation without a window switches on only what is named. Taking a tick away switches it off, unless it belongs to another copy of Bex: that one keeps it.
+- Whoever saw the boxes is not asked by [the card at the first start](#the-card-at-the-first-start), whatever was chosen. After an installation without a window the card does come, unless Win+E was named.
+- A copy of Bex that had a switch before loses it to the installed one when the box is ticked. The person can delete that copy then.
+
+**Uninstalling.** From "Installed apps" in Windows. "Uninstall Bex", "Win+E and folders open again what they opened before Bex.", "Your settings, tabs and pins stay on this PC, in C:\Users\Dana\AppData\Local\Bex.", "Uninstall" · "Cancel". While Bex runs it asks as above. When Windows refuses to give the two back, everything stays: "Bex stays installed: Win+E and folders could not be given back to what opened them before. This may be locked by your company." When somebody deleted `bex.exe` by hand while a switch was on: "bex.exe is missing, and Windows still opens it. Install Bex again, then uninstall it."

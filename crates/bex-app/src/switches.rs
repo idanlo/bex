@@ -8,6 +8,8 @@ use std::io::Write as _;
 
 use bex_core::error::Result;
 use bex_platform::win_e::{FROM_WINDOWS, Switch};
+use bex_settings::{DataFolder, WinEOffer};
+use bex_workbench::SavedFiles;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Change {
@@ -24,6 +26,12 @@ impl Change {
             Self::Off(switch) => switch.turn_off(),
             Self::Back(switch) => switch.put_back(),
         }
+    }
+
+    /// Whoever chose in an installer isn't asked again by the card at the first start, whatever the choice was and whether
+    /// Windows took it. An uninstaller asks nothing.
+    fn answers_the_card(self) -> bool {
+        matches!(self, Self::On(Switch::WinE) | Self::Off(Switch::WinE))
     }
 
     fn switch(self) -> Switch {
@@ -54,6 +62,11 @@ pub fn change_if_asked() {
             2
         }
         Some(Ok(changes)) => {
+            if changes.iter().any(|change| change.answers_the_card()) {
+                let files = SavedFiles::read(&DataFolder::open());
+                files.remember_offer(WinEOffer::Answered);
+                files.flush();
+            }
             let mut code = 0;
             for change in changes {
                 if let Err(error) = change.make() {
@@ -132,6 +145,18 @@ mod tests {
             (r"--win-e=on C:\work", r"C:\work"),
         ] {
             assert_eq!(read(line), Some(Err(wrong.into())));
+        }
+    }
+
+    #[test]
+    fn who_chose_about_win_e_is_not_asked_by_the_card() {
+        for (change, answers) in [
+            (Change::On(Switch::WinE), true),
+            (Change::Off(Switch::WinE), true),
+            (Change::Back(Switch::WinE), false),
+            (Change::On(Switch::Folders), false),
+        ] {
+            assert_eq!(change.answers_the_card(), answers, "{change:?}");
         }
     }
 }

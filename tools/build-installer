@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Make BexSetup.exe, the installer for Windows, from a finished bex.exe. It compiles nothing of Bex.
+#
+#   tools/build-installer <path to bex.exe> [<out folder>]
+#
+# The out folder is ~/.cache/bex/out/<this checkout's folder name> when none is named, as with tools/build-win. The bex.exe
+# must have the version of the workspace. Needs NSIS: HOMEBREW_NO_ANALYTICS=1 brew install makensis
+set -euo pipefail
+
+[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '4p' "$0" >&2; exit 2; }
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+EXE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+OUT="${2:-$HOME/.cache/bex/out/$(basename "$ROOT")}"
+[ -f "$EXE" ] || { echo "build-installer: no $EXE" >&2; exit 1; }
+# An older one takes the argument for a folder and opens a window, and the uninstaller would wait for that.
+grep -qaF -- --restore-windows "$EXE" || { echo "build-installer: this bex.exe is too old for an installer" >&2; exit 1; }
+command -v makensis >/dev/null || { echo "build-installer: makensis is missing, see the top of this script" >&2; exit 1; }
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)/BexSetup.exe"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+
+# -WX: a warning of NSIS is mostly a mistake in the script.
+makensis -V2 -WX \
+  "-DEXE=$EXE" "-DVERSION=$VERSION" "-DOUT=$OUT" \
+  "-DICON=$ROOT/crates/bex-app/resources/bex.ico" \
+  "-DNOTICES=$ROOT/crates/bex-app/resources/third-party-notices.txt" \
+  "$ROOT/tools/installer/bex.nsi"
+ls -l "$OUT"
+shasum -a 256 "$OUT"

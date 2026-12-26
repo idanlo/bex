@@ -116,7 +116,7 @@ impl SavedFiles {
     }
 
     /// Writes down what became of the offer to open Bex with Win+E, before there is an [`App`] or beside it.
-    pub(crate) fn remember_offer(&self, mark: WinEOffer) {
+    pub fn remember_offer(&self, mark: WinEOffer) {
         self.settings
             .update(|settings| offer::set_mark(mark, settings));
         self.state
