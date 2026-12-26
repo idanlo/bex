@@ -405,7 +405,7 @@ All 81 codepoints were compared by script with Microsoft's published list of 1,5
 | `newFolder` | `U+E8F4` | NewFolder | New folder |
 | `cloud` | `U+E753` | Cloud | S3 tab, S3 location |
 | `terminal` | `U+E756` | CommandPrompt | Terminal tab, Open in terminal |
-| `storage` | `U+EB05` | PieSingle | Storage tab, Show in storage |
+| `storage` | `U+EB05` | PieSingle | Storage tab, Scan storage |
 | `pc` | `U+EC4E` | ThisPC | This PC |
 | `network` | `U+E968` | Network | Network |
 | `mapDrive` | `U+E8CE` | MapDrive | Map network drive |

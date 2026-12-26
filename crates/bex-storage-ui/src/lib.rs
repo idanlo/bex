@@ -21,7 +21,7 @@
 //!
 //! | Whoever | calls |
 //! | --- | --- |
-//! | has "Show in Storage", or the free space in the status bar | [`show`], or the command `storage.show` |
+//! | has "Scan storage", or the free space in the status bar | [`show`], or the command `storage.show` |
 //! | understands what is typed in the address bar | [`parse_address`] |
 //! | deleted something, anywhere in Bex | [`items_deleted`]: the tiles go at once |
 //! | moved, copied, renamed, undid something, or watches a folder | [`folders_changed`] |
@@ -271,7 +271,7 @@ fn register_commands(cx: &mut App) {
     };
     const HERE: &str = keymap::IN_STORAGE;
     let commands = [
-        Command::new("storage.show", "Show in Storage", ShowInStorage)
+        Command::new("storage.show", "Scan storage", ShowInStorage)
             .icon(IconName::Storage)
             .enabled(|scope, cx| {
                 scope.tab_as::<StorageTab>().is_none() && place_to_show(scope, cx).is_some()

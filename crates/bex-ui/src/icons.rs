@@ -102,7 +102,7 @@ icons! {
     Cloud = '\u{E753}', "Cloud";
     /// Terminal tab, Open in terminal.
     Terminal = '\u{E756}', "CommandPrompt";
-    /// Storage tab, Show in storage.
+    /// Storage tab, Scan storage.
     Storage = '\u{EB05}', "PieSingle";
     /// This PC.
     Pc = '\u{EC4E}', "ThisPC";

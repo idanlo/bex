@@ -389,8 +389,8 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 | Item | Menu |
 | --- | --- |
-| Pinned folder | Open in new tab · Open in new window — Open in terminal · Show in Storage — Unpin · Copy as path — Properties |
-| Drive | Open in new tab · Open in new window — Open in terminal · Show in Storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
+| Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Copy as path — Properties |
+| Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
 | This PC header | Map network drive… · Hide drive usage |
 | S3 location | Open in new tab — Copy S3 URI — Edit… · Remove… · Properties |
 | S3 header | Add S3 location… |
@@ -442,7 +442,7 @@ Enabled when:
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
 - **Group by:** None · Name · Date modified · Type · Size.
-- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Scan storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
@@ -534,7 +534,7 @@ Order matters more than length: people find items by position. An item that can'
 | Target | Menu |
 | --- | --- |
 | **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Copy network path · Properties (Alt+Enter) — Show more options (Shift+right-click) |
-| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
+| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Scan storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Archive** | As a file, with a group after Open with: Extract here · Extract to “name\” · Extract to… |
 | **Program** | As a file, with "Run as administrator" (Ctrl+Shift+Enter) after Open |
 | **Picture** | As a file, with "Set as desktop background" and "Rotate right" after Open with |
@@ -550,7 +550,7 @@ Order matters more than length: people find items by position. An item that can'
 
 ### Empty space
 
-View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
+View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Scan storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
 
 ### Elsewhere
 
@@ -645,7 +645,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
 | No permission, on a server | "You don't have permission to change “handin” on this server." For the source of a copy, which only has to be read: "to open “plan.docx” on this server." | Try again, Skip |
 | May not replace, on a server | "You don't have permission to replace “report.pdf” on this server." For several files in one folder: "to replace files in “handin” on this server." Only if a file may be added to that folder; otherwise it is the row above, and names the folder. | Keep both, Skip |
-| Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
+| Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Scan storage, Try again, Cancel copy |
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
 | Source gone | "“notes.txt” was moved or deleted." | Skip |
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
@@ -869,7 +869,7 @@ What a person can do. Two things can be done about it, both for one saved locati
 
 ## 17. Storage tab
 
-- Opens from "Show in Storage", the new-tab chevron, `Storage` in the address bar, or a click on the "71.4 GB free" text in the status bar.
+- Opens from "Scan storage", the new-tab chevron, `Storage` in the address bar, or a click on the "71.4 GB free" text in the status bar.
 - It is for one drive at a time, or a folder on it. The address bar shows "Storage > Local Disk (C:) > Users", and Back, Forward and Up work.
 - **First visit:** the scan starts at once. The headline is "Scanning Local Disk (C:)…", with "412,000 files, 168 GB so far" and a waiting bar. The map fills in and redraws at most twice a second. "Stop" keeps what was found: "Stopped after 412,000 files."
 - **Later visits:** the last map shows immediately: "Scanned yesterday at 4:12 PM. Updating…". It then follows changes on disk while it is open.

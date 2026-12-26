@@ -801,7 +801,7 @@ fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     assert!(!fixture.has("storage.message"));
 }
 
-/// "Show in Storage" for a file, when the tab shows its folder already.
+/// "Scan storage" for a file, when the tab shows its folder already.
 #[gpui::test]
 fn an_item_is_selected_where_the_tab_is(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx, Some(r"C:\Users\sam"));
@@ -1359,7 +1359,7 @@ impl TabItem for List {
     }
 }
 
-/// "Show in Storage" is for everything that has items in it, wherever it is listed.
+/// "Scan storage" is for everything that has items in it, wherever it is listed.
 #[gpui::test]
 fn drives_and_shares_can_be_shown_like_folders(cx: &mut TestAppContext) {
     let shown = |list: Location, item: &str, kind: Kind| {
