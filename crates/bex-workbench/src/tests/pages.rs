@@ -246,6 +246,21 @@ fn win_e_is_kept_by_windows(cx: &mut TestAppContext) {
     assert_eq!(*fixture.settings(), after, "only that nobody has to ask");
 }
 
+#[cfg(not(windows))]
+#[gpui::test]
+fn folders_of_other_apps_have_a_switch_of_their_own(cx: &mut TestAppContext) {
+    use bex_platform::win_e::{Opens, Switch};
+    let _key = super::offer::only_one_has_the_key();
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.run("settings.open");
+    for opens in [Opens::ThisBex, Opens::FileExplorer] {
+        fixture.click("settings.otherapps");
+        fixture.settle();
+        assert_eq!(Switch::Folders.opens().unwrap(), opens);
+        assert_eq!(Switch::WinE.opens().unwrap(), Opens::FileExplorer);
+    }
+}
+
 #[gpui::test]
 fn the_window_is_painted_where_windows_draws_nothing(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);

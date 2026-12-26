@@ -6,8 +6,10 @@
 //! | --- | --- |
 //! | `--gallery` | Opens the control gallery of `bex-ui` instead of a window |
 //! | a path | Opens that folder, or the folder of that file, in front of the tabs from last time |
+//! | `--from-windows` | Before a path: Windows started Bex for a folder that another program opens, which may also say which file to select |
+//! | `--win-e=on`, `--win-e=off`, `--folders=on`, `--folders=off`, `--restore-windows` | For an installer, without a window: see [`switches`] |
 //!
-//! When Bex runs already, it opens the window and this process ends.
+//! When Bex runs already, it opens the tab or the window, and this process ends.
 //!
 //! | Variable | |
 //! | --- | --- |
@@ -33,6 +35,7 @@ mod no_window;
 mod notices;
 mod place;
 mod services;
+mod switches;
 mod tabs;
 
 #[cfg(any(windows, test))]
@@ -46,10 +49,10 @@ use std::{
 };
 
 use bex_browser::Ahead;
-use bex_core::Location;
+use bex_core::{Location, path::LocalPath};
 use bex_platform::{
     instance::{Done, Instance, Listener},
-    win_e::{Dead, Followed},
+    win_e::{Dead, FROM_WINDOWS, Followed, Switch},
 };
 use bex_settings::{Connections, DataFolder, FolderViews, Store, logger, perf};
 use bex_ui::{Theme, ThemeChoice, gallery::Gallery};
@@ -74,6 +77,7 @@ fn main() {
     bex_platform::process::leave_file_explorer_button();
     // Bex starts itself once more to draw some PDFs. That process ends in here.
     bex_preview::pdf::serve_if_asked();
+    switches::change_if_asked();
     let folder = DataFolder::open();
     no_window::watch(&folder, || start(folder.clone()));
 }
@@ -86,16 +90,26 @@ fn start(folder: DataFolder) {
         std::env::args_os().skip(1),
         std::env::current_dir().ok().as_deref(),
     );
+    let key = folder.path().to_string_lossy().into_owned();
+    let selecting = Selecting::begin(&launch, &key);
     // Before the log: it belongs to the Bex that runs already.
     let listener = if gallery {
         None
     } else {
-        match Instance::claim(&folder.path().to_string_lossy(), &launch.to_bytes()) {
+        match Instance::claim(&key, &launch.to_bytes()) {
             Instance::First(listener) => Some(listener),
-            Instance::Forwarded => return,
+            Instance::Forwarded => {
+                if let Some(selecting) = selecting {
+                    selecting.pass_on();
+                }
+                return;
+            }
             Instance::Alone => None,
         }
     };
+    if let Some(selecting) = selecting {
+        std::thread::spawn(|| selecting.pass_on());
+    }
     if !gallery {
         early_window::open(&folder, !launch.open.is_empty());
     }
@@ -199,6 +213,37 @@ fn start(folder: DataFolder) {
     logger::flush();
 }
 
+/// "Show in folder" of another program: which file it wants to see comes after Bex was started for the folder.
+struct Selecting {
+    file: std::thread::JoinHandle<Option<PathBuf>>,
+    key: String,
+}
+
+impl Selecting {
+    fn begin(launch: &LaunchRequest, key: &str) -> Option<Self> {
+        let by_windows = std::env::args_os().nth(1)? == FROM_WINDOWS;
+        // `C:` without a backslash is another place than the drive's root.
+        let folder = LocalPath::parse(launch.open.first().filter(|_| by_windows)?)?;
+        let waiting = std::thread::Builder::new()
+            .name("bex-select".into())
+            .spawn(move || {
+                bex_platform::show_in_folder::wait_for_selection(Path::new(&folder.to_string()))
+            });
+        Some(Self {
+            file: waiting.ok()?,
+            key: key.into(),
+        })
+    }
+
+    /// Waits for the file and tells the Bex that has the window, as another start would. That can be this process. The
+    /// folder has been sent before, so it is there first.
+    fn pass_on(self) {
+        if let Ok(Some(file)) = self.file.join() {
+            Instance::claim(&self.key, &LaunchRequest::select(&file).to_bytes());
+        }
+    }
+}
+
 /// The files of the data folder that are read before the first window. The defaults are kept in memory only.
 #[derive(Clone)]
 struct Files {
@@ -280,25 +325,8 @@ fn read_files(
             find_places();
             perf::mark("drives known");
             // The window is there, and nobody waits for this thread.
-            let followed = bex_platform::win_e::follow_move().unwrap_or_else(|error| {
-                log::warn!("Win+E: {error}");
-                Followed::Nothing
-            });
-            let dead = match followed {
-                Followed::Taken => {
-                    log::info!("Win+E opens this bex.exe now: the one before is gone");
-                    None
-                }
-                Followed::Dead(dead) => {
-                    let why = match dead {
-                        Dead::Gone => "is gone",
-                        Dead::Away => "can't be reached",
-                    };
-                    log::info!("Win+E opens another bex.exe, which {why}");
-                    Some(dead)
-                }
-                Followed::Nothing => None,
-            };
+            let dead = follow_move(Switch::WinE);
+            follow_move(Switch::Folders);
             if let Some(looking) = looking
                 && (looking.join().unwrap_or(false) || dead.is_some())
             {
@@ -312,6 +340,29 @@ fn read_files(
         log::error!("cannot read the settings: {error}");
     }
     (ready, kept)
+}
+
+/// Says why the `bex.exe` that is opened can't be started, if it can't and this one didn't take its place.
+fn follow_move(switch: Switch) -> Option<Dead> {
+    let followed = switch.follow_move().unwrap_or_else(|error| {
+        log::warn!("{switch:?}: {error}");
+        Followed::Nothing
+    });
+    match followed {
+        Followed::Taken => {
+            log::info!("{switch:?} opens this bex.exe now: the one before is gone");
+            None
+        }
+        Followed::Dead(dead) => {
+            let why = match dead {
+                Dead::Gone => "is gone",
+                Dead::Away => "can't be reached",
+            };
+            log::info!("{switch:?} opens another bex.exe, which {why}");
+            Some(dead)
+        }
+        Followed::Nothing => None,
+    }
 }
 
 /// Finds out what the card of the first start says, on a thread that nobody waits for before the first frame: a drive can
@@ -384,7 +435,7 @@ fn apply_variables(cx: &mut App) {
     });
 }
 
-/// Opens a window for every further start of `bex.exe`: Win+E starts it at each press, when the person has asked for that
+/// Opens a tab or a window for every further start of `bex.exe`: Win+E starts it at each press, when the person has asked for that
 /// in the settings.
 fn open_for_others(listener: Listener, first: Task<()>, cx: &mut App) {
     let (sender, mut starts) = mpsc::unbounded::<(Vec<u8>, Done)>();

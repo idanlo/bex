@@ -439,6 +439,22 @@ test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-c
 and how, is in [`testing/baseline.md`](testing/baseline.md). What is different on Windows 10, and what somebody with such a
 PC should look at, is in [`testing/windows-10.md`](testing/windows-10.md).
 
+**What `bex.exe` understands.** A path opens that folder, or the folder of that file with the file selected. `--gallery` shows the
+controls. `--from-windows` before a path is what Windows' registry has: the program that opens the folder may then also say which
+file to select. For an installer, without a window:
+
+| Argument | |
+| --- | --- |
+| `--win-e=on`, `--win-e=off` | The switch "Open Bex with Win+E" |
+| `--folders=on`, `--folders=off` | The switch "Open folders from other apps in Bex" |
+| `--restore-windows` | For an uninstaller, before it deletes `bex.exe`: both off, also when they belong to a `bex.exe` that is gone. A copy that still exists keeps them |
+
+They change what the switches change, for the person who runs them: an installer that runs as an administrator has to start them
+as that person. Several can be given at once; nothing else can stand beside them. The exit code is 0 when all of it worked, 1 when
+some of it didn't, and 2 when an argument is not known and nothing was done. The standard error output says why, one line each:
+`bex.exe --folders: Windows doesn't let Bex change this. It may be locked by your company.` "Off" is no error when it was off. Bex
+is a program with windows, so a Command Prompt doesn't wait for it: `start /wait bex.exe --folders=on`.
+
 **Compiling is not verification.** A task that changes what the user sees or what happens to files is done when it
 has been run in a VM and looked at: a screenshot for anything visible, the UI Automation tree for structure, real
 files for operations. Measure speed only in a release build, on a process that no accessibility tool has read

@@ -44,8 +44,6 @@ pub struct Settings {
     pub reopen_tabs: bool,
     /// Whether the person has answered the offer to open Bex with Win+E. Windows keeps the setting itself.
     pub win_e_offer: WinEOffer,
-    /// Folders that other programs open come to Bex.
-    pub open_folders_from_other_apps: bool,
 
     /// The preview pane is open.
     pub preview_pane: bool,
@@ -92,7 +90,6 @@ impl Default for Settings {
             new_tab: NewTab::Home,
             reopen_tabs: true,
             win_e_offer: WinEOffer::NotYet,
-            open_folders_from_other_apps: false,
             preview_pane: true,
             preview_pane_opened_once: true,
             preview_details: false,

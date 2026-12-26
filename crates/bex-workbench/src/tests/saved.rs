@@ -5,6 +5,7 @@ use std::time::Duration;
 use bex_settings::{NewTab, Settings, State};
 
 use super::*;
+use crate::session::open_in_last_window;
 
 /// A window with these tabs in a Bex that remembers, and that knew this before.
 fn remembering(
@@ -286,6 +287,42 @@ fn another_start_opens_beside_the_last_window(cx: &mut TestAppContext) {
         assert!(!all[..index].contains(one), "{all:?}");
         assert!(one.x + px(1180.) <= px(1920.) && one.y + px(760.) <= px(1080.));
     }
+}
+
+#[gpui::test]
+fn a_folder_of_another_program_is_a_tab_and_its_file_is_selected_there(cx: &mut TestAppContext) {
+    let mut fixture = remembering(&["a", "b"], Settings::default(), State::default(), cx);
+    // The person is in a browser.
+    fixture.cx.deactivate_window();
+    let mut open = |file: Option<&str>| {
+        let name = file.map(|name| bex_core::NameRef::new(name).to_name());
+        fixture.act(|_, _, cx| {
+            cx.defer(move |cx| {
+                let select = name.is_some();
+                let tab = TabRequest::for_location(&place("work"), cx).expect("a kind");
+                assert!(open_in_last_window(&[tab.select(name)], select, cx));
+            });
+        });
+        let selected = fixture.current(|tab| tab.selected.clone());
+        (fixture.titles(), selected)
+    };
+    assert_eq!(open(None).0, ["a", "work", "b"]);
+    let (titles, selected) = open(Some("x.txt"));
+    assert_eq!(titles, ["a", "work", "b"], "in the tab that is there");
+    assert_eq!(selected.as_deref(), Some("x.txt"));
+    // The person has gone elsewhere since.
+    fixture.keys("ctrl-1");
+    let mut open = |select| {
+        fixture.act(|_, _, cx| {
+            cx.defer(move |cx| {
+                let tab = TabRequest::for_location(&place("work"), cx).expect("a kind");
+                open_in_last_window(&[tab], select, cx);
+            });
+        });
+        fixture.titles()
+    };
+    assert_eq!(open(true), ["a", "work (C:)", "work (C:)", "b"]);
+    assert_eq!(all_titles(&mut fixture).len(), 1);
 }
 
 #[gpui::test]

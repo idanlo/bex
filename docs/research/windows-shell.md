@@ -2110,7 +2110,7 @@ It holds from the next press on, and so does deleting it: no restart of Explorer
 | Opens the command | Still opens File Explorer |
 | --- | --- |
 | Win+E | File Explorer in Start; Win+X, then E |
-| The File Explorer button on the taskbar, when it has no window below it (see below) | A folder from another program (`open`, `explore` and `opennewwindow` of the folder) |
+| The File Explorer button on the taskbar, when it has no window below it (see below) | A folder from another program (`open`, `explore` and `opennewwindow` of the folder), unless [the other switch](#folders-from-other-programs) is on |
 | `explorer` and `explorer.exe` without an argument, also from Win+R | `explorer.exe C:\folder`, `/select,file`, `/e`, `shell:MyComputerFolder` |
 | | `SHOpenFolderAndSelectItems`, which is "Open file location" of most programs |
 | | Control Panel, the Recycle Bin, This PC, a zip (each opened with ShellExecute, as a double-click or a browser does) |
@@ -2154,7 +2154,7 @@ In `Program Files` Windows writes the start of the path as the GUID of the folde
 | A low-level keyboard hook | Not to be built. Every key pressed on the PC would pass through Bex, security software treats that as a key logger, and it works only while Bex runs |
 | Bex as the first button on the taskbar | Win+1 opens it. Changes nothing in Windows, and is the thing to recommend where the switch is not wanted |
 
-**Other versions of Windows.** Windows 10 has the same key: it is described for it since [2017](https://www.hexacorn.com/blog/?p=4480), with the same effect on `explorer.exe` without an argument, and the Files app writes the same two values **[docs]**. For Windows Server nothing was found; from 2016 on it has the shell of Windows 10, so the same is to be expected **[inferred]**. Directory Opus and FreeCommander offer Win+E too, each by a means of its own. The Files app also takes over `Folder\shell\open\command` and `explore`, for all folders. Bex must not: when the program is gone, **no folder opens anywhere in Windows**.
+**Other versions of Windows.** Windows 10 has the same key: it is described for it since [2017](https://www.hexacorn.com/blog/?p=4480), with the same effect on `explorer.exe` without an argument, and the Files app writes the same two values **[docs]**. For Windows Server nothing was found; from 2016 on it has the shell of Windows 10, so the same is to be expected **[inferred]**. Directory Opus and FreeCommander offer Win+E too, each by a means of its own. The Files app also takes over `Folder\shell\open\command` and `explore`, for all folders. Bex takes less, so that File Explorer goes on without it: see below.
 
 **On a company PC**
 
@@ -2172,8 +2172,8 @@ OPENING BEX WITH WIN+E
 Settings, Startup, "Open Bex with Win+E" makes Win+E open Bex instead of File
 Explorer. It is off until you turn it on, and it is for you only, not for others
 on the same PC. The File Explorer button on the taskbar then opens Bex too, while
-no File Explorer window is open. Folders that other programs open still open in
-File Explorer, and it stays in Start, and in Bex as "Open in File Explorer"
+no File Explorer window is open. Folders that other programs open have a switch
+of their own, below. File Explorer stays in Start, and in Bex as "Open in File Explorer"
 (Ctrl+Shift+P). Keep bex.exe on the PC's own drive for this.
 
 On a company PC, ask your IT department before you turn it on. Security software
@@ -2192,6 +2192,78 @@ or says "Application not found". Either of these puts it right:
 - Or paste this line into a Command Prompt. It is refused where the company has
   blocked the registry tools; use the first way there.
   reg delete "HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}" /f
+```
+
+### Folders from other programs
+
+Since 26 December Bex can open them, when the person turns on "Open folders from other apps in Bex" (`bex_platform::win_e`, the same code as for the key). Tried on Windows 11 24H2 (26100.4349, ARM64), first with a small program that logs how it was started, then with Bex and Edge. **Not seen on Windows 10.**
+
+**How.** For the person only, no administrator, nothing of Bex loaded into another program:
+
+```
+HKCU\Software\Classes\Directory\shell                  (Default) = open
+HKCU\Software\Classes\Directory\shell\open             ProgrammaticAccessOnly = (empty)
+HKCU\Software\Classes\Directory\shell\open\command     (Default) = "C:\Tools\Bex\bex.exe" --from-windows "%1"
+                                                        DelegateExecute = (empty)
+HKCU\Software\Classes\Directory\shell\explore          the same two keys
+HKCU\Software\Classes\Drive\shell                      all of it once more: a drive's root is no Directory
+```
+
+Windows' own default there is `none`, which leads on to the class `Folder` and File Explorer. It holds from the next folder on, and so does removing it: no restart, no sign-out.
+
+**Which registration takes what** **[ran]**, each with the test program:
+
+| Way of opening | `Directory` and `Drive`, without a default | with the default `open` | **and with `ProgrammaticAccessOnly` (Bex)** | `Folder` (the Files app) |
+| --- | --- | --- | --- | --- |
+| Another program: `ShellExecute` with a path and no verb, `start` | Explorer | yes | **yes** | yes |
+| with the verb `open` or `explore`, also a drive's root, a share, a `file:///` address | yes | yes | **yes** | yes |
+| "Show in folder" (`SHOpenFolderAndSelectItems`) | not noted | yes | **yes** | yes |
+| Double-click on the desktop, the Run box, a shortcut to a folder, `ShellExecute` with an id list | Explorer | yes | **Explorer** | yes |
+| Double-click inside a File Explorer window | stays there | leaves for the program | **stays there** | leaves for the program |
+| The verb `opennewwindow` | Explorer | Explorer | **Explorer** | not looked at |
+| Control Panel, Recycle Bin, This PC, libraries, Network, Apps, `\\server`, inside a zip | Explorer | Explorer | **Explorer** | yes, with a `::{...}` no program can use |
+| `explorer.exe C:\folder`, `/e,`, `/select,`, `shell:` | Explorer | Explorer | **Explorer** | Explorer |
+
+- `ProgrammaticAccessOnly` is what keeps File Explorer whole: its own windows and the desktop don't see the verb, so they should work also when `bex.exe` is gone **[inferred]**. The price is the desktop, the Run box and shortcuts. `OnlyInBrowserWindow` is the only other value of this kind found among the strings of `shell32`, `windows.storage` and `explorerframe`, and it does the reverse of what would be needed. The Files app takes everything and then sends File Explorer's own navigation back through COM; that is much more to go wrong.
+- An id list whose path has more than 260 characters did reach Bex **[ran]**. Why was not looked into.
+
+**What is handed over** **[ran]**. The path between the quotes; spaces, commas and Hebrew need nothing. A trailing backslash is removed, except that a root comes as `"C:\"`, which every parser of arguments reads as `C:"`: `LaunchRequest::new` drops that quote. Over 260 characters the short names come, `C:\...\LLLLLL~1\MMMMMM~1`; where a folder has none, the long path comes as it is. Bex shows the real names either way.
+
+**"Show in folder"** is Chrome's, Edge's and most programs' way, and there is no file on the command line. `SHOpenFolderAndSelectItems` starts the verb for the folder, then waits until an entry in `IShellWindows` says that it shows that folder, and calls it. When none comes, **the program that asked stands still for 20 s** and gets `E_ABORT`. A dead command gives the box first, and the 20 s after it. So Bex's process registers a small COM object of its own, and what is needed was found by logging each call **[ran]**:
+
+1. `RegisterPending` with the thread and the folder, *then* `Register` with a window of that same thread, then `OnNavigate`. The caller looks at the entry only when it is registered, and without the announcement the folder isn't known yet: 20 s.
+2. `IWebBrowserApp` of the object, or the call fails with `E_NOINTERFACE`. `get_HWND` may refuse. With a real window there, Windows shows that one and brings it forward, also when it was hidden.
+3. `get_Document`, from that `IServiceProvider`, from that `IShellView`, and there `SelectItem`, once for each file.
+4. The window has to be Bex's own, and hidden. An entry whose process was killed stays in the list as long as its window exists: registered with the desktop's window, every later "Show in folder" of that folder failed (`0x800706BA`) until Explorer was restarted.
+
+Bex opens the folder at once and sends the file after it, through the same pipe as a second start. It waits 3 s for a file; the helper process is invisible and then gone. From the call to its answer: 30 to 160 ms, with Bex running or not (debug build; 1.8 s once, right after Explorer had been restarted); File Explorer 150 to 460 ms. If a File Explorer window shows the folder already, the file is selected there, and Bex isn't asked. That a Windows process and not a window of the Files app is enough was learned from its `OpenInFolder.cpp` (MIT).
+
+**When `bex.exe` can't be started** **[ran]**. `ShellExecute` fails with `0x800401F5`, and what the person sees is up to the program. "Show in folder" gives a box with the program's name as title, "Application not found", OK; in Edge nothing opened after that. The ways back: any `bex.exe` started from a folder on the PC takes over from the one that is gone; `bex.exe --restore-windows` from anywhere, also a temporary folder; or by hand. On a clean Windows neither key exists for a person, but OneDrive has `Directory\shellex` there, so delete no more than `shell`:
+
+```
+reg delete "HKCU\Software\Classes\Directory\shell" /f
+reg delete "HKCU\Software\Classes\Drive\shell" /f
+```
+
+Verbs that other programs have put there for the person (some editors' "Open with ...") go with it. The switch and `--restore-windows` leave those alone.
+
+**Other versions of Windows.** `Directory\shell`, `Drive\shell`, a verb's `command` and `DelegateExecute` are documented and older than Windows 10, and so are `IShellWindows`, `RegisterPending` and `SHOpenFolderAndSelectItems` **[docs]**. [`ProgrammaticAccessOnly`](https://learn.microsoft.com/en-us/windows/win32/shell/context-menu-handlers) is documented too, and guides for Windows 10 use it to hide a verb of the folder menu; one reader there wrote that it no longer hid one in 21H2 **[docs]**. So that its desktop, its Run box and File Explorer treat it as 24H2 does is only expected **[inferred]**. If not, the worst is that they open Bex too, or that a double-click inside File Explorer does. Somebody with a Windows 10 PC has to look at: Chrome's "Show in folder", a folder on the desktop, a folder inside File Explorer.
+
+**On a company PC** the same holds as for the key. It is no "COM hijacking" (no `CLSID`), but a changed `shell\open\command` is on the lists too ([T1546.001](https://attack.mitre.org/techniques/T1546/001/)), and `DelegateExecute` is what Elastic's rule above looks for **[docs]**. The text in Settings says to ask IT first.
+
+**For the README of the package.** The switch only; the two `reg delete` lines above belong below it.
+
+```
+OPENING FOLDERS OF OTHER PROGRAMS WITH BEX
+
+Settings, Startup, "Open folders from other apps in Bex" makes "Show in folder"
+in a browser, and folders that other programs open, open in Bex, with the file
+selected. It is off until you turn it on, and it is for you only. Folders on the
+desktop, in the Run box and in File Explorer still open in File Explorer.
+
+On a company PC, ask your IT department before you turn it on. Turn it off before
+you delete bex.exe, or other programs can't open folders. If you forgot, start any
+bex.exe from a folder on this PC, and turn the switch off there.
 ```
 
 ### Startup
@@ -2442,6 +2514,7 @@ Starting `cmd.exe` took 10.5 ms, first output 11 ms, exit seen after 33 ms, resi
 | 8 | **Cold-cache times are unknown** for listings, icons and storage scans | Measure after reboot on a real PC |
 | 9 | **Undo that overwrites or deletes changed files** | Check size and date first. Never overwrite |
 | 10 | **Win+E finds nothing** when `bex.exe` is deleted while "Open Bex with Win+E" is on: a box says "Application not found", or nothing happens. Folders still open | The setting says so. A moved `bex.exe` puts its new path in at its next start, unless it is on a share, a removable drive or in a temporary folder then. When the drive of the old one is away, a card says so. Any `bex.exe` puts Windows back with the switch, and so does one `reg delete` (section 14). Never take over `Folder\shell\open`: then no folder would open |
+| 11 | **Other programs can't open folders** when `bex.exe` is deleted while "Open folders from other apps in Bex" is on: "Application not found". The desktop, the Run box and File Explorer itself should still open them | As for 10, and the switch refuses a `bex.exe` on a share, a removable drive or in a temporary folder. An installer's uninstall step runs `bex.exe --restore-windows` first |
 
 ## Appendix A: imports
 

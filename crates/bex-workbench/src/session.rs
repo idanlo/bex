@@ -16,7 +16,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppSettings, AppState, Destination, TabEvent, TabRequest, WindowRequest, Workbench,
+    AppSettings, AppState, Destination, OpenIn, TabEvent, TabRequest, WindowRequest, Workbench,
     WorkbenchEvent,
     addresses::Addresses,
     open_window,
@@ -296,6 +296,8 @@ pub struct LaunchRequest {
     pub open: Vec<String>,
     /// The folder that relative ones start from.
     pub folder: Option<String>,
+    /// A tab for the folder was opened a moment ago, and the file is to be selected there.
+    pub select: bool,
 }
 
 impl LaunchRequest {
@@ -310,6 +312,16 @@ impl LaunchRequest {
         Self {
             open: places.collect(),
             folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
+            select: false,
+        }
+    }
+
+    /// Selects a file in the tab in front, if that shows the folder of the file.
+    pub fn select(file: &Path) -> Self {
+        Self {
+            open: vec![file.to_string_lossy().into_owned()],
+            folder: None,
+            select: true,
         }
     }
 
@@ -436,11 +448,16 @@ fn last_in_front(cx: &App) -> Option<AnyWindowHandle> {
     last.map(|(_, window, _)| *window)
 }
 
-/// Opens a new window for another start of `bex.exe`, and brings it to the front. The task ends when it is there.
+/// Opens what another start of `bex.exe` asks for, and brings it to the front: places in new tabs of the window that was
+/// used last, and a new window when no place was named. The task ends when it is there.
 pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
+    let select = launch.select;
     let looking = find_places(launch, LAUNCH_PATIENCE * 5, cx);
     cx.spawn(async move |cx| {
         let tabs = looking.await;
+        if !tabs.is_empty() && cx.update(|cx| open_in_last_window(&tabs, select, cx)) {
+            return;
+        }
         let opening = cx.update(|cx| {
             let front = last_in_front(cx).and_then(|window| {
                 window
@@ -469,6 +486,31 @@ pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
     })
 }
 
+/// Says whether there is a window.
+pub(crate) fn open_in_last_window(tabs: &[TabRequest], select: bool, cx: &mut App) -> bool {
+    let Some(window) = last_in_front(cx) else {
+        return false;
+    };
+    let opened = window.update(cx, |_, window, cx| {
+        let workbench = Workbench::of(window, cx)?;
+        workbench.update(cx, |workbench, cx| {
+            for tab in tabs {
+                let shown = workbench.active_tab().and_then(|tab| tab.location(cx));
+                let is_here = matches!((&shown, &tab.location), (Some(a), Some(b)) if a.is_same(b));
+                let open_in = if select && is_here {
+                    OpenIn::Here
+                } else {
+                    OpenIn::NewTab
+                };
+                workbench.open(tab.clone(), open_in, window, cx);
+            }
+        });
+        window.activate_window();
+        Some(())
+    });
+    matches!(opened, Ok(Some(())))
+}
+
 /// Brings the window that was used last to the front, with the keyboard in it.
 pub fn show_last_window(cx: &mut App) {
     if let Some(window) = last_in_front(cx) {
@@ -491,7 +533,12 @@ fn find_places(launch: LaunchRequest, patience: Duration, cx: &mut App) -> Task<
         // All at once: several on servers that are off take no longer than one.
         let looking = launch.open.iter().map(|text| {
             let (addresses, base, mut cx) = (&addresses, base.as_ref(), cx.clone());
-            async move { addresses.find_place(text, base, patience, &mut cx).await }
+            async move {
+                if launch.select {
+                    return in_its_folder(text);
+                }
+                addresses.find_place(text, base, patience, &mut cx).await
+            }
         });
         let places = futures::future::join_all(looking).await;
         let mut tabs = Vec::new();
@@ -505,6 +552,14 @@ fn find_places(launch: LaunchRequest, patience: Duration, cx: &mut App) -> Task<
         }
         tabs
     })
+}
+
+/// An item in the folder that it is in, where a folder or an archive would otherwise be opened itself.
+fn in_its_folder(path: &str) -> Option<Destination> {
+    let item = Location::parse(path).ok()?;
+    let location = item.parent()?;
+    let select = item.file_name();
+    Some(Destination::Place { location, select })
 }
 
 #[cfg(test)]
@@ -579,5 +634,15 @@ mod tests {
             LaunchRequest::from_bytes(b"{}"),
             Some(LaunchRequest::default())
         );
+        // As Windows starts Bex for a drive that another program opens.
+        let launch = LaunchRequest::new(["--from-windows", "C:\""].map(OsString::from), None);
+        assert_eq!(launch.open, ["C:"]);
+        let select = LaunchRequest::select(Path::new("/tmp/a b.txt"));
+        assert!(select.select && select.open == ["/tmp/a b.txt"]);
+        let Some(Destination::Place { location, select }) = in_its_folder(r"C:\Windows") else {
+            panic!("a folder is in its drive");
+        };
+        assert!(location.is_same(&Location::parse(r"C:\").expect("a drive")));
+        assert_eq!(select, Some(bex_core::NameRef::new("Windows").to_name()));
     }
 }

@@ -223,6 +223,7 @@ pub use tab::{
     OnWait, SearchScope, SearchState, SearchStep, SelectedItem, StatusText, TabEvent, TabHandle,
     TabItem, TabKind, TabRequest, TabSelection, nav_key,
 };
+pub use win_e::explain as why_not_switched;
 pub use window::{WindowRequest, open_window};
 pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
 

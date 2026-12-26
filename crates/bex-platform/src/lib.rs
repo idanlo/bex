@@ -64,6 +64,7 @@ mod secrets;
 #[cfg(any(windows, test))]
 mod settled;
 mod shell;
+pub mod show_in_folder;
 mod system;
 pub mod unfinished;
 mod unsupported;
