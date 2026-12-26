@@ -84,7 +84,7 @@ Three rules follow from the table, and they apply to every crate:
 | SFTP, FTP | Not in version 1. `Backend` and `Location` leave room for another scheme | Asked on 24 December; the answer named network drives only |
 | Two folders side by side | Later | The user: "not critical for the first version" |
 | No internet | Bex opens no connection the user did not ask for: no update check, telemetry or crash upload, nothing downloaded at run time or first start, no cloud lookups. The only traffic is to file shares and S3 endpoints the user named; HTML previews load nothing from the network | The user's PCs are on a company network with no internet (their definition of done, 24 December). Checked before a build is handed over by running it with outbound connections logged |
-| How it ships | One `bex.exe` for x86-64 that runs from any folder with nothing to install. A zip or an installer only for a part that cannot live inside the exe | The user's definition of done, 24 December: "ideally a standalone exe but an installer is fine", and it must "just work" on a PC with no internet |
+| How it ships | One `bex.exe` for x86-64 that runs from any folder with nothing to install. `BexSetup.exe` holds the same file, for those who want an installer (section 9) | The user's definition of done, 24 December: "ideally a standalone exe but an installer is fine", and it must "just work" on a PC with no internet |
 
 ## 3. Crates
 
@@ -440,7 +440,7 @@ test files on the VMs are described in [`testing/seed-corpus.md`](testing/seed-c
 and how, is in [`testing/baseline.md`](testing/baseline.md). What is different on Windows 10, and what somebody with such a
 PC should look at, is in [`testing/windows-10.md`](testing/windows-10.md).
 
-**What `bex.exe` understands.** A path opens that folder, or the folder of that file with the file selected. `--gallery` shows the
+**What `bex.exe` understands.** A path opens that folder, or the folder of that file with the file selected, in a new tab of the window that was used last. `--gallery` shows the
 controls. `--from-windows` before a path is what Windows' registry has: the program that opens the folder may then also say which
 file to select. For an installer, without a window:
 
@@ -448,7 +448,7 @@ file to select. For an installer, without a window:
 | --- | --- |
 | `--win-e=on`, `--win-e=off` | The switch "Open Bex with Win+E". Either also answers the card of the first start |
 | `--folders=on`, `--folders=off` | The switch "Open folders from other apps in Bex" |
-| `--restore-windows` | For an uninstaller, before it deletes `bex.exe`: both off, also when they belong to a `bex.exe` that is gone. A copy that still exists keeps them |
+| `--restore-windows` | For an uninstaller, before it deletes `bex.exe`: both off, also when they belong to a `bex.exe` that is gone or can't be reached. A copy that still exists keeps them |
 
 They change what the switches change, for the person who runs them: an installer that runs as an administrator has to start them
 as that person. Several can be given at once; nothing else can stand beside them. The exit code is 0 when all of it worked, 1 when

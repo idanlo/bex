@@ -303,11 +303,44 @@ impl IWebBrowser_Impl for FolderWindow_Impl {
     }
 }
 
+/// Scripts that go through all windows of the shell ask each one for its name and address. This one has an empty answer to
+/// everything: an error would end the script.
 impl IDispatch_Impl for FolderWindow_Impl {
+    fn GetIDsOfNames(
+        &self,
+        _: *const GUID,
+        _: *const PCWSTR,
+        count: u32,
+        _: u32,
+        ids: *mut i32,
+    ) -> Result<()> {
+        if !ids.is_null() {
+            // SAFETY: whoever asks has room for as many as it says.
+            unsafe { std::slice::from_raw_parts_mut(ids, count as usize) }.fill(1);
+        }
+        Ok(())
+    }
+
+    fn Invoke(
+        &self,
+        _: i32,
+        _: *const GUID,
+        _: u32,
+        _: DISPATCH_FLAGS,
+        _: *const DISPPARAMS,
+        answer: *mut VARIANT,
+        _: *mut EXCEPINFO,
+        _: *mut u32,
+    ) -> Result<()> {
+        if !answer.is_null() {
+            // SAFETY: the place belongs to whoever asks, and has nothing in it yet.
+            unsafe { answer.write(VARIANT::default()) };
+        }
+        Ok(())
+    }
+
     not_done! {
         GetTypeInfoCount() -> u32;
         GetTypeInfo(u32, u32) -> ITypeInfo;
-        GetIDsOfNames(*const GUID, *const PCWSTR, u32, u32, *mut i32);
-        Invoke(i32, *const GUID, u32, DISPATCH_FLAGS, *const DISPPARAMS, *mut VARIANT, *mut EXCEPINFO, *mut u32);
     }
 }

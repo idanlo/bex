@@ -67,6 +67,33 @@ pub fn keeps_mica(window: Owner) -> bool {
     true
 }
 
+/// Whether the window is on another of Windows' desktops than the one the person looks at. False where nobody can say.
+///
+/// Quick: a question about the window alone, without COM.
+pub fn is_on_another_desktop(window: Owner) -> bool {
+    #[cfg(windows)]
+    if window != Owner::NONE {
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Dwm::{DWM_CLOAKED_SHELL, DWMWA_CLOAKED, DwmGetWindowAttribute},
+        };
+        let mut cloaked = 0u32;
+        // SAFETY: Windows writes one number of the size it is told.
+        let asked = unsafe {
+            DwmGetWindowAttribute(
+                HWND(window.0 as *mut _),
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of_val(&cloaked) as u32,
+            )
+        };
+        return asked.is_ok() && cloaked & DWM_CLOAKED_SHELL != 0;
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    false
+}
+
 /// Makes sure that a new window hears of the first time it comes to the front.
 ///
 /// Windows makes a window the active one of its thread when it is shown, also behind the program that the person works in,

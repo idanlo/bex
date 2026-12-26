@@ -7,7 +7,7 @@
 use std::io::Write as _;
 
 use bex_core::error::Result;
-use bex_platform::win_e::Switch;
+use bex_platform::win_e::{FROM_WINDOWS, Switch};
 use bex_settings::{DataFolder, WinEOffer};
 use bex_workbench::SavedFiles;
 
@@ -89,7 +89,9 @@ fn read(arguments: &[String]) -> Option<std::result::Result<Vec<Change>, &str>> 
         let before = argument.split('=').next().unwrap_or_default();
         before == RESTORE || Switch::ALL.iter().any(|switch| name(*switch) == before)
     };
-    if !arguments.iter().any(is_ours) {
+    // What follows that one is the path of a folder, whatever it is called.
+    let is_folder = arguments.first().is_some_and(|first| first == FROM_WINDOWS);
+    if is_folder || !arguments.iter().any(is_ours) {
         return None;
     }
     let mut changes = Vec::new();
@@ -132,6 +134,7 @@ mod tests {
         for start in ["", "--gallery", r"C:\work", r"--from-windows C:\work"] {
             assert_eq!(read(start), None, "{start}");
         }
+        assert_eq!(read("--from-windows --restore-windows"), None);
         let both = read("--win-e=on --folders=off");
         assert_eq!(both, Some(Ok(vec![On(WinE), Off(Folders)])));
         let back = read("--restore-windows");

@@ -310,18 +310,27 @@ fn a_folder_of_another_program_is_a_tab_and_its_file_is_selected_there(cx: &mut 
     let (titles, selected) = open(Some("x.txt"));
     assert_eq!(titles, ["a", "work", "b"], "in the tab that is there");
     assert_eq!(selected.as_deref(), Some("x.txt"));
-    // The person has gone elsewhere since.
+    // Another program has opened a folder in between.
     fixture.keys("ctrl-1");
-    let mut open = |select| {
+    let mut open = |folder: &'static str| {
         fixture.act(|_, _, cx| {
             cx.defer(move |cx| {
-                let tab = TabRequest::for_location(&place("work"), cx).expect("a kind");
-                open_in_last_window(&[tab], select, cx);
+                let tab = TabRequest::for_location(&place(folder), cx).expect("a kind");
+                open_in_last_window(&[tab], true, cx);
             });
         });
-        fixture.titles()
+        (fixture.titles(), fixture.active())
     };
-    assert_eq!(open(true), ["a", "work (C:)", "work (C:)", "b"]);
+    assert_eq!(
+        open("work"),
+        (["a", "work", "b"].map(Into::into).to_vec(), 1)
+    );
+    // No tab shows it any more.
+    let (titles, active) = open("other");
+    assert_eq!(
+        (titles, active),
+        (["a", "work", "other", "b"].map(Into::into).to_vec(), 2)
+    );
     assert_eq!(all_titles(&mut fixture).len(), 1);
 }
 
