@@ -158,7 +158,9 @@ impl Places {
         cx.observe(&icons, |places: &mut Self, _, cx| {
             let drives = places.drives.iter().flat_map(|d| [&d.icon, &d.icon_large]);
             let pins = places.pinned.iter().flat_map(|p| [&p.icon, &p.icon_large]);
-            let shown: Vec<IconSource> = drives.chain(pins).map(IconHandle::source).collect();
+            let recent = places.recent.iter().map(|recent| &recent.icon);
+            let icons = drives.chain(pins).chain(recent);
+            let shown: Vec<IconSource> = icons.map(IconHandle::source).collect();
             if shown != places.shown {
                 places.shown = shown;
                 cx.notify();

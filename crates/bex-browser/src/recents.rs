@@ -6,7 +6,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use bex_core::{Location, entry::Time, path::LocalPath};
-use bex_ops::{About, JobKind};
+use bex_ops::{About, Direction, JobKind, Outcome};
 use bex_settings::{Place, RecentFile, RecentFolder, State};
 use gpui::{App, SharedString};
 
@@ -42,6 +42,12 @@ pub(crate) fn files(
         .collect()
 }
 
+/// Files from archives and from S3 are opened in a folder of ours, which is no place to come back to.
+fn is_for_opening(folder: &LocalPath) -> bool {
+    // Not as paths of the standard library: from ours they start with `\\?\`, and the other one doesn't.
+    LocalPath::from_path(&opened_folder()).is_some_and(|ours| folder.is_inside(&ours))
+}
+
 /// The folders in the section, from the top down: Bex's own, and below them those that Explorer lists.
 pub(crate) fn section(
     own: &[RecentFolder],
@@ -49,7 +55,8 @@ pub(crate) fn section(
     hidden: &[Place],
     is_pinned: impl Fn(&Location) -> bool,
 ) -> Vec<Location> {
-    let explorer: Vec<Location> = explorer.iter().cloned().map(Location::Local).collect();
+    let explorer = explorer.iter().filter(|folder| !is_for_opening(folder));
+    let explorer: Vec<Location> = explorer.cloned().map(Location::Local).collect();
     // One that only keeps its place goes with Explorer's.
     let is_listed = |folder: &&RecentFolder| {
         folder.used > 0 || explorer.iter().any(|at| at.is_same(&folder.folder.0))
@@ -64,20 +71,22 @@ pub(crate) fn section(
         .collect()
 }
 
-/// The folders that somebody worked in with a job. Copying does nothing to the folder that it takes from.
-pub(crate) fn folders_of(about: About) -> impl Iterator<Item = Location> {
-    let from = about.first.filter(|_| about.kind != JobKind::Copy);
-    let from = from.and_then(|item| item.parent());
-    from.into_iter().chain(about.to)
+/// The folders that somebody worked in with a job, the one that things went into last. Copying does nothing to the folder
+/// that it takes from. Undoing something is no work in a folder.
+pub(crate) fn folders_of(about: About, outcome: Outcome) -> impl Iterator<Item = Location> {
+    let archive = about.first.filter(|_| about.kind == JobKind::Extract);
+    let archive = archive.and_then(|file| file.parent());
+    let changed = match about.direction {
+        Direction::Forward => outcome.folders,
+        _ => Vec::new(),
+    };
+    archive.into_iter().chain(changed.into_iter().rev())
 }
 
 /// Somebody did something in a folder, more than passing through it.
 pub(crate) fn worked_in(folder: &Location, cx: &mut App) {
     let counts = match folder {
-        // Files from archives and from S3 are opened in a folder of ours.
-        Location::Local(path) => {
-            !path.is_server() && !path.to_path_buf().starts_with(opened_folder())
-        }
+        Location::Local(path) => !path.is_server() && !is_for_opening(path),
         at => elsewhere::takes_files(at),
     };
     if counts {

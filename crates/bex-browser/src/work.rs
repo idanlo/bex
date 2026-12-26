@@ -175,8 +175,8 @@ impl Work {
         // Whoever started it: there is more or less room now.
         if job.status().phase.is_over() {
             measure_drives(cx);
-            if job.outcome().is_some_and(|outcome| outcome.items > 0) {
-                for folder in recents::folders_of(job.about()) {
+            if let Some(outcome) = job.outcome().filter(|outcome| outcome.items > 0) {
+                for folder in recents::folders_of(job.about(), outcome) {
                     recents::worked_in(&folder, cx);
                 }
             }

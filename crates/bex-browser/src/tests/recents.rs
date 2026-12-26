@@ -76,6 +76,7 @@ fn with_explorer(cx: &mut TestAppContext, folders: &[&str]) -> (Fixture, Drives)
         small(disk);
         disk.add_file(&at(r"C:\in\x.txt"), vec![1]);
         disk.add_dir(&at(r"C:\out"));
+        disk.add_file(&at(r"C:\more\y.txt"), vec![1]);
     });
     explorer(&drives, &[r"C:\team"], folders, &[]);
     f.look();
@@ -102,10 +103,18 @@ fn folders_that_were_worked_in_count(cx: &mut TestAppContext) {
     f.settle();
     f.has_section("pinned", &[r"C:\work\sub", r"C:\in", r"C:\out"]);
 
+    f.run(Request::delete([
+        at(r"C:\out\x.txt"),
+        at(r"C:\work\a.txt"),
+        at(r"C:\more\y.txt"),
+    ]));
+    let many = [r"C:\more", r"C:\work\sub", r"C:\in", r"C:\out"];
+    f.has_section("deleted in several, one of them pinned", &many);
+
     f.click(0, Modifiers::none()); // the folder is empty by now
     f.work_in("s3://bucket/reports/");
     f.work_in(r"\\files02\team");
-    let far = [r"\\files02\team", "s3://bucket/reports/", r"C:\work\sub"];
+    let far = [r"\\files02\team", "s3://bucket/reports/", r"C:\more"];
     assert_eq!(f.section()[..3], far);
     for no in [r"\\files02", "s3://"] {
         f.work_in(no);

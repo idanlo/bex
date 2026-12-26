@@ -491,7 +491,7 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 
 ### Preview pane
 
-Shows the focused item when one is selected. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
+Shows the focused item when one is selected. Its "Open" button, and the one of Quick Look, opens the item as Enter in the list does. Terminal, Storage and Settings tabs have no preview pane beside them, also when it is switched on. In Storage, Alt+P opens Quick Look for the selected tile, as in a narrow window.
 
 The pane is open until the person closes it (Alt+P, the Preview button, Settings), and then stays closed over every start. Before 0.1.4 it was closed at first: the first start of a newer Bex on the settings of an older one opens it, once.
 
