@@ -498,7 +498,7 @@ pub(crate) fn make_folder_to_open() -> Result<LocalPath, Error> {
 }
 
 /// Where files from archives go to be opened.
-fn opened_folder() -> PathBuf {
+pub(crate) fn opened_folder() -> PathBuf {
     std::env::temp_dir().join("Bex").join("opened")
 }
 

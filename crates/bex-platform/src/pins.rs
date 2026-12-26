@@ -1,10 +1,12 @@
-//! Folders that other programs keep at hand for the person: File Explorer's pins and Clover's bookmarks.
+//! Folders that other programs keep at hand for the person: File Explorer's pins and Clover's bookmarks. And what was used
+//! last in File Explorer.
 //!
 //! Only read, never written. What Clover's file looks like, and how that was found out, is in windows-shell.md, section 11.
 
 use std::{fs::File, io::Read, path::Path, time::SystemTime};
 
 use bex_core::{
+    entry::Time,
     error::{Error, ErrorKind, Result},
     path::LocalPath,
 };
@@ -13,7 +15,7 @@ use serde_json::Value;
 /// Who keeps the folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PinSource {
-    /// What is pinned in File Explorer's Quick access. Not the "frequent" folders there.
+    /// What is pinned in File Explorer's Quick access. What was used last there comes with it, see [`OutsideRecents`].
     Explorer,
     /// The bookmarks of Clover, an add-on that gives File Explorer tabs and a bookmarks bar.
     Clover,
@@ -35,11 +37,22 @@ pub struct OutsidePin {
 pub struct OutsidePins {
     /// The same folder can be in it more than once.
     pub pins: Vec<OutsidePin>,
+    /// Empty for Clover.
+    pub recents: OutsideRecents,
     /// To ask later whether there is something new. `None` if that can't be told.
     pub version: Option<PinsVersion>,
     /// What explains a list that is shorter than somebody expects, for the log and "Copy diagnostic info". It names no
     /// folder of the person.
     pub note: String,
+}
+
+/// What File Explorer lists by itself, where Windows' settings let it. Nobody has looked whether any of it is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutsideRecents {
+    /// The files that were opened last, and when. The last one comes first. `Time::UNKNOWN` if Explorer doesn't say.
+    pub files: Vec<(LocalPath, Time)>,
+    /// The folders that are used most. When they were used last, Explorer doesn't say.
+    pub folders: Vec<LocalPath>,
 }
 
 /// The size and the date of the file with the pins.
@@ -54,6 +67,12 @@ impl PinsVersion {
             return Err(Error::other("not a file"));
         }
         Ok(Self(about.len(), about.modified()?))
+    }
+
+    /// Of a list that is kept in two files: whichever of them is written, this is another one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn with(self, other: Self) -> Self {
+        Self(self.0.wrapping_add(other.0), self.1.max(other.1))
     }
 }
 
@@ -84,6 +103,7 @@ pub(crate) fn read_clover(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Some(OutsidePins {
                 pins: Vec::new(),
+                recents: OutsideRecents::default(),
                 version: None,
                 note: missing_part(app_data),
             }));
@@ -105,6 +125,7 @@ pub(crate) fn read_clover(
     file.by_ref().take(MOST_BYTES).read_to_end(&mut text)?;
     Ok(Some(OutsidePins {
         pins: bookmarks(&text)?,
+        recents: OutsideRecents::default(),
         version: Some(version),
         note: format!("from a file of {} bytes", version.0),
     }))

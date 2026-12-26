@@ -24,6 +24,7 @@ use crate::{
     icons::IconHandle,
     pins::{Pinned, source_text},
     places::{DRIVE_ICON, DriveInfo, NEARLY_FULL, NOT_CONNECTED, PINNED_ICON},
+    recents,
     shared::Shared,
     tab::FilesTab,
     words,
@@ -55,6 +56,8 @@ pub(crate) struct Page {
     /// The mouse button went down on a thing or a header, and not beside them.
     hit: bool,
     facts: HashMap<Location, Facts>,
+    /// The files that were asked for them.
+    asked: Vec<Location>,
     reading: Option<Task<()>>,
 }
 
@@ -162,11 +165,12 @@ impl Thing {
     }
 }
 
-/// The files that were opened last, the last one first.
+/// The files that were opened last, the last one first, from Bex and from File Explorer.
 fn recent(cx: &App) -> Vec<Location> {
-    let state = Shared::of(cx).services.state.get();
-    let files = state.recent_files.iter().take(RECENT);
-    files.map(|recent| recent.file.0.clone()).collect()
+    let shared = Shared::of(cx);
+    let explorer = shared.places.read(cx).explorer_recents();
+    let explorer = explorer.map_or(&[][..], |recents| &recents.files);
+    recents::files(&shared.services.state.get().recent_files, explorer, RECENT)
 }
 
 impl Page {
@@ -286,7 +290,9 @@ impl FilesTab {
                     && on.as_ref() == Some(&drive.drive.root)
             })
         };
-        let files: Vec<Location> = recent(cx).into_iter().filter(here).collect();
+        self.page.asked = recent(cx);
+        let files = self.page.asked.iter().filter(|file| here(file)).cloned();
+        let files: Vec<Location> = files.collect();
         if files.is_empty() {
             return;
         }
@@ -321,6 +327,13 @@ impl FilesTab {
             })
             .ok();
         }));
+    }
+
+    /// The same when there are others than the last time: File Explorer's come after the first frame.
+    pub(crate) fn read_new_recent(&mut self, cx: &mut Context<Self>) {
+        if *self.place() == Location::Home && self.page.asked != recent(cx) {
+            self.read_recent(cx);
+        }
     }
 
     fn choose(&mut self, thing: &Thing, cx: &mut Context<Self>) {

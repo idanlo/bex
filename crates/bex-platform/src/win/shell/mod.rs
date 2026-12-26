@@ -127,23 +127,37 @@ pub fn outside_pins(of: PinSource, known: Option<PinsVersion>, reply: Reply<Opti
     );
 }
 
-/// Where Explorer keeps Quick access, below `%APPDATA%`. Its format is Explorer's own business: only its date is of
-/// interest here, to know when to ask Explorer again.
-const QUICK_ACCESS_FILE: &str =
-    r"Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms";
+/// Where Explorer keeps the folders and the recent files of Quick access, below `%APPDATA%`. The format is Explorer's own
+/// business: only the dates are of interest here, to know when to ask Explorer again.
+const QUICK_ACCESS_FILES: [&str; 2] = [
+    r"Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms",
+    r"Microsoft\Windows\Recent\AutomaticDestinations\5f7b5f1e01b83767.automaticDestinations-ms",
+];
 
 fn explorer_pins(known: Option<PinsVersion>) -> Result<Option<OutsidePins>> {
     // Before the question: what changes meanwhile then counts as new the next time.
     let version = WindowsPlaces
         .known_folder(KnownFolder::RoamingAppData)
-        .and_then(|folder| File::open(folder.to_path_buf().join(QUICK_ACCESS_FILE)).ok())
-        .and_then(|file| PinsVersion::of(&file).ok());
+        .and_then(|folder| {
+            let version = |name| {
+                let file = File::open(folder.to_path_buf().join(name)).ok()?;
+                PinsVersion::of(&file).ok()
+            };
+            let versions = QUICK_ACCESS_FILES.iter().filter_map(version);
+            versions.reduce(PinsVersion::with)
+        });
     if version.is_some() && version == known {
         return Ok(None);
     }
     let start = Instant::now();
-    let (folders, tally) = quick_access::pinned()?;
-    log::debug!("{} pins in Explorer, {:?}", folders.len(), start.elapsed());
+    let (folders, recents, tally) = quick_access::read()?;
+    log::debug!(
+        "{} pins in Explorer, {} recent files, {} frequent folders, {:?}",
+        folders.len(),
+        recents.files.len(),
+        recents.folders.len(),
+        start.elapsed()
+    );
     let pin = |folder| OutsidePin {
         folder,
         name: None,
@@ -151,6 +165,7 @@ fn explorer_pins(known: Option<PinsVersion>) -> Result<Option<OutsidePins>> {
     };
     Ok(Some(OutsidePins {
         pins: folders.into_iter().map(pin).collect(),
+        recents,
         version,
         note: tally.note(),
     }))

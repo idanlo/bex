@@ -1745,6 +1745,10 @@ whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/
 - The list comes in Explorer's order, and none of the folders is looked at: a deleted one still counts as a folder, and with
   a pin on a server that gave no answer at all the list took 0.3 s, where a look at that folder took 21 s. **[ran]**
 - 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]**
+- **Recent files and frequent folders** are in the same folder, not pinned: a file has no `SFGAO_FOLDER` (a zip has it with
+  `SFGAO_STREAM`). For a file `System.DateAccessed` is when it was opened, in UTC: the same second as its link in
+  `%APPDATA%\Microsoft\Windows\Recent`, also for files on drives that are gone. For a frequent folder it is 1601, so there is
+  only an order. The recent files are kept in `5f7b5f1e01b83767.automaticDestinations-ms`. **[ran]**
 - Windows 10: not seen. The file manager [Files](https://github.com/files-community/Files) 3.0 reads the same property of the
   same folder and asks for Windows 10 2004 (`QuickAccessService.cs`, `TargetPlatformMinVersion` 10.0.19041), so it should be
   there. **[inferred]** If it is not, the log says "none of the 12 items in Quick access says whether it is pinned".

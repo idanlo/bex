@@ -1,6 +1,6 @@
-//! What is pinned in File Explorer's Quick access (windows-shell.md, section 11).
+//! What is pinned in File Explorer's Quick access, and what was used last there (windows-shell.md, section 11).
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::{entry::Time, error::Result, path::LocalPath};
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
@@ -11,7 +11,7 @@ use windows::{
 };
 
 use super::super::error;
-use crate::pins::{MOST_PINS, Tally};
+use crate::pins::{MOST_PINS, OutsideRecents, Tally};
 
 /// `System.Home.IsPinned`. The folder also lists frequent folders and recent files.
 const IS_PINNED: PROPERTYKEY = PROPERTYKEY {
@@ -19,11 +19,19 @@ const IS_PINNED: PROPERTYKEY = PROPERTYKEY {
     pid: 4,
 };
 
-/// The pinned folders in Explorer's order, from what Explorer has written down: none of them is looked at. Blocks.
+/// `System.DateAccessed`. For a recent file it is when Explorer has seen it opened, and not what the disk says.
+const LAST_USED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+    pid: 16,
+};
+
+/// The pinned folders in Explorer's order, and what it lists beside them, from what Explorer has written down: nothing is
+/// looked at. Blocks.
 ///
-/// What has no path is left out, such as libraries and the Recycle Bin, and so are files and archives.
-pub fn pinned() -> Result<(Vec<LocalPath>, Tally)> {
+/// What has no path is left out, such as libraries and the Recycle Bin, and so are pinned files and archives.
+pub fn read() -> Result<(Vec<LocalPath>, OutsideRecents, Tally)> {
     let (mut found, mut tally) = (Vec::new(), Tally::default());
+    let mut recents = OutsideRecents::default();
     // SAFETY: shell objects of this thread, which is an apartment. The text is read once and then freed.
     unsafe {
         let home: IShellItem =
@@ -37,32 +45,45 @@ pub fn pinned() -> Result<(Vec<LocalPath>, Tally)> {
             }
             let [Some(item)] = next else { break };
             tally.items += 1;
-            let pinned = item
-                .cast::<IShellItem2>()
-                .and_then(|item| item.GetBool(&IS_PINNED));
-            match pinned {
-                Ok(pinned) if pinned.as_bool() => tally.pinned += 1,
-                Ok(_) => continue,
-                Err(_) => {
-                    tally.silent += 1;
-                    continue;
-                }
-            }
-            // Answered from the item's name, which says what it was when it was pinned.
-            let kinds = SFGAO_FILESYSTEM | SFGAO_FOLDER | SFGAO_STREAM;
-            let is_folder = item
-                .GetAttributes(kinds)
-                .is_ok_and(|kind| kind == SFGAO_FILESYSTEM | SFGAO_FOLDER);
-            if !is_folder {
-                continue;
-            }
-            let Ok(path) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+            let about = item.cast::<IShellItem2>();
+            let Ok(pinned) = (about.as_ref())
+                .map_err(Clone::clone)
+                .and_then(|about| about.GetBool(&IS_PINNED))
+            else {
+                tally.silent += 1;
                 continue;
             };
-            found.extend(LocalPath::from_utf16(path.as_wide()));
-            CoTaskMemFree(Some(path.0.cast()));
+            let pinned = pinned.as_bool();
+            tally.pinned += usize::from(pinned);
+            // Answered from the item's name, which says what it was when it was listed.
+            let kinds = SFGAO_FILESYSTEM | SFGAO_FOLDER | SFGAO_STREAM;
+            // It answers with more than it was asked for.
+            let kind = item.GetAttributes(kinds).unwrap_or_default() & kinds;
+            let is_folder = kind == SFGAO_FILESYSTEM | SFGAO_FOLDER;
+            if !kind.contains(SFGAO_FILESYSTEM) || (pinned && !is_folder) {
+                continue;
+            }
+            let Ok(text) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                continue;
+            };
+            let path = LocalPath::from_utf16(text.as_wide());
+            CoTaskMemFree(Some(text.0.cast()));
+            let Some(path) = path else { continue };
+            if pinned {
+                found.push(path);
+            } else if is_folder {
+                recents.folders.push(path);
+            } else {
+                let used = about.and_then(|about| about.GetFileTime(&LAST_USED));
+                let used = used.map_or(Time::UNKNOWN, |time| {
+                    let ticks =
+                        (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime);
+                    Time::from_filetime(ticks)
+                });
+                recents.files.push((path, used));
+            }
         }
     }
     tally.folders = found.len();
-    Ok((found, tally))
+    Ok((found, recents, tally))
 }

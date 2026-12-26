@@ -53,6 +53,7 @@ mod objects;
 mod pins;
 mod places;
 mod questions;
+mod recents;
 mod rename;
 mod rows;
 mod search;

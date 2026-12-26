@@ -42,5 +42,5 @@ pub use settings::{
     Animation, NewTab, PreviewLimit, RowHeight, Settings, TabPosition, Theme, UnknownCertificate,
     WinEOffer, WindowBackground,
 };
-pub use state::{RecentFile, State, TabState, WindowState};
+pub use state::{RecentFile, RecentFolder, State, TabState, WindowState};
 pub use store::{DataFolder, Document, Store, Unread};

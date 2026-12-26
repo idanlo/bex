@@ -374,6 +374,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | --- | --- |
 | Home | One item, no header |
 | Pinned | What Explorer calls Quick access. Starts with Desktop, Downloads, Documents, Pictures. Then the folders pinned in File Explorer, then Clover's bookmarks: see [below](#pins-of-file-explorer-and-clover) |
+| Recent | At most five folders that the person worked in, and below them what File Explorer lists: see [below](#recent). Not there while it would be empty |
 | This PC | Drives, with free space and a meter. Network drives and removable drives too |
 | S3 | Saved locations, then "Add S3 location…", which is always last |
 | Network | Computers, looked up only when opened |
@@ -390,6 +391,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Item | Menu |
 | --- | --- |
 | Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Copy as path — Properties |
+| Recent folder | The same with "Pin to navigation pane" in place of "Unpin", and "Remove from Recent" after it |
 | Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
 | This PC header | Map network drive… · Hide drive usage |
 | S3 location | Open in new tab — Copy S3 URI — Edit… · Remove… · Properties |
@@ -398,13 +400,30 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 Removing an S3 location asks: "Remove “backups-prod” from Bex? The bucket and its files stay as they are." with "Remove" and "Cancel".
 
+### Recent
+
+Right below Pinned, at most five folders.
+
+- **What counts:** a folder in which the person opened a file, pasted or dropped something, or moved, renamed, created, deleted, compressed or extracted something. Moving counts for both folders, copying only for the one that gets the copy. A folder that was only passed through doesn't count: those are behind F4 in the address bar. Folders on disks and shares and places in S3 count, places in an archive, the list of a server's shares and search results don't.
+- **Nothing that is in Pinned.** A folder that gets pinned leaves the section.
+- **A calm order:** a new folder comes in on top, and the one that was worked in longest ago drops out. One that is shown stays where it is when it is used again or clicked, and is not the next to go then. A click never moves anything.
+- **File Explorer's frequent folders** fill the places below while there are fewer than five of Bex's own, in Explorer's order from the start of Bex. One that is worked in keeps its place and is Bex's own from then on.
+- **"Remove from Recent"** keeps a folder away, also after a restart and when Explorer lists it, until the person works in it again. The next one comes up at the bottom: Bex remembers 20.
+- **From memory only.** Bex looks at no folder to draw the section, so each has the usual folder icon. One that is gone, or on a server that is off, says so when it is opened, as anywhere else.
+
+### Recent files of File Explorer
+
+"Recent" on Home shows the files that were opened from Bex and those that File Explorer lists, 20 at most, the one that was opened last first. Explorer says when each was opened. The same file is there once, with its latest time. A file for which Explorer has no time comes last.
+
+Both this and the frequent folders are read with Explorer's pins, at the same moments, and are never written. The switch for Explorer's pins in Settings is for them too. Where Windows doesn't keep recent items, because of its setting or a company's policy, there are none, without a word.
+
 ### Pins of File Explorer and Clover
 
 People who come to Bex have their folders pinned in File Explorer, or bookmarked in Clover, an add-on that gives File Explorer tabs and a bookmarks bar. Bex shows both from the first start, without a button or an import.
 
 - **One way, and read-only.** Bex never writes to Explorer's pins or to a file of Clover. Pinning back into Explorer is a later step.
 - **One list:** Bex's own pins, then Explorer's in Explorer's order, then Clover's in Clover's order. The same folder is shown once, where it comes first. Upper and lower case, `/` and `\`, and a separator at the end make no difference. A drive letter and the share behind it count as two places, as in Explorer.
-- **Only folders.** Explorer's "frequent" folders, libraries, the Recycle Bin, searches, files, archives, web pages, and `shell:` and `javascript:` addresses are left out without a word.
+- **Only folders.** Explorer's "frequent" folders are not pins (they are in [Recent](#recent)), and libraries, the Recycle Bin, searches, files, archives, web pages, and `shell:` and `javascript:` addresses are left out without a word.
 - **Clover's bookmark folders** are rows in the section, closed at first. One within another is a row of its own with both names, "Customers › Acme", so nothing is more than one level down. More than 10 bookmarks that are in no bookmark folder are in a row "Clover bookmarks", closed at first too, so that This PC and its network drives stay in view. A bookmark keeps the name it has in Clover, without the characters that turn text around. On Home and in the command palette there are no groups.
 - **Where one comes from** is the second line of its tooltip: "Pinned in File Explorer" or "Bookmarked in Clover". The first is its path. A screen reader says it after the name.
 - **Unpin** hides one of these in Bex only, for good, and leaves it where it is. The status bar says so for 8 seconds: "“Team” is hidden in Bex only. It stays pinned in File Explorer." or "It stays in Clover's bookmarks." The same goes for a folder of Bex's own that Explorer or Clover has too. "Pin to navigation pane" brings it back as Bex's own, and Settings brings back all of them. Settings counts those that Explorer or Clover still has.
@@ -914,7 +933,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Protected system files | Off | "Windows needs these. Turn this on only if you know why." |
 | | Folder sizes | On | "Bex counts folders in view when the disk is idle." |
 | | Ask before moving items to the Recycle Bin | Off | "Deleting permanently always asks." |
-| | Show folders pinned in File Explorer | On | "Bex only reads them. Unpinning one in Bex leaves it in File Explorer." |
+| | Show folders pinned in File Explorer | On | "With the files and folders used there last. Bex only reads them. Unpinning one in Bex leaves it in File Explorer." |
 | | Show Clover bookmarks, only where Clover's data is found | On | "The bookmarks that are folders. Bex never changes them." |
 | | Hidden pinned folders, only while there are some, with "Show again" | | "2 folders that you unpinned in Bex are still kept by File Explorer or Clover." |
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
@@ -1167,9 +1186,10 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `nav.home` | "Home" | `TreeItem`, selected | TreeItem |
 | `nav.scrollbar` | "Vertical scroll bar", only while there is something to scroll | `ScrollBar` | ScrollBar |
 | `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Separator |
-| `nav.pinned`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
+| `nav.pinned`, `nav.recent`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "Recent", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |
 | `nav.pinned:Downloads` | "Downloads". One from outside: "Team, pinned in File Explorer" or "Team, bookmarked in Clover". Description: its path | `TreeItem`, selected | TreeItem |
 | `nav.pinned:\\files02\team` | The second pin with a name that is there already has its path in the id | `TreeItem`, selected | TreeItem |
+| `nav.recent:reports` | "reports". Description: its path. The second with the same name has its path in the id, as with pins | `TreeItem`, selected | TreeItem |
 | `nav.pinned.group:Customers` | "Customers, bookmark folder in Clover" | `TreeItem`, expanded | TreeItem |
 | `nav.pinned.group:Clover bookmarks` | "Clover bookmarks": those in no bookmark folder, if there are more than 10 | `TreeItem`, expanded | TreeItem |
 | `nav.drive:C` | "Local Disk (C:)". Description: "71 GB free of 476 GB, 85% used" | `TreeItem`, selected, expanded | TreeItem |
