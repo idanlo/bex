@@ -106,6 +106,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   the file's, and says nothing (3 of 4 tries when clicked as soon as `net use N: /delete` returned; never with 150 ms
   or more in between). `paths_to_copy` in `clipboard.rs` falls back to the open folder once the selection is empty: keep
   the items the menu was opened for.
+- **`bex-archive`: a crafted zip whose entries have a second name** (the "Unicode Path" field, 0x7075, beside a plain ASCII
+  name). The preview's list shows the second name (the `zip` crate takes it), and the archive opened as a folder shows the
+  first, because `decided_name` in `zip.rs` looks at the field only for names that aren't ASCII. If two entries have their
+  names swapped that way, a double-click in the preview's list opens the other one, under the name that was clicked. Seen in
+  lane 3 on 26 Dec 2026 with `g/swap.zip` in `~/.cache/bex/out/pane-check-kit`. Both should take the name from the same place.
 - **`bex-ui`: a text field lays out its whole text on the main thread.** Since 0.1.6 a field takes at most 32,767
   characters, and a name in a list 2,048, which ended a freeze of minutes after a long Hebrew text was pasted into a
   name. In the address bar, the search box, the palette and dialogs, dense Hebrew with symbols at that limit can still
@@ -120,6 +125,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   session, and 80 to 82 against 62 to 65 MB a minute after walking a folder of large mixed files with the preview pane
   open (three rounds, `memab.ps1` in `~/.cache/bex/out/rc-previews-kit/`). The difference is there 1.5 s after the first
   file is shown, so a neighbour that is read ahead is likely.
+- **Two tests fail now and then when the whole workspace is tested**, each once in `tools/check` on 26 Dec 2026, on a
+  branch that had touched neither crate; all of the workspace passed twice the same evening. Both run threads against
+  real time. `a_held_key_loads_only_where_it_stops` in `bex-preview`'s `pipeline/session/tests.rs`: two previews were
+  waiting where it allows one (`most_waiting: 2`); not again in six runs of the crate and six of the test alone.
+  `another_server_is_another_press` in `bex-s3`'s `tests/issuers.rs`: three certificates were fetched where it expects
+  one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the file. Not found out whether the
+  tests are too strict or the code does more than it should now and then.
 
 Whoever finds another one writes it here.
 

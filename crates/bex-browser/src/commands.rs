@@ -569,6 +569,11 @@ impl FilesTab {
         self.open_items(items, open_in, window, cx);
     }
 
+    /// Opens one item in this tab, as Enter in the list does. For what the preview lists.
+    pub fn open_item(&mut self, item: SelectedItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_items(vec![item], OpenIn::Here, window, cx);
+    }
+
     fn open_items(
         &mut self,
         items: Vec<SelectedItem>,

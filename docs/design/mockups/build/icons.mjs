@@ -31,7 +31,7 @@ export const ICONS = {
   newFolder: ['E8F4', 'NewFolder', 'New folder', 'M7.5 13h-4A1.5 1.5 0 0 1 2 11.5v-7C2 3.7 2.7 3 3.5 3h2.8L8 4.7h4.5c.8 0 1.5.7 1.5 1.5v1M11.5 9v5M9 11.5h5'],
   cloud: ['E753', 'Cloud', 'S3 tab, S3 location', 'M4.5 12.5a3 3 0 0 1-.4-6 4.1 4.1 0 0 1 7.9 0 3 3 0 0 1-.5 6z'],
   terminal: ['E756', 'CommandPrompt', 'Terminal tab, Open in terminal', 'M3.5 2.5h9c.8 0 1.5.7 1.5 1.5v8c0 .8-.7 1.5-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4c0-.8.7-1.5 1.5-1.5ZM2 5.5h12M4.5 8l2 1.7-2 1.7M8 11.5h3'],
-  storage: ['EB05', 'PieSingle', 'Storage tab, Show in storage', 'M7 3a5.5 5.5 0 1 0 6 6H7zM9.5 1.8V6.5h4.7a4.8 4.8 0 0 0-4.7-4.7Z'],
+  storage: ['EB05', 'PieSingle', 'Storage tab, Scan storage', 'M7 3a5.5 5.5 0 1 0 6 6H7zM9.5 1.8V6.5h4.7a4.8 4.8 0 0 0-4.7-4.7Z'],
   pc: ['EC4E', 'ThisPC', 'This PC', 'M4 2h8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM6 11.5h4M8 9v2.5M3.5 14h9'],
   network: ['E968', 'Network', 'Network', 'M5.5 2h5v7h-5zM7.5 4h1M8 9v3M2 13h4M10 13h4M6 12h4v2H6z'],
   mapDrive: ['E8CE', 'MapDrive', 'Map network drive', 'M3.5 3h9c.8 0 1.5.7 1.5 1.5v1c0 .8-.7 1.5-1.5 1.5h-9A1.5 1.5 0 0 1 2 5.5v-1C2 3.7 2.7 3 3.5 3ZM8 7v5M2 13h4M10 13h4M6 12h4v2H6z'],

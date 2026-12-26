@@ -9,7 +9,7 @@ use bex_ui::{
     IconName, Label, Meter, Scrollbar, Shorten, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    AppState, OpenIn, SelectedItem, StatusText, TabEvent, TabSelection,
+    AppState, OpenIn, SelectedItem, ShellLayout, StatusText, TabEvent, TabSelection,
     actions::{ListMove, ListStep, MoveInList},
     context, place_name,
 };
@@ -58,7 +58,14 @@ pub(crate) struct Page {
     reading: Option<Task<()>>,
 }
 
+/// What the recent files said when a tab last asked. A new tab shows it at once, and asks again.
+#[derive(Default)]
+struct LastFacts(HashMap<Location, Facts>);
+
+impl gpui::Global for LastFacts {}
+
 /// What a recent file says besides its name.
+#[derive(Clone)]
 struct Facts {
     modified: SharedString,
     size: SharedString,
@@ -283,6 +290,11 @@ impl FilesTab {
         if files.is_empty() {
             return;
         }
+        if self.page.facts.is_empty()
+            && let Some(last) = cx.try_global::<LastFacts>()
+        {
+            self.page.facts = last.0.clone();
+        }
         let backends = shared.services.backends.clone();
         let format = shared.services.platform.format.clone();
         let read = cx.background_spawn(async move {
@@ -303,6 +315,7 @@ impl FilesTab {
         self.page.reading = Some(cx.spawn(async move |this, cx| {
             let facts = read.await;
             this.update(cx, |tab, cx| {
+                cx.set_global(LastFacts(facts.clone()));
                 tab.page.facts = facts;
                 cx.notify();
             })
@@ -486,11 +499,9 @@ pub(crate) fn render(
     let all = tab.things(cx);
     let text_scale = theme.fonts.scale;
     let columns = if tab.page.columns == 0 {
-        // Not drawn yet. The guess is right unless the navigation pane was resized, and then it lasts one frame.
-        columns_in(
-            window.viewport_size().width - metrics::NAVPANE_WIDTH,
-            text_scale,
-        )
+        // Not drawn yet. The workbench says how much the panes beside the tab leave, so the first frame has the
+        // columns that the measuring below would ask for.
+        columns_in(ShellLayout::tab_width(window, cx), text_scale)
     } else {
         tab.page.columns
     };

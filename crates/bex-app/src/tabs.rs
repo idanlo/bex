@@ -326,7 +326,7 @@ fn saved_location(text: &str, _: Option<&Location>, cx: &mut App) -> Option<Answ
     }))
 }
 
-/// "Open in terminal" and "Show in Storage", for the menu of a folder or a drive. Nothing for places that are neither.
+/// "Open in terminal" and "Scan storage", for the menu of a folder or a drive. Nothing for places that are neither.
 pub fn menu_entries(place: &Location) -> Vec<MenuEntry> {
     let Location::Local(folder) = place else {
         return Vec::new();
@@ -346,7 +346,7 @@ pub fn menu_entries(place: &Location) -> Vec<MenuEntry> {
     if !folder.is_server() {
         entries.push(item(
             "showinstorage",
-            "Show in Storage",
+            "Scan storage",
             IconName::Storage,
             bex_storage_ui::request(place.clone()),
         ));

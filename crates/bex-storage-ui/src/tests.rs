@@ -801,7 +801,7 @@ fn a_folder_that_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
     assert!(!fixture.has("storage.message"));
 }
 
-/// "Show in Storage" for a file, when the tab shows its folder already.
+/// "Scan storage" for a file, when the tab shows its folder already.
 #[gpui::test]
 fn an_item_is_selected_where_the_tab_is(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx, Some(r"C:\Users\sam"));
@@ -1134,6 +1134,30 @@ fn the_pointer_finds_out_what_a_tile_is(cx: &mut TestAppContext) {
     assert!(!fixture.has("storage.details"));
 }
 
+/// On a real map: between tiles of one folder and of two, at every depth and at the edges.
+#[gpui::test]
+fn a_folder_is_pointed_at_only_by_its_name(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::on(disk_with_notes(), cx, Some(r"C:\"));
+    fixture.finish();
+    let map = fixture.cx.debug_bounds("storage.map").expect("the map");
+    let (tiles, _) = fixture.tiles();
+    assert!(tiles.iter().any(|tile| tile.kind == TileKind::Group));
+    let label = bex_scan::map::MapStyle::default().label;
+    let mut at = (0., 0.);
+    while at.1 < f32::from(map.size.height) {
+        let tile = bex_scan::map::tile_at(&tiles, at.0, at.1).map(|tile| tiles[tile]);
+        let tile = tile.unwrap_or_else(|| panic!("nothing at {at:?}"));
+        assert!(
+            tile.kind != TileKind::Group || at.1 < tile.rect.y + label + 0.5,
+            "a folder at {at:?}"
+        );
+        at.0 += 0.5;
+        if at.0 >= f32::from(map.size.width) {
+            at = (0., at.1 + 0.5);
+        }
+    }
+}
+
 #[gpui::test]
 fn a_place_that_is_not_there_is_named(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx, Some(r"C:\nowhere"));
@@ -1359,7 +1383,7 @@ impl TabItem for List {
     }
 }
 
-/// "Show in Storage" is for everything that has items in it, wherever it is listed.
+/// "Scan storage" is for everything that has items in it, wherever it is listed.
 #[gpui::test]
 fn drives_and_shares_can_be_shown_like_folders(cx: &mut TestAppContext) {
     let shown = |list: Location, item: &str, kind: Kind| {

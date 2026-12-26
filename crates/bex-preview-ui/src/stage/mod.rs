@@ -486,7 +486,9 @@ impl Render for Stage {
         let described = self.describe(&shown, cx);
         let content: AnyElement = match shown {
             Shown::Nothing => card::waiting(self, state, window, cx),
-            Shown::Picture(picture) => picture::render(self, picture, state, window, cx),
+            Shown::Picture(picture) => Self::in_room(cx, move |stage, room, window, cx| {
+                picture::render(stage, picture, state, room, window, cx)
+            }),
             Shown::Pages(doc) => Self::in_room(cx, |stage, room, window, cx| {
                 let pages = pages::render(stage, doc, room, window, cx);
                 stage.tell_page(cx);

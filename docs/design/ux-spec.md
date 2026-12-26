@@ -389,8 +389,8 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 | Item | Menu |
 | --- | --- |
-| Pinned folder | Open in new tab · Open in new window — Open in terminal · Show in Storage — Unpin · Copy as path — Properties |
-| Drive | Open in new tab · Open in new window — Open in terminal · Show in Storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
+| Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Copy as path — Properties |
+| Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
 | This PC header | Map network drive… · Hide drive usage |
 | S3 location | Open in new tab — Copy S3 URI — Edit… · Remove… · Properties |
 | S3 header | Add S3 location… |
@@ -442,7 +442,7 @@ Enabled when:
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
 - **Group by:** None · Name · Date modified · Type · Size.
-- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Show in Storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
+- **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Scan storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
 
@@ -479,10 +479,10 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | Selection | Shows |
 | --- | --- |
 | Nothing | "Select a file to preview it." |
-| One file | The content, then facts that the list doesn't have |
-| One folder | Icon, number of items and size, counted while you wait. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
-| Several | "3 items selected", total size, and the count of each type. It follows when one of the files gets another size. The size is left out if there is a folder among them that nobody has counted. The pane says the same while Quick Look shows one of them. Quick Look stays on its item when other files change or go; if its own one goes, it shows the next, or the one before. It follows when the focus moves. More than 5,000 items are only counted: no size and no types |
-| An archive | Its list of files |
+| One file | The content. The Details button ("i") beside Open shows facts below it that the list doesn't have, and hides them again: only the content is there until somebody presses it. The choice holds for every file and window, and over a restart. The button is there for every single file, also one without such facts, and not for a folder or an archive |
+| One folder | The list of what is in it, folders first, and above it one line with the number of items and the size, counted while you wait: "12 files, 3 folders, 1.2 GB", with " so far" at the end until it is all counted. A click on a folder in the list expands or collapses it. A double-click on a row opens it: a file as Enter in the main list does, and a folder becomes the one that the tab shows, so that Back returns. In Quick Look too, which then closes. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
+| Several | In the middle: "3 items selected", total size, and the count of each type. It follows when one of the files gets another size. The size is left out if there is a folder among them that nobody has counted. The pane says the same while Quick Look shows one of them. Quick Look stays on its item when other files change or go; if its own one goes, it shows the next, or the one before. It follows when the focus moves. More than 5,000 items are only counted: no size and no types |
+| An archive | Its list of files, below the same line as for a folder. For a protected one it ends with ", protected with a password". Clicks do the same as in the list of a folder: a double-click on a folder goes into the archive at that folder. Nothing opens where the name in the archive is one that Windows refuses, or could mean two items |
 | A `.tar.gz` (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) that is large | Such a file has no list, so all before an entry has to be unpacked to find it. After 256 MB unpacked or 5 seconds it stops, and says "More than 1,234 files, 5 folders". On a network drive it stops after 16 MB read or 1 second (5 seconds if the file itself is no larger than 16 MB), in S3 after 16 MB read or 5 seconds. If nothing was found until then: "This file is too large to preview (4.20 GB)." with "Preview anyway", which goes on with the limits of this PC. A plain `.tar` has its headers read and the files skipped; on a network drive it stops after 16 MB read, too, and in S3 after 16 MB read or 5 seconds |
 | A single compressed file (`.log.gz`) | Its text, of a long one the first 4 MB up to the last whole line. Then "First 37,558 lines" is below, and the fact says "Lines: First 37,558". Where the last line is a long one, its first part stays, "Only the first part is shown." is below, and the fact says "Lines: More than 37,558" (nothing if there is only that line). If reading fails on the way, all that came before is shown, with "This file can't be read to the end." below. Zeros after the end of a `.gz` are no error. One that is no text is a list with its name, without a size if that isn't known |
 | A text of more than 16 MB, or any text on a network drive that is longer than 64 KB | Its first lines at once. Its lines are counted as far as somebody scrolls. Before that, the first 16 MB of a file on this PC are, and elsewhere as much as fills the view, up to 1 MB. Meanwhile the scroll bar is as long as the size of the file says, and the fact says "Lines: About 26,000,000", in two digits. If fewer than ten lines were found by then (a file with one very long line), there is no such fact yet, and the bar has room for 500 lines, so that one can go on to what comes after them. Scrolling, dragging the bar and End go anywhere. What lies between has to be read first: after 300 ms the line of progress at the top says that it goes on ("Loading the preview"). Scrolling back ends it. The bar then goes to where these lines are, and whoever went to the end stays at the end. Once all is counted, the fact is exact, and prose that is short enough is broken at the edge; until then it scrolls sideways. In S3 and inside an archive the bar goes about 4 MB beyond what was read, and further each time somebody gets there: End goes that far, and the next End further. Ctrl+A and Ctrl+C copy the whole text, up to 64 MB, counted or not |
@@ -534,7 +534,7 @@ Order matters more than length: people find items by position. An item that can'
 | Target | Menu |
 | --- | --- |
 | **File** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Quick Look (Space) · Open with ▸ — Compress to ▸ · Copy as path (Ctrl+Shift+C) · Copy network path · Properties (Alt+Enter) — Show more options (Shift+right-click) |
-| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Show in Storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
+| **Folder** | [Cut, Copy, Rename, Share, Delete] — Open (Enter) · Open in new tab (Ctrl+Enter) · Open in new window (Shift+Enter) — Pin to navigation pane · Open in terminal · Scan storage — Compress to ▸ · Copy as path · Copy network path · Properties — Show more options |
 | **Archive** | As a file, with a group after Open with: Extract here · Extract to “name\” · Extract to… |
 | **Program** | As a file, with "Run as administrator" (Ctrl+Shift+Enter) after Open |
 | **Picture** | As a file, with "Set as desktop background" and "Rotate right" after Open with |
@@ -550,7 +550,7 @@ Order matters more than length: people find items by position. An item that can'
 
 ### Empty space
 
-View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Show in Storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
+View ▸ · Sort by ▸ · Group by ▸ — Paste (Ctrl+V) · Undo move (Ctrl+Z) — New ▸ — Open in terminal (Ctrl+`) · Scan storage · Copy as path · Copy network path — Properties (Alt+Enter) — Show more options
 
 ### Elsewhere
 
@@ -645,7 +645,7 @@ The rest of the operation goes on. Problems are collected in one list with "Try 
 | No permission | "You need administrator permission to change “hosts”." | Continue as administrator, Skip |
 | No permission, on a server | "You don't have permission to change “handin” on this server." For the source of a copy, which only has to be read: "to open “plan.docx” on this server." | Try again, Skip |
 | May not replace, on a server | "You don't have permission to replace “report.pdf” on this server." For several files in one folder: "to replace files in “handin” on this server." Only if a file may be added to that folder; otherwise it is the row above, and names the folder. | Keep both, Skip |
-| Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Show in Storage, Try again, Cancel copy |
+| Disk full | "Projects (P:) is full. This copy needs 12.4 GB more." | Scan storage, Try again, Cancel copy |
 | Too large for the drive | "“win-build.vhdx” is too large for USB (E:). Files on FAT32 drives can be up to 4 GB." | Skip, Cancel copy |
 | Source gone | "“notes.txt” was moved or deleted." | Skip |
 | Connection lost | "Lost the connection to \\files01. 812 of 1,914 items were copied." | Resume, Stop |
@@ -869,7 +869,7 @@ What a person can do. Two things can be done about it, both for one saved locati
 
 ## 17. Storage tab
 
-- Opens from "Show in Storage", the new-tab chevron, `Storage` in the address bar, or a click on the "71.4 GB free" text in the status bar.
+- Opens from "Scan storage", the new-tab chevron, `Storage` in the address bar, or a click on the "71.4 GB free" text in the status bar.
 - It is for one drive at a time, or a folder on it. The address bar shows "Storage > Local Disk (C:) > Users", and Back, Forward and Up work.
 - **First visit:** the scan starts at once. The headline is "Scanning Local Disk (C:)…", with "412,000 files, 168 GB so far" and a waiting bar. The map fills in and redraws at most twice a second. "Stop" keeps what was found: "Stopped after 412,000 files."
 - **Later visits:** the last map shows immediately: "Scanned yesterday at 4:12 PM. Updating…". It then follows changes on disk while it is open.
@@ -1195,7 +1195,9 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
 | `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
 | `quicklook.position` | "Item 2 of 3" | `Label` | Text |
-| `preview.fact:pages` | "Pages: 6, A4 portrait" | `Label` | Text |
+| `preview.details` | "Details" | `Button`, toggled | Button |
+| `preview.total` | "12 files, 3 folders, 1.2 GB", above the list of a folder or an archive | `Label` | Text |
+| `preview.fact:pages` | "Pages: 6, A4 portrait", also "Total size: 1.2 GB" for several items | `Label` | Text |
 | `preview.first_only`, `quicklook.first_only` | "First 100,000 rows" | `Label` | Text |
 | `preview.left_out`, `quicklook.left_out` | "Charts are not shown." | `Label` | Text |
 | `preview.no_browser`, `quicklook.no_browser` | The sentence below the source of a web page | `Label` | Text |

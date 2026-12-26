@@ -209,7 +209,7 @@ impl Render for Start {
                     .type_list(&theme.fonts)
                     .text_color(colors.text_fill_color_secondary)
                     .child(
-                        "Choose a drive. For one folder, choose \u{201C}Show in Storage\u{201D} in its menu.",
+                        "Choose a drive. For one folder, choose \u{201C}Scan storage\u{201D} in its menu.",
                     ),
             )
             .child(

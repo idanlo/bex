@@ -202,10 +202,18 @@ pub(super) fn render(
 
     let beside = if with_strip { strip::WIDTH } else { px(0.) };
     let room = size((room.width - beside).max(px(0.)), room.height);
+    // A slide is seen whole. The facts below take their part of what it was drawn for, so it is made smaller on the screen
+    // and not drawn again.
+    let on_screen_box = if landscape {
+        let high = device(room.height - PADDING * 2., scale);
+        (px_box.0, px_box.1.min(larger(high)))
+    } else {
+        px_box
+    };
     let slides = stage.previews.read(cx).view().kind == Some(FileKind::Pptx);
     let view = &mut stage.pages;
     view.slides = slides;
-    let height = view.lay_out(&doc, px_box, room, with_strip && landscape, scale);
+    let height = view.lay_out(&doc, on_screen_box, room, with_strip && landscape, scale);
     let visible = view.visible(height);
     view.current = view.most_visible(visible.clone(), height);
     let tops: Vec<Pixels> = visible.clone().map(|page| view.pages[page].0).collect();
@@ -234,7 +242,7 @@ pub(super) fn render(
     let edge = theme.colors.card_stroke_color_default;
     let pages = visible.clone().zip(tops).zip(pictures);
     let pages = pages.map(|((page, top), (picture, broken))| {
-        let (w, h) = fit(doc.page_size(page), px_box);
+        let (w, h) = fit(doc.page_size(page), on_screen_box);
         let on_screen = size(px(f32::from(w) / scale), px(f32::from(h) / scale));
         let drawn = canvas(
             |_, _, _| {},

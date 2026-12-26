@@ -5,7 +5,7 @@ use bex_preview::{
     model::{CardAction, CardReason, InfoCard},
     pipeline::{Picture, State},
 };
-use bex_ui::{ActiveTheme as _, Button, ControlExt as _, IconName, TextField, TypeExt as _};
+use bex_ui::{ActiveTheme as _, Button, ControlExt as _, IconName, Label, TextField, TypeExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Role,
@@ -43,13 +43,16 @@ pub(super) fn waiting(
     enum Say {
         Nothing,
         One(Entry),
-        Several(usize),
+        Several(usize, Vec<(SharedString, SharedString)>),
     }
     let say = {
         let previews = stage.previews.read(cx);
         match (previews.item_in(stage.place), previews.subject()) {
             (Some(item), _) => Say::One(item.entry.clone()),
-            (None, Subject::Several(several)) => Say::Several(several.count),
+            (None, Subject::Several(several)) => {
+                let format = &Previews::environment(cx).services.format;
+                Say::Several(several.count, several.summary(format.as_ref()))
+            }
             _ => Say::Nothing,
         }
     };
@@ -58,20 +61,24 @@ pub(super) fn waiting(
         Say::Nothing => message(None, "Select a file to preview it.".into(), &[], stage, cx),
         Say::One(entry) => {
             let icon = icon(stage, Some(&entry), large(stage.place), window, cx);
-            // A folder says how much is in it, below.
+            // A folder says how much is in it, above its list.
             if state == State::Ready && !entry.kind.is_container() {
                 return message(Some(icon), words::no_preview(&entry), &[], stage, cx);
             }
             centred().child(icon).into_any_element()
         }
-        Say::Several(count) => {
+        Say::Several(count, summary) => {
             let glyph = glyph(
                 IconName::Copy.text(&theme.fonts),
                 px(48.),
                 theme.colors.text_fill_color_tertiary,
                 cx,
             );
-            message(Some(glyph), words::selected(count), &[], stage, cx)
+            centred()
+                .child(glyph)
+                .child(sentence(stage, words::selected(count), cx))
+                .child(table(summary, cx))
+                .into_any_element()
         }
     }
 }
@@ -94,6 +101,46 @@ fn centred() -> gpui::Div {
         .p(px(24.))
 }
 
+fn sentence(stage: &Stage, text: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .max_w(px(320.))
+        .type_body(&theme.fonts)
+        .text_center()
+        .text_color(theme.colors.text_fill_color_secondary)
+        .child(text.clone())
+        .control(stage.id("message"), Role::Label, text)
+}
+
+/// The total size of several items, and how many there are of each type.
+fn table(rows: Vec<(SharedString, SharedString)>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .w_full()
+        .max_w(px(240.) * theme.fonts.scale)
+        .type_list(&theme.fonts)
+        .children(rows.into_iter().map(|(name, value)| {
+            let whole = format!("{name}: {value}");
+            let id = format!("preview.fact:{}", words::id_part(&name));
+            div()
+                .h(px(22.) * theme.fonts.scale)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .text_color(theme.colors.text_fill_color_secondary)
+                .child(Label::new(name))
+                .child(
+                    div()
+                        .flex_none()
+                        .tabular_digits()
+                        .text_color(theme.colors.text_fill_color_primary)
+                        .child(value),
+                )
+                .control(id, Role::Label, whole)
+        }))
+}
+
 fn message(
     picture: Option<AnyElement>,
     text: SharedString,
@@ -101,19 +148,10 @@ fn message(
     stage: &Stage,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
-    let theme = cx.theme();
     let previews = stage.previews.clone();
     centred()
         .children(picture)
-        .child(
-            div()
-                .max_w(px(320.))
-                .type_body(&theme.fonts)
-                .text_center()
-                .text_color(theme.colors.text_fill_color_secondary)
-                .child(text.clone())
-                .control(stage.id("message"), Role::Label, text),
-        )
+        .child(sentence(stage, text, cx))
         .children(buttons.iter().enumerate().map(|(at, (name, action))| {
             let (previews, action) = (previews.clone(), *action);
             Button::new(stage.id(&format!("message.action:{at}")), name.clone()).on_press(
@@ -250,8 +288,13 @@ fn poster(stage: &Stage, picture: Picture<Pic>, window: &Window, cx: &App) -> An
     let scale = window.scale_factor();
     let space = stage.previews.read(cx).box_of(stage.place);
     let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
+    // In the pane the facts below take a part of that space.
+    let share = match stage.place {
+        Place::Pane => 0.6,
+        Place::QuickLook => 0.7,
+    };
     let fit = (f32::from(space.0) / w)
-        .min(f32::from(space.1) * 0.7 / h)
+        .min(f32::from(space.1) * share / h)
         .min(1.);
     let (w, h) = (px((w * fit).round() / scale), px((h * fit).round() / scale));
     drawn(picture.image, w, h)

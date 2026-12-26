@@ -719,6 +719,26 @@ fn going_places_and_back(cx: &mut TestAppContext) {
     assert_eq!(f.place(), r"C:\work", "a double click opens");
 }
 
+/// What a double-click in the preview's list asks for.
+#[gpui::test]
+fn an_item_from_the_preview_opens_in_this_tab(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", |disk| {
+        small(disk);
+        disk.add_file(&at(r"C:\work\Zoo\big cats\lion.txt"), vec![]);
+    });
+    let tab = f.tab.clone();
+    let item = bex_workbench::SelectedItem {
+        location: at(r"C:\work\Zoo\big cats"),
+        entry: Entry::folder("big cats"),
+    };
+    f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.open_item(item, window, cx)));
+    f.loaded();
+    assert_eq!(f.place(), r"C:\work\Zoo\big cats");
+    assert_eq!(f.names(), ["lion.txt"]);
+    f.navigate(NavigateTo::Back);
+    assert_eq!(f.place(), r"C:\work");
+}
+
 #[gpui::test]
 fn a_reopened_tab_has_its_history(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx, r"C:\work", |disk| {

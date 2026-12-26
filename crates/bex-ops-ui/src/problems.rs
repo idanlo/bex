@@ -76,7 +76,7 @@ impl Help {
     fn name(self, problem: &Problem, about: &About) -> SharedString {
         let lost = problem.kind == ProblemKind::ConnectionLost;
         match self {
-            Self::ShowInStorage => "Show in Storage".into(),
+            Self::ShowInStorage => "Scan storage".into(),
             Self::TryAgain if lost => "Resume".into(),
             Self::TryAgain => "Try again".into(),
             Self::Skip => "Skip".into(),

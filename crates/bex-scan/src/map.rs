@@ -86,8 +86,22 @@ pub struct Tile {
 }
 
 /// The tile at a point: the innermost, so a [`TileKind::Group`] only where its label is.
+///
+/// The gap on the right of a tile and below it belongs to that tile. Otherwise the pointer would be on the folder around
+/// them for a moment on its way from one tile to the next.
 pub fn tile_at(tiles: &[Tile], x: f32, y: f32) -> Option<usize> {
-    tiles.iter().rposition(|tile| tile.rect.contains(x, y))
+    // More than any gap that was rounded to pixels. What is on the right or below comes later in `tiles`, so it wins
+    // where this reaches into it.
+    let reach = 2.0 * MapStyle::default().gap;
+    tiles.iter().rposition(|tile| {
+        let Rect {
+            x: left,
+            y: top,
+            w,
+            h,
+        } = tile.rect;
+        Rect::new(left, top, w + reach, h + reach).contains(x, y)
+    })
 }
 
 /// A direction on the map, for the arrow keys.
@@ -505,11 +519,15 @@ mod tests {
         assert_eq!(tile_at(&tiles, 50.0, 10.0), Some(0));
         assert_eq!(tile_at(&tiles, 50.0, 60.0), Some(1));
         assert_eq!(tile_at(&tiles, 150.0, 100.0), Some(4));
-        assert_eq!(
-            tile_at(&tiles, 100.5, 60.0),
-            Some(0),
-            "the gap is the folder's"
-        );
+        // From one tile over the gap to the next, and never on the folder: sideways, and down.
+        let sideways = (0..=20).map(|i| tile_at(&tiles, 99.0 + i as f32 / 8.0, 60.0));
+        let mut seen: Vec<_> = sideways.collect();
+        seen.dedup();
+        assert_eq!(seen, [Some(1), Some(3)]);
+        let down = (0..=20).map(|i| tile_at(&tiles, 150.0, 51.0 + i as f32 / 8.0));
+        let mut seen: Vec<_> = down.collect();
+        seen.dedup();
+        assert_eq!(seen, [Some(2), Some(3)]);
         assert_eq!(tile_at(&tiles, 300.0, 60.0), None);
 
         use Direction::*;

@@ -319,18 +319,23 @@ fn name_in(request: &TabRequest) -> String {
 impl Render for TestTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
-        div().size_full().child(
-            div()
-                .key_context(context::FILE_LIST)
-                .track_focus(&self.list)
-                .on_action(cx.listener(|tab, _: &Rename, _, _| tab.renamed += 1))
-                .on_action(cx.listener(|tab, _: &Delete, _, _| tab.deleted += 1))
-                .on_action(cx.listener(|tab, _: &QuickLook, _, _| tab.looked += 1))
-                .on_action(cx.listener(|tab, _: &ShowContextMenu, _, _| tab.menus += 1))
-                .on_action(cx.listener(|tab, action: &MoveInList, _, _| tab.moves.push(*action)))
-                .size_80()
-                .child(self.field.clone()),
-        )
+        div()
+            .size_full()
+            .debug_selector(|| "test.tab".into())
+            .child(
+                div()
+                    .key_context(context::FILE_LIST)
+                    .track_focus(&self.list)
+                    .on_action(cx.listener(|tab, _: &Rename, _, _| tab.renamed += 1))
+                    .on_action(cx.listener(|tab, _: &Delete, _, _| tab.deleted += 1))
+                    .on_action(cx.listener(|tab, _: &QuickLook, _, _| tab.looked += 1))
+                    .on_action(cx.listener(|tab, _: &ShowContextMenu, _, _| tab.menus += 1))
+                    .on_action(
+                        cx.listener(|tab, action: &MoveInList, _, _| tab.moves.push(*action)),
+                    )
+                    .size_80()
+                    .child(self.field.clone()),
+            )
     }
 }
 
@@ -1528,6 +1533,47 @@ fn what_is_registered_can_look_at_the_window_it_is_made_for(cx: &mut TestAppCont
     assert_eq!(preview.expect("the pane").2, "Preview of b");
     fixture.keys("f6");
     assert_eq!(fixture.pane(), Some(Pane::Preview));
+}
+
+#[gpui::test]
+fn a_tab_is_told_the_width_that_it_gets(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::with(&["a"], cx, |cx| {
+        register_preview(|workbench, _, cx| Noted::new(workbench, cx), cx);
+    });
+    for side_tabs in [false, true] {
+        for preview in [true, false] {
+            // Wide, the preview pane narrow, the preview pane gone, the navigation pane gone.
+            for width in [1440., 1054., 900., 700.] {
+                fixture.cx.update(|_, cx| {
+                    ShellLayout::update(cx, |layout| {
+                        layout.side_tabs = side_tabs;
+                        layout.preview = preview;
+                    });
+                });
+                fixture.cx.simulate_resize(size(px(width), px(700.)));
+                fixture.settle();
+                let told = fixture
+                    .cx
+                    .update(|window, cx| ShellLayout::tab_width(window, cx));
+                let got = fixture.cx.debug_bounds("test.tab").expect("the tab");
+                assert_eq!(
+                    told, got.size.width,
+                    "{width} wide, side tabs {side_tabs}, preview {preview}"
+                );
+            }
+        }
+    }
+    // The pane is really there in the first round: the tab is narrower by it.
+    fixture.cx.update(|_, cx| {
+        ShellLayout::update(cx, |layout| {
+            layout.side_tabs = false;
+            layout.preview = true;
+        });
+    });
+    fixture.cx.simulate_resize(size(px(1440.), px(700.)));
+    fixture.settle();
+    let with = fixture.cx.debug_bounds("test.tab").expect("the tab");
+    assert_eq!(with.size.width, px(1440. - 248. - 1. - 360.));
 }
 
 // Panels that leave the keyboard in the list

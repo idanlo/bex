@@ -440,6 +440,9 @@ pub struct TreeSummary {
     pub shallow: bool,
     /// Entries need a password to read, though their names were listed.
     pub encrypted: bool,
+    /// Several entries of the archive have the same path, and only one of them is listed. So a path doesn't say which
+    /// entry is meant.
+    pub same_paths: bool,
 }
 
 /// One item of a [`TreeDoc`].
