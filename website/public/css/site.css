@@ -310,7 +310,7 @@ kbd {
 .last ::selection { background: var(--ink); color: #fff; }
 .last :focus-visible { outline-color: var(--ink); }
 .last-words > * + * { margin-top: 18px; }
-.last-words .button { margin-top: 28px; }
+.last-words .links { margin-top: 28px; }
 .last-words .needs { margin-top: 14px; font-size: .9375rem; }
 
 footer { display: flex; flex-wrap: wrap; gap: 0 28px; padding-block: 24px max(40px, 20px + env(safe-area-inset-bottom, 0px)); }
