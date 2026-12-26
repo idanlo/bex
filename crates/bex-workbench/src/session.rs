@@ -7,8 +7,8 @@
 use std::{ffi::OsString, path::Path, time::Duration};
 
 use bex_core::Location;
-use bex_platform::Owner;
 use bex_platform::win_e::FROM_WINDOWS;
+use bex_platform::{Owner, is_on_another_desktop};
 use bex_settings::{Place, TabState, WindowState};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, Global, Pixels,
@@ -457,7 +457,7 @@ fn last_in_front(cx: &App) -> Option<AnyWindowHandle> {
 }
 
 /// Opens what another start of `bex.exe` asks for, and brings it to the front: places in new tabs of the window that was
-/// used last, and a new window when no place was named. The task ends when it is there.
+/// used last on this desktop, and a new window when there is none or no place was named. The task ends when it is there.
 pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
     let select = launch.select;
     let looking = find_places(launch, LAUNCH_PATIENCE * 5, cx);
@@ -494,9 +494,12 @@ pub fn open_launched(launch: LaunchRequest, cx: &mut App) -> Task<()> {
     })
 }
 
-/// Says whether there is a window.
+/// Says whether there is a window on the desktop that the person looks at. On another one nobody would see the tabs.
 pub(crate) fn open_in_last_window(tabs: &[TabRequest], select: bool, cx: &mut App) -> bool {
-    let Some(window) = last_in_front(cx) else {
+    let windows = cx.try_global::<Session>().map(|session| &session.windows);
+    let windows: Vec<_> = windows.into_iter().flatten().map(|it| it.1).collect();
+    let is_here = |window: &AnyWindowHandle| !is_on_another_desktop(owner(*window, cx));
+    let Some(window) = windows.into_iter().rev().find(is_here) else {
         return false;
     };
     let opened = window.update(cx, |_, window, cx| {
