@@ -175,8 +175,8 @@ impl Switch {
         self.key().turn_off(&this_exe()?)
     }
 
-    /// [`Switch::turn_off`] for an uninstaller: also when it opens another `bex.exe` that is gone. Blocks, and for long when
-    /// that one is on a server that is off.
+    /// [`Switch::turn_off`] for an uninstaller, and for whoever has a dead one: also when it opens another `bex.exe` that is
+    /// gone or can't be reached. Blocks, and for long when that one is on a server that is off.
     pub fn put_back(self) -> Result<()> {
         self.key().put_back(&this_exe()?, presence)
     }
@@ -319,9 +319,13 @@ fn temporary_folders() -> Vec<LocalPath> {
 #[cfg(windows)]
 fn kind_and_name(root: &LocalPath) -> (DriveKind, String) {
     use crate::{Places as _, win::places};
-    let kind = places::drive_kind(root);
+    let mut kind = places::drive_kind(root);
     if root.is_unc() {
         return (kind, root.to_string());
+    }
+    // Such a letter is gone after the next sign-in, and the command with it.
+    if kind == DriveKind::Fixed && places::is_substituted(root) {
+        kind = DriveKind::Removable;
     }
     let info = matches!(kind, DriveKind::Removable | DriveKind::Optical)
         .then(|| places::WindowsPlaces.volume_info(root).ok())
@@ -533,14 +537,18 @@ impl<R: Registry> Key<R> {
             if !was_bex || !self.is_ours(more)? {
                 self.keep((more.key, more.name), (command, more.before))?;
             }
-            let text = Text::plain(more.text);
-            self.0.set_text(more.key, more.name, &text)?;
         }
         let exe = Text::plain(this.to_string_lossy());
         self.0.set_text(command, EXE, &exe)?;
         self.0.set_text(command, "", &Text::plain(line))?;
-        // Last: from here on it counts.
-        self.0.set_text(command, DELEGATE, &Text::plain(""))
+        // From here on the command counts, and `turn_off` finds it when something below is refused.
+        self.0.set_text(command, DELEGATE, &Text::plain(""))?;
+        // The default verb leads all folders here, so not before there is a command.
+        for more in verb.more {
+            let text = Text::plain(more.text);
+            self.0.set_text(more.key, more.name, &text)?;
+        }
+        Ok(())
     }
 
     fn is_ours(&self, more: &More) -> Result<bool> {
@@ -603,7 +611,7 @@ impl<R: Registry> Key<R> {
     fn put_back(&self, this: &Path, presence: impl Fn(&Path) -> Presence) -> Result<()> {
         self.turn_off(this)?;
         match self.other_bex(this)? {
-            Some(exe) if presence(&exe) == Presence::Gone => self.turn_off(&exe),
+            Some(exe) if presence(&exe).dead().is_some() => self.turn_off(&exe),
             _ => Ok(()),
         }
     }
@@ -1207,12 +1215,13 @@ mod tests {
         assert_eq!(follow(Presence::Gone), Followed::Taken);
         assert_eq!(key.opens(b).unwrap(), Opens::ThisBex);
 
-        for presence in [Presence::There, Presence::Away] {
-            key.put_back(a, |_| presence).unwrap();
-            assert_eq!(key.opens(b).unwrap(), Opens::ThisBex, "it is in use");
+        key.put_back(a, |_| Presence::There).unwrap();
+        assert_eq!(key.opens(b).unwrap(), Opens::ThisBex, "it is in use");
+        for dead in [Presence::Gone, Presence::Away] {
+            key.turn_on(b).unwrap();
+            key.put_back(a, |_| dead).unwrap();
+            assert_eq!(registry.dump(), before);
         }
-        key.put_back(a, |_| Presence::Gone).unwrap();
-        assert_eq!(registry.dump(), before);
         key.turn_on(a).unwrap();
         key.put_back(a, |_| Presence::There).unwrap();
         assert_eq!(registry.dump(), before);

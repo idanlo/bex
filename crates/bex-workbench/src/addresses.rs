@@ -125,6 +125,18 @@ impl Addresses {
         found.await.map(|(place, _)| place)
     }
 
+    /// The folder that Windows has named, by its whole path: a folder called `%TEMP%` or `backup.zip` is that folder.
+    pub(crate) async fn find_exact(
+        &self,
+        path: &str,
+        patience: Duration,
+        cx: &mut AsyncApp,
+    ) -> Option<Destination> {
+        let guesses = exactly(path);
+        let found = self.first_of(guesses, patience, Spell::First, cx).await;
+        found.map(|(place, _)| place)
+    }
+
     /// The first guess that exists, or that nobody can say doesn't. And whether the disk has written only the last name of
     /// the place that was asked for, so that the folders above it may be written in another way.
     async fn first_of(
@@ -767,6 +779,18 @@ fn guesses<'a>(
         add(with_connection(at, base, recent), true);
     }
     all
+}
+
+/// As [`guesses`], for text that nobody typed.
+fn exactly(path: &str) -> Vec<Guess> {
+    let Ok(at) = Location::parse(path) else {
+        return Vec::new();
+    };
+    let mut all = vec![at.without_archives()];
+    if all[0] != at {
+        all.push(at);
+    }
+    all.into_iter().map(|at| Guess { at, sure: true }).collect()
 }
 
 /// Whether text says where it starts by itself.
