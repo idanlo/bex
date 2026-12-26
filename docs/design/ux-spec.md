@@ -521,7 +521,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 - Up and Down move the list's selection and the preview follows. With several items selected, Left and Right go through them: "Item 2 of 3".
 - The list keeps the focus, so F2, Delete and Enter do what they always do. Enter opens the file in its app and closes Quick Look.
 - F11 or the button fills the window. Space or Esc closes from there too.
-- PageUp, PageDown, Home and End move through a document. In a video, K or a click plays and pauses.
+- PageUp, PageDown, Home and End move through a document. A video does not play: it shows a still picture and its facts, and Enter opens it in its program.
 - Clicking outside closes it, and the click still counts.
 - It never takes part in Alt+Tab, and closes with the tab.
 
