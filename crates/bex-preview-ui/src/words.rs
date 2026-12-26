@@ -201,6 +201,40 @@ pub(crate) fn archive(all: &TreeSummary, format: &dyn Format) -> (String, Option
     (format!("{contents}{more}"), size)
 }
 
+/// The line above the list: "12 files, 3 folders, 1.2 GB".
+pub(crate) fn total(all: &TreeSummary, format: &dyn Format) -> SharedString {
+    let counted = TreeSummary {
+        complete: true,
+        ..all.clone()
+    };
+    let (mut line, size) = archive(&counted, format);
+    if let Some(size) = size {
+        line = format!("{line}, {size}");
+    }
+    if !all.complete && !all.cut {
+        line += " so far";
+    }
+    if all.encrypted {
+        line += ", protected with a password";
+    }
+    line.into()
+}
+
+/// Whether the preview of a file is the list of what is in it, by its name. A single compressed file shows its text.
+pub(crate) fn is_archive(entry: &Entry) -> bool {
+    let Some(extension) = extension(entry) else {
+        return false;
+    };
+    match FileKind::from_extension(&extension) {
+        FileKind::Zip | FileKind::SevenZ | FileKind::Rar | FileKind::Tar => true,
+        FileKind::CompressedTar => {
+            let name = entry.name.display().to_string().to_lowercase();
+            extension.starts_with('t') || name.ends_with(&format!(".tar.{extension}"))
+        }
+        _ => false,
+    }
+}
+
 /// The size and the date below a preview. Folders have no size of their own.
 pub(crate) fn size_and_date(
     entry: &Entry,
@@ -330,6 +364,37 @@ mod tests {
         assert_eq!(say(&all).0, "3 files, 1 folder");
         all.cut = true;
         assert_eq!(say(&all), ("More than 3 files, 1 folder".to_owned(), None));
+    }
+
+    #[test]
+    fn the_line_above_a_list_says_all_of_it() {
+        let format = format();
+        let size = format.size(2048);
+        let mut all = TreeSummary {
+            files: 12,
+            folders: 3,
+            size: 2048,
+            ..TreeSummary::default()
+        };
+        let say = |all: &TreeSummary| total(all, format.as_ref()).to_string();
+        assert_eq!(say(&all), format!("12 files, 3 folders, {size} so far"));
+        all.complete = true;
+        assert_eq!(say(&all), format!("12 files, 3 folders, {size}"));
+        all.encrypted = true;
+        let protected = format!("12 files, 3 folders, {size}, protected with a password");
+        assert_eq!(say(&all), protected);
+        let empty = TreeSummary {
+            complete: true,
+            ..TreeSummary::default()
+        };
+        assert_eq!(say(&empty), "Empty");
+    }
+
+    #[test]
+    fn a_compressed_text_is_no_archive() {
+        let is = |name: &str| is_archive(&Entry::file(name, 1));
+        assert!(["a.zip", "a.7z", "a.TAR", "a.tar.gz", "a.tgz"].map(is) == [true; 5]);
+        assert!(["a.log.gz", "a.pdf", "zip"].map(is) == [false; 3]);
     }
 
     #[test]

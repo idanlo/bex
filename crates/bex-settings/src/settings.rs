@@ -53,6 +53,8 @@ pub struct Settings {
     /// in which this is missing is from before 0.1.4, so missing doesn't mean the default here.
     #[serde(default)]
     pub preview_pane_opened_once: bool,
+    /// The details of a file are shown below its preview. The button in the pane changes it, and no row of the page does.
+    pub preview_details: bool,
     /// Larger files are not previewed.
     pub preview_limit: PreviewLimit,
     /// Preview Office files.
@@ -93,6 +95,7 @@ impl Default for Settings {
             open_folders_from_other_apps: false,
             preview_pane: true,
             preview_pane_opened_once: true,
+            preview_details: false,
             preview_limit: PreviewLimit::Mb128,
             preview_office: true,
             unknown_certificate: UnknownCertificate::Remember,
@@ -299,6 +302,24 @@ mod tests {
         assert!(!settings.preview_pane_opened_once, "it could be an old one");
         settings.open_preview_once();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn the_details_below_a_preview_are_off_until_somebody_wants_them() {
+        // As 0.1.6 wrote it.
+        let old =
+            r#"{"preview_pane": true, "preview_pane_opened_once": true, "preview_limit": "mb128"}"#;
+        assert!(
+            !serde_json::from_str::<Settings>(old)
+                .unwrap()
+                .preview_details
+        );
+        let on = Settings {
+            preview_details: true,
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), on);
     }
 
     #[test]

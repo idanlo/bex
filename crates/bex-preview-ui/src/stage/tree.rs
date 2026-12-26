@@ -19,7 +19,10 @@ use gpui::{
 };
 
 use super::{Stage, card};
-use crate::previews::Previews;
+use crate::{
+    previews::{Place, Previews},
+    words,
+};
 
 #[derive(Default)]
 pub(super) struct TreeView {
@@ -195,10 +198,34 @@ pub(super) fn render(
     .track_scroll(&stage.tree.scroll)
     .size_full()
     .p(px(4.));
+    // Quick Look says it at its bottom.
+    let total = (stage.place == Place::Pane).then(|| {
+        let theme = cx.theme();
+        let format = &Previews::environment(cx).services.format;
+        let total = words::total(&summary, format.as_ref());
+        div()
+            .flex_none()
+            .px(px(12.))
+            .pt(px(8.))
+            .type_list(&theme.fonts)
+            .tabular_digits()
+            .text_color(theme.colors.text_fill_color_secondary)
+            .child(total.clone())
+            .control(stage.id("total"), Role::Label, total)
+    });
     div()
         .size_full()
-        .child(list)
-        .child(Scrollbar::for_list(stage.id("scroll"), &stage.tree.scroll))
+        .flex()
+        .flex_col()
+        .children(total)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(list)
+                .child(Scrollbar::for_list(stage.id("scroll"), &stage.tree.scroll)),
+        )
         .into_any_element()
 }
 

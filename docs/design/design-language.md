@@ -592,8 +592,9 @@ of 40,000 files, position is information. It doesn't expand or fade. While dragg
 
 ### Preview pane
 
-1 px left divider. Header 44: icon 16, name in body strong, page count, an Open button. Then the stage: `layer-on-mica-base-alt-fill-color-secondary`, 12 px padding, content centered. Then facts: label column 88, value, 6 px between
-rows, 12 px padding, only as high as the facts there are, and not there without any. Pages are white in both themes with a 1 px black 8% edge and `bex-elevation-tooltip`.
+1 px left divider. Header 44: icon 16, name in body strong, page count, a Details toggle (`info`, only for a single file) and an Open button, each 32 x 32 as in the toolbar. Then the stage: `layer-on-mica-base-alt-fill-color-secondary`, 12 px padding, content centered. The preview has all of that space until
+Details is on. Then facts are below it: label column 88, value, 6 px between rows, 12 px padding, only as high as the facts there are. They come and go at once.
+A folder or an archive has its total in one line above its list, `text-fill-color-secondary`, 12 px at the sides. Several items have their number, total size and types in the middle. Pages are white in both themes with a 1 px black 8% edge and `bex-elevation-tooltip`.
 
 Facts never repeat what the list already shows. No toolbar: zoom is Ctrl+wheel, paging is scrolling.
 

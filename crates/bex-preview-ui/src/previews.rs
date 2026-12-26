@@ -224,6 +224,15 @@ impl Several {
         }
     }
 
+    /// What the pane says below their number.
+    pub(crate) fn summary(&self, format: &dyn Format) -> Vec<(SharedString, SharedString)> {
+        let size = self.size.map(|size| format.size(size).into());
+        let size = size.map(|size| ("Total size".into(), size));
+        let types = self.types.iter().take(6);
+        let types = types.map(|(name, count)| (name.clone(), format.number(*count as u64).into()));
+        size.into_iter().chain(types).collect()
+    }
+
     /// Whether the person has gone to another item in the list, one of those selected `now`. The list also moves the focus
     /// by itself, when the item that has it is deleted.
     fn has_moved_to(
@@ -871,15 +880,7 @@ impl Previews {
                 }
             }
             Some(Preview::Tree(doc)) => {
-                let all = doc.summary();
-                let (contents, size) = words::archive(&all, format);
-                add("Contents", contents);
-                if let Some(size) = size {
-                    add("Size", size);
-                }
-                if all.encrypted {
-                    add("Protected", "With a password".into());
-                }
+                add("Contents", words::archive(&doc.summary(), format).0);
             }
             _ => {}
         }

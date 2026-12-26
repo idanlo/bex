@@ -6,7 +6,7 @@ use bex_ui::{
     ActiveTheme as _, ControlExt as _, IconButton, IconName, Label, Shorten, Theme,
     TooltipPlacement, TypeExt as _, metrics,
 };
-use bex_workbench::{Pane, PreviewView, ShellLayout, Workbench};
+use bex_workbench::{AppSettings, Pane, PreviewView, ShellLayout, Workbench};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
@@ -36,7 +36,7 @@ pub(crate) struct PreviewPane {
     last: (Kind, Vec<Row>, Option<Location>),
     /// How many lines there is room for below the content.
     lines: usize,
-    _follow: [Subscription; 4],
+    _follow: [Subscription; 5],
 }
 
 type Row = (SharedString, SharedString);
@@ -48,6 +48,8 @@ impl PreviewPane {
         let follow = [
             cx.observe(&previews, |_, _, cx| cx.notify()),
             cx.observe(&stage, |_, _, cx| cx.notify()),
+            // The details are switched in another window too.
+            cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
             // Switched off, or no room: the workbench says it by not drawing the pane any more.
             cx.observe_global_in::<ShellLayout>(window, Self::look),
             cx.observe_window_bounds(window, Self::look),
@@ -127,6 +129,22 @@ impl PreviewPane {
                         format!("Page {} of {count}", page + 1),
                     )
             }))
+            // By the name, so that it doesn't come and go while the file is read. A list has its total above it.
+            .when(
+                entry.is_some_and(|it| !it.kind.is_container() && !words::is_archive(it)),
+                |header| {
+                    header.child(
+                        IconButton::new("preview.details", IconName::Info, "Details")
+                            .tooltip_placement(TooltipPlacement::Above)
+                            .toggled(AppSettings::get(cx).preview_details)
+                            .on_press(|_, _, cx| {
+                                AppSettings::update(cx, |settings| {
+                                    settings.preview_details = !settings.preview_details;
+                                });
+                            }),
+                    )
+                },
+            )
             .when(can_open, |header| {
                 let previews = self.previews.clone();
                 header.child(
@@ -204,10 +222,10 @@ fn lines(facts: usize, before: usize, kind: Kind, complete: bool) -> usize {
     }
 }
 
-/// The strip below the content, which is not there without a line.
-fn below(rows: &[Row], lines: usize, theme: &Theme) -> Option<impl IntoElement> {
+/// The strip below the content, which is there if the person wants it and it has a line.
+fn below(details: bool, rows: &[Row], lines: usize, theme: &Theme) -> Option<impl IntoElement> {
     let height = FACT_HEIGHT * theme.fonts.scale * lines as f32 + PADDING * 2.;
-    (lines > 0).then(|| {
+    (details && lines > 0).then(|| {
         div()
             .id("preview.facts")
             .flex_none()
@@ -277,25 +295,17 @@ impl Render for PreviewPane {
         let previews = self.previews.read(cx);
         let entry = previews.item_in(Place::Pane).map(|item| item.entry.clone());
         let mut rows: Vec<Row> = Vec::new();
-        let name: SharedString =
-            match previews.subject() {
-                // Quick Look is open and shows one of them.
-                Subject::Several(several) => {
-                    let size = several.size.map(|size| format.size(size));
-                    rows.extend(size.map(|size| ("Total size".into(), size.into())));
-                    rows.extend(
-                        several.types.iter().take(6).map(|(name, count)| {
-                            (name.clone(), format.number(*count as u64).into())
-                        }),
-                    );
-                    words::selected(several.count)
-                }
-                Subject::One(item) => {
+        let name: SharedString = match previews.subject() {
+            // Quick Look is open and shows one of them.
+            Subject::Several(several) => words::selected(several.count),
+            Subject::One(item) => {
+                if previews.kind() != Kind::Tree {
                     rows.extend(previews.facts(format.as_ref()));
-                    item.entry.name.display().to_string().into()
                 }
-                Subject::Nothing => SharedString::default(),
-            };
+                item.entry.name.display().to_string().into()
+            }
+            Subject::Nothing => SharedString::default(),
+        };
         let mut kind = match previews.subject() {
             Subject::One(_) => previews.kind(),
             _ => Kind::Nothing,
@@ -336,7 +346,9 @@ impl Render for PreviewPane {
                 cx.defer(move |cx| previews.update(cx, |_, cx| cx.notify()));
             }
         });
-        let below = below(&rows, self.lines, &theme);
+        let details = AppSettings::get(cx).preview_details;
+        let below = below(details, &rows, self.lines, &theme);
+        let has_below = below.is_some();
         let header = one.then(|| {
             self.header(name, entry.as_ref(), page, window, cx)
                 .into_any_element()
@@ -422,7 +434,7 @@ impl Render for PreviewPane {
                     .when(kind != Kind::Nothing && !framed, |stage| {
                         stage
                             .border_t_1()
-                            .border_b_1()
+                            .when(has_below, |stage| stage.border_b_1())
                             .border_color(theme.colors.divider_stroke_color_default)
                     })
                     .child(self.stage.clone()),
@@ -450,6 +462,7 @@ mod tests {
 
     /// The pane without what is in it.
     struct Host {
+        details: bool,
         facts: usize,
         space: Rc<Cell<(u16, u16)>>,
     }
@@ -469,16 +482,17 @@ mod tests {
                 .child(measure(move |px, _| space.set(px)))
                 .child(div().flex_none().h(HEADER))
                 .child(stage.debug_selector(|| "stage".into()))
-                .children(below(&rows, rows.len(), &cx.theme()))
+                .children(below(self.details, &rows, rows.len(), &cx.theme()))
         }
     }
 
     #[gpui::test]
     fn a_picture_is_made_for_the_same_box_whatever_facts_there_are(cx: &mut TestAppContext) {
         cx.update(|cx| Theme::init(bex_ui::ThemeChoice::Light, cx));
-        let mut look = |facts| {
+        let mut look = |details, facts| {
             let space = Rc::new(Cell::default());
             let host = Host {
+                details,
                 facts,
                 space: space.clone(),
             };
@@ -493,9 +507,11 @@ mod tests {
             let stage = cx.debug_bounds("stage").unwrap().size.height;
             (f32::from(w) / scale, f32::from(h) / scale, stage)
         };
-        assert_eq!(look(0), (336., 632., px(656.)));
-        assert_eq!(look(1), (336., 632., px(656. - 46.)));
-        assert_eq!(look(4), (336., 632., px(656. - 112.)));
+        assert_eq!(look(true, 0), (336., 632., px(656.)));
+        assert_eq!(look(true, 1), (336., 632., px(656. - 46.)));
+        assert_eq!(look(true, 4), (336., 632., px(656. - 112.)));
+        // Switched off, the picture has all of its box.
+        assert_eq!(look(false, 4), (336., 632., px(656.)));
     }
 
     #[test]
