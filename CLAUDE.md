@@ -132,6 +132,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `another_server_is_another_press` in `bex-s3`'s `tests/issuers.rs`: three certificates were fetched where it expects
   one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the file. Not found out whether the
   tests are too strict or the code does more than it should now and then.
+- **Two more tests that run against real time**: `a_result_renamed_while_it_is_compared_is_there_once` and
+  `an_undo_while_names_are_compared_is_seen` in `bex-browser`'s `tests/search.rs` failed once together on 26 Dec 2026
+  (`until_shown`, line 519), while a Windows build ran beside them. Not again in six runs of `tests::search`, and not in
+  two runs of the whole crate.
 
 Whoever finds another one writes it here.
 
