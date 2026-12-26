@@ -33,6 +33,7 @@ mod kept;
 mod objects;
 mod pins;
 mod places;
+mod recents;
 mod renames;
 mod search;
 mod types;

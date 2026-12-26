@@ -933,6 +933,7 @@ impl FilesTab {
             self.forget_loose_drives(cx);
             self.read_recent(cx);
         }
+        self.read_new_recent(cx);
         cx.emit(TabEvent::Title);
         cx.emit(TabEvent::Location);
         cx.emit(TabEvent::Status); // Home counts the drives and the pins

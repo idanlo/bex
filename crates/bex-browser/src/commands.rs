@@ -617,7 +617,12 @@ impl FilesTab {
     ) {
         let Some(path) = file.local().cloned() else {
             return match file {
-                Location::S3 { .. } => self.open_from_elsewhere(file, how, window, cx),
+                Location::S3 { .. } => {
+                    if let Some(folder) = file.parent() {
+                        crate::recents::worked_in(&folder, cx);
+                    }
+                    self.open_from_elsewhere(file, how, window, cx);
+                }
                 _ => self.open_from_archive(file, how, window, cx),
             };
         };
@@ -662,7 +667,13 @@ impl FilesTab {
                 }
             }
             open(Box::new(move |result| _ = reply.send(result)));
-            if let Ok(Err(error)) = opened.await
+            let opened = opened.await;
+            if matches!(opened, Ok(Ok(())))
+                && let Some(folder) = file.parent()
+            {
+                cx.update(|cx| crate::recents::worked_in(&folder, cx));
+            }
+            if let Ok(Err(error)) = opened
                 && !error.is_cancelled()
             {
                 log::warn!("cannot open {}: {error}", path.display());

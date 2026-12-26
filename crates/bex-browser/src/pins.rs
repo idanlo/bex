@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use bex_core::Location;
-use bex_platform::{OutsidePin, PinSource, PinsVersion};
+use bex_platform::{OutsidePin, OutsideRecents, PinSource, PinsVersion};
 use bex_settings::Place;
 use bex_workbench::{
     AppSettings, Dialog, DialogAnswer, OpenIn, SettingRow, SettingsSection, Workbench,
@@ -49,6 +49,7 @@ pub(crate) struct Outside {
     /// The person has that program.
     pub is_there: bool,
     pub pins: Vec<OutsidePin>,
+    pub recents: OutsideRecents,
     pub version: Option<PinsVersion>,
     /// It is being asked.
     pub asking: bool,
@@ -64,6 +65,7 @@ impl Outside {
             of,
             is_there: false,
             pins: Vec::new(),
+            recents: OutsideRecents::default(),
             version: None,
             asking: false,
             trouble: None,
@@ -239,7 +241,7 @@ fn settings_rows(cx: &App) -> Vec<SettingRow> {
     let settings = AppSettings::get(cx);
     let mut rows = vec![
         SettingRow::new("explorerpins", "Show folders pinned in File Explorer")
-            .explanation("Bex only reads them. Unpinning one in Bex leaves it in File Explorer.")
+            .explanation("With the files and folders used there last. Bex only reads them. Unpinning one in Bex leaves it in File Explorer.")
             .switch(settings.explorer_pins, |on, _, cx| {
                 AppSettings::update(cx, |settings| settings.explorer_pins = on);
             }),

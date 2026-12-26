@@ -35,6 +35,17 @@ const RELEASE_AFTER: Duration = Duration::from_secs(60);
 /// More selected items than this are only counted: listing them takes time on every key press.
 const MOST_SUMMED: usize = 5_000;
 
+/// Has a tab open an item as its own list would. False if it can't.
+pub(crate) fn open_in_tab(
+    tab: &dyn TabHandle,
+    item: SelectedItem,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let open = cx.global::<Setup>().open_item.clone();
+    open.is_some_and(|open| open(tab, item, window, cx))
+}
+
 /// What the previews need from the rest of Bex.
 #[derive(Clone)]
 pub struct Environment {

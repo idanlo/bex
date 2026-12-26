@@ -34,6 +34,7 @@ use crate::{
     elsewhere,
     listing::{Check, Listing},
     objects::Counting,
+    recents,
     search::by_folder,
     shared::{Shared, measure_drives},
     tab::FilesTab,
@@ -174,6 +175,11 @@ impl Work {
         // Whoever started it: there is more or less room now.
         if job.status().phase.is_over() {
             measure_drives(cx);
+            if let Some(outcome) = job.outcome().filter(|outcome| outcome.items > 0) {
+                for folder in recents::folders_of(job.about(), outcome) {
+                    recents::worked_in(&folder, cx);
+                }
+            }
         }
         let Some(index) = self.followed.iter().position(|f| f.job.id() == job.id()) else {
             return;

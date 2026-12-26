@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use bex_core::{
     Location,
     backend::Backends,
+    entry::Time,
     error::{ErrorKind, Result},
     path::LocalPath,
 };
 use bex_platform::{
-    Drive, DriveKind, IconOf, KnownFolder, OutsidePins, PinSource, Registration, VolumeInfo,
-    VolumeProbe,
+    Drive, DriveKind, IconOf, KnownFolder, OutsidePins, OutsideRecents, PinSource, Registration,
+    VolumeInfo, VolumeProbe,
 };
 use bex_settings::perf;
 use bex_ui::{IconName, IconSource};
@@ -28,6 +29,7 @@ use crate::{
     ahead::{Found, find_places},
     icons::{IconHandle, Icons},
     pins::{self, Outside, Pinned, kept_by, one_list},
+    recents::{self, Recent},
     shared::BrowserServices,
 };
 
@@ -108,6 +110,8 @@ pub(crate) struct Places {
     /// The names of drives that were here and are not any more.
     gone: Vec<(LocalPath, SharedString)>,
     pinned: Vec<Pinned>,
+    /// The section "Recent" of the navigation pane.
+    recent: Vec<Recent>,
     outside: [Outside; 2],
     /// Pins that lead to no folder, by [`Location::folder_key`]: seen on a disk of this PC, or when one was opened.
     wrong: HashMap<String, Not>,
@@ -154,7 +158,9 @@ impl Places {
         cx.observe(&icons, |places: &mut Self, _, cx| {
             let drives = places.drives.iter().flat_map(|d| [&d.icon, &d.icon_large]);
             let pins = places.pinned.iter().flat_map(|p| [&p.icon, &p.icon_large]);
-            let shown: Vec<IconSource> = drives.chain(pins).map(IconHandle::source).collect();
+            let recent = places.recent.iter().map(|recent| &recent.icon);
+            let icons = drives.chain(pins).chain(recent);
+            let shown: Vec<IconSource> = icons.map(IconHandle::source).collect();
             if shown != places.shown {
                 places.shown = shown;
                 cx.notify();
@@ -170,6 +176,7 @@ impl Places {
             arrivals: 0,
             gone: Vec::new(),
             pinned: Vec::new(),
+            recent: Vec::new(),
             outside: [PinSource::Explorer, PinSource::Clover].map(Outside::new),
             wrong: HashMap::new(),
             looking: None,
@@ -509,11 +516,25 @@ impl Places {
         };
         outside.asking = false;
         let was_there = outside.is_there;
+        let mut recents = std::mem::take(&mut outside.recents);
+        let known = recents.clone();
         let (is_there, pins, version, trouble, note) = match found {
-            Ok(None) => return false,
-            Ok(Some(found)) => (true, found.pins, found.version, None, found.note),
+            Ok(None) => {
+                outside.recents = recents;
+                return false;
+            }
+            Ok(Some(found)) => {
+                let before = std::mem::replace(&mut recents, found.recents).folders;
+                // The order in the navigation pane stays as long as Bex runs.
+                recents.folders.sort_by_key(|folder| {
+                    let place = before.iter().position(|old| old.is_same(folder));
+                    place.unwrap_or(usize::MAX)
+                });
+                (true, found.pins, found.version, None, found.note)
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 let note = error.text().unwrap_or("not found").to_owned();
+                recents = OutsideRecents::default();
                 (false, Vec::new(), None, None, note)
             }
             // It may be in use, or be written at the moment. What was known before stays until it can be read.
@@ -539,10 +560,12 @@ impl Places {
         }
         (outside.is_there, outside.pins) = (is_there, pins);
         (outside.version, outside.trouble, outside.note) = (version, trouble, note);
+        let used = recents != known;
+        outside.recents = recents;
         if changed {
             cx.defer(settings_rows_changed); // the switch for Clover, and how many are hidden
         }
-        changed
+        changed || used
     }
 
     /// Whether a place is on a disk in this PC, so that looking at it asks nobody else.
@@ -654,6 +677,67 @@ impl Places {
         keeper
     }
 
+    /// What the section "Recent" shows, from the top down.
+    pub fn recent(&self) -> &[Recent] {
+        &self.recent
+    }
+
+    /// What File Explorer lists of files and folders. Nothing where Settings say that Bex doesn't show it.
+    pub fn explorer_recents(&self) -> Option<&OutsideRecents> {
+        let explorer = self.outside.iter().find(|o| o.of == PinSource::Explorer);
+        let shows = self.services.settings.get().explorer_pins;
+        explorer.filter(|_| shows).map(|explorer| &explorer.recents)
+    }
+
+    /// Somebody did something in a folder, or clicked it in the section "Recent".
+    pub fn worked_in(&mut self, folder: &Location, cx: &mut Context<Self>) {
+        if !self.is_pinned(folder) {
+            let shown: Vec<Location> = self.recent.iter().map(|r| r.location.clone()).collect();
+            let state = &self.services.state;
+            state.update(|state| state.worked_in(folder, Time::now(), &shown));
+            if !shown.iter().any(|at| at.is_same(folder)) {
+                self.recent_changed(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Takes a folder out of the section "Recent".
+    pub fn remove_recent(&mut self, folder: &Location, cx: &mut Context<Self>) {
+        self.services
+            .state
+            .update(|state| state.recent_removed(folder));
+        self.recent_changed(cx);
+        cx.notify();
+    }
+
+    fn recent_changed(&mut self, cx: &mut Context<Self>) {
+        let state = self.services.state.get();
+        let explorer = self.explorer_recents();
+        let explorer = explorer.map_or(&[][..], |recents| &recents.folders);
+        let is_pinned = |at: &Location| self.is_pinned(at);
+        let (own, hidden) = (&state.recent_folders, &state.hidden_recents);
+        let mut names = HashSet::new();
+        self.recent = recents::section(own, explorer, hidden, is_pinned)
+            .into_iter()
+            .map(|location| {
+                let name = self.title(&location);
+                let id = match names.insert(name.clone()) {
+                    true => name.clone(),
+                    false => location.to_string().into(),
+                };
+                // The usual icon: the folder is not looked at, wherever it is.
+                let (icon, _) = self.pin_icons(&location, true, cx);
+                Recent {
+                    id,
+                    location,
+                    name,
+                    icon,
+                }
+            })
+            .collect();
+    }
+
     /// Brings back every pin of another program that was unpinned here.
     pub fn show_hidden(&mut self, cx: &mut Context<Self>) {
         self.services
@@ -724,6 +808,7 @@ impl Places {
                 })
             })
             .collect();
+        self.recent_changed(cx);
     }
 
     /// The icon that a folder has of its own is only asked for on the disks of this PC. Everywhere else it is the usual

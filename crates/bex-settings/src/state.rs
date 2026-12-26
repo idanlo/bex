@@ -42,6 +42,13 @@ pub struct State {
     /// Files that were opened, the latest first. Add with [`file_opened`](Self::file_opened).
     #[serde(deserialize_with = "skip_bad")]
     pub recent_files: Vec<RecentFile>,
+    /// Folders that somebody worked in, in the order of the section "Recent", and behind them those that dropped out of it.
+    /// Change with [`worked_in`](Self::worked_in) and [`recent_removed`](Self::recent_removed).
+    #[serde(deserialize_with = "skip_bad")]
+    pub recent_folders: Vec<RecentFolder>,
+    /// Folders that were removed from the section. File Explorer may still list them.
+    #[serde(deserialize_with = "skip_bad")]
+    pub hidden_recents: Vec<Place>,
     /// Commands that were run from the command palette, by id, the latest first. Add with
     /// [`command_used`](Self::command_used).
     pub recent_commands: Vec<String>,
@@ -124,6 +131,16 @@ pub struct RecentFile {
     pub opened: i64,
 }
 
+/// A folder that somebody worked in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecentFolder {
+    /// Where it is.
+    pub folder: Place,
+    /// When, in seconds since 1970. 0: it is one of File Explorer's, and only here to keep its place above one that was
+    /// worked in.
+    pub used: i64,
+}
+
 impl State {
     /// Closed tabs that can come back.
     pub const CLOSED_TABS: usize = 20;
@@ -131,6 +148,12 @@ impl State {
     pub const RECENT_LOCATIONS: usize = 30;
     /// Remembered files.
     pub const RECENT_FILES: usize = 50;
+    /// Folders in the section "Recent".
+    pub const RECENT_FOLDERS_SHOWN: usize = 5;
+    /// Remembered folders: when one is removed from the section, the next one comes up.
+    pub const RECENT_FOLDERS: usize = 20;
+    /// Remembered folders that were removed.
+    pub const HIDDEN_RECENTS: usize = 100;
     /// Remembered commands.
     pub const RECENT_COMMANDS: usize = 10;
 
@@ -161,6 +184,53 @@ impl State {
             },
         );
         self.recent_files.truncate(Self::RECENT_FILES);
+    }
+
+    /// Somebody worked in a folder. `shown` is what the section "Recent" shows, from the top down.
+    ///
+    /// One that is shown keeps its place, and so do the others. A new one comes in on top, and of a full section the one
+    /// that was worked in longest ago drops out.
+    pub fn worked_in(&mut self, folder: &Location, now: Time, shown: &[Location]) {
+        self.hidden_recents.retain(|place| !place.0.is_same(folder));
+        let list = &mut self.recent_folders;
+        let entry = |folder: &Location, used| RecentFolder {
+            folder: folder.clone().into(),
+            used,
+        };
+        let used = now.unix_seconds().unwrap_or(0).max(1);
+        if let Some(at) = shown.iter().position(|place| place.is_same(folder)) {
+            for place in &shown[..=at] {
+                if !list.iter().any(|recent| recent.folder.0.is_same(place)) {
+                    list.push(entry(place, 0));
+                }
+            }
+            let same = list.iter_mut().find(|r| r.folder.0.is_same(folder));
+            if let Some(recent) = same {
+                recent.used = used;
+            }
+            return;
+        }
+        list.retain(|recent| !recent.folder.0.is_same(folder));
+        list.insert(0, entry(folder, used));
+        let is_shown = |recent: &RecentFolder| shown.iter().any(|p| p.is_same(&recent.folder.0));
+        let on_screen: Vec<usize> = (0..list.len()).filter(|i| is_shown(&list[*i])).collect();
+        // Otherwise the last one is File Explorer's, and goes by itself.
+        if on_screen.len() == Self::RECENT_FOLDERS_SHOWN
+            && let Some(&last) = on_screen.last()
+            && let Some(&oldest) = on_screen.iter().rev().min_by_key(|i| list[**i].used)
+        {
+            list[oldest..=last].rotate_left(1);
+        }
+        list.truncate(Self::RECENT_FOLDERS);
+    }
+
+    /// Takes a folder out of the section "Recent", until somebody works in it again.
+    pub fn recent_removed(&mut self, folder: &Location) {
+        self.recent_folders
+            .retain(|recent| !recent.folder.0.is_same(folder));
+        self.hidden_recents.retain(|place| !place.0.is_same(folder));
+        self.hidden_recents.insert(0, folder.clone().into());
+        self.hidden_recents.truncate(Self::HIDDEN_RECENTS);
     }
 
     /// Puts a command at the top of the recent ones.
@@ -209,6 +279,37 @@ mod tests {
             (state.closed_tabs.len(), state.closed_tabs[0].kind.as_str()),
             (20, "5")
         );
+    }
+
+    #[test]
+    fn recent_folders_keep_their_places() {
+        fn shown(state: &State) -> Vec<Location> {
+            let folders = state.recent_folders.iter().take(5);
+            folders.map(|recent| recent.folder.0.clone()).collect()
+        }
+        fn work(state: &mut State, folder: &str, second: i64) -> String {
+            let before = shown(state);
+            state.worked_in(&at(folder), Time::from_unix(second, 0), &before);
+            names(state)
+        }
+        fn names(state: &State) -> String {
+            shown(state).iter().map(Location::title).collect()
+        }
+        let mut state = State::default();
+        for (second, folder) in (1..).zip(["C:\\1", "C:\\2", "C:\\3", "C:\\4", "C:\\5", "C:\\6"]) {
+            work(&mut state, folder, second);
+        }
+        assert_eq!(names(&state), "65432");
+        assert_eq!(work(&mut state, r"c:\2", 7), "65432", "used again");
+        assert_eq!(work(&mut state, r"C:\7", 8), "76542", "3 was the oldest");
+        assert_eq!(work(&mut state, r"C:\8", 8), "87652");
+        state.recent_removed(&at(r"C:\6"));
+        assert_eq!(names(&state), "87524", "the last one that dropped out");
+        assert_eq!(state.hidden_recents, [at(r"C:\6").into()]);
+        assert_eq!(work(&mut state, r"C:\6", 9), "68752");
+        assert!(state.hidden_recents.is_empty());
+        (10..60).for_each(|n| _ = work(&mut state, &format!(r"C:\{n}"), n));
+        assert_eq!(state.recent_folders.len(), State::RECENT_FOLDERS);
     }
 
     #[test]

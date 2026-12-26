@@ -1,7 +1,7 @@
 //! Folders that are pinned in File Explorer and bookmarked in Clover, among Bex's own.
 
 use bex_core::{Error, Location, path::LocalPath, testing::Op};
-use bex_platform::{OutsidePin, OutsidePins, PinSource};
+use bex_platform::{OutsidePin, OutsidePins, OutsideRecents, PinSource};
 use bex_workbench::{OpenIn, OverlayStack};
 
 use super::{
@@ -22,6 +22,7 @@ fn pin(folder: &str, name: Option<&str>, group: Option<&str>) -> OutsidePin {
 fn say(drives: &Drives, of: PinSource, pins: Result<Vec<OutsidePin>, Error>) {
     let pins = pins.map(|pins| OutsidePins {
         pins,
+        recents: OutsideRecents::default(),
         version: None,
         note: "as a test says".into(),
     });
@@ -29,7 +30,7 @@ fn say(drives: &Drives, of: PinSource, pins: Result<Vec<OutsidePin>, Error>) {
 }
 
 impl Fixture {
-    fn look(&mut self) {
+    pub(super) fn look(&mut self) {
         self.cx.update(|_, cx| {
             let places = Shared::of(cx).places.clone();
             places.update(cx, |places, cx| places.look_outside(cx));

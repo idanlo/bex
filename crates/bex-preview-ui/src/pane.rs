@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::{
     actions,
-    previews::{Place, Previews, Subject},
+    previews::{self, Place, Previews, Subject},
     stage::{Kind, PADDING, Stage, item_icon},
     words,
 };
@@ -157,13 +157,22 @@ impl PreviewPane {
     }
 }
 
-/// Opens the shown file in its program, or the shown folder in the tab.
+/// Opens the shown item as the tab's own list does, which also remembers that the file was opened.
 pub(crate) fn open(previews: &Entity<Previews>, window: &mut Window, cx: &mut App) {
     let Some(item) = previews.read(cx).item().cloned() else {
         return;
     };
+    let workbench = crate::workbench(window, cx);
+    let tab = workbench
+        .as_ref()
+        .and_then(|workbench| Some(workbench.read(cx).active_tab()?.boxed_clone()));
+    if let Some(tab) = tab
+        && previews::open_in_tab(&*tab, item.clone(), window, cx)
+    {
+        return;
+    }
     if item.entry.kind.is_container() {
-        if let Some(workbench) = crate::workbench(window, cx) {
+        if let Some(workbench) = workbench {
             workbench.update(cx, |workbench, cx| {
                 let here = bex_workbench::OpenIn::Here;
                 workbench.open_location(item.location, None, here, window, cx);

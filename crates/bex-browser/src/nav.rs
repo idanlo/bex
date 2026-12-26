@@ -1,4 +1,4 @@
-//! Home, Pinned and This PC in the navigation pane.
+//! Home, Pinned, Recent and This PC in the navigation pane.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +26,7 @@ use crate::{
 enum Kind {
     Home,
     Pinned,
+    Recent,
     ThisPc,
 }
 
@@ -49,7 +50,13 @@ struct Section {
 
 pub(crate) fn register(cx: &mut App) {
     let closed = Shared::of(cx).services.state.get().closed_sections.clone();
-    for (order, kind) in [(0, Kind::Home), (100, Kind::Pinned), (200, Kind::ThisPc)] {
+    let kinds = [
+        (0, Kind::Home),
+        (100, Kind::Pinned),
+        (150, Kind::Recent),
+        (200, Kind::ThisPc),
+    ];
+    for (order, kind) in kinds {
         let shared = Shared::of(cx);
         let (places, icons) = (shared.places.clone(), shared.icons.clone());
         let expanded = !closed.iter().any(|id| id == kind.id());
@@ -83,6 +90,9 @@ pub(crate) fn register(cx: &mut App) {
 /// How the automation id of a bookmark folder starts.
 const GROUP: &str = "nav.pinned.group:";
 
+/// How the automation id of a recent folder starts.
+const RECENT: &str = "nav.recent:";
+
 /// With more bookmarks than this outside of all bookmark folders, they get a closed row of their own. Otherwise This PC and
 /// its network drives would only show after scrolling.
 const MOST_LOOSE: usize = 10;
@@ -95,6 +105,7 @@ impl Kind {
         match self {
             Self::Home => "nav.home",
             Self::Pinned => "nav.pinned",
+            Self::Recent => "nav.recent",
             Self::ThisPc => "nav.thispc",
         }
     }
@@ -214,6 +225,25 @@ impl NavSection for Section {
                     self.pinned_rows(places),
                 )]
             }
+            Kind::Recent => {
+                let rows = places.recent().iter().map(|recent| {
+                    let id = format!("{RECENT}{}", recent.id);
+                    let mut node = NavNode::new(id, recent.name.clone(), recent.icon.source())
+                        .location(recent.location.clone());
+                    node.description = Some(recent.location.to_string().into());
+                    self.with_children(node, &recent.location)
+                });
+                let rows: Vec<NavNode> = rows.collect();
+                if rows.is_empty() {
+                    return Vec::new();
+                }
+                vec![NavNode::header(
+                    self.kind.id(),
+                    "Recent",
+                    self.expanded,
+                    rows,
+                )]
+            }
             Kind::ThisPc => {
                 let rows = places.drives().iter().map(|drive| {
                     let id = format!("nav.drive:{}", drive.letter);
@@ -281,6 +311,10 @@ impl NavSection for Section {
             let is_open = self.groups.contains(group);
             self.set_expanded(id, !is_open, window, cx);
         } else if let Some(location) = self.find(id, cx) {
+            if id.starts_with(RECENT) {
+                self.places
+                    .update(cx, |places, cx| places.worked_in(&location, cx));
+            }
             pins::open(location, open_in, workbench, window, cx);
         }
     }
@@ -339,6 +373,7 @@ impl NavSection for Section {
         ];
         let drives = self.places.read(cx).drives();
         entries.extend(network::disconnect_entry(&location, drives));
+        let is_recent = id.starts_with(RECENT);
         let pinned = self.places.read(cx).is_pinned(&location);
         let at = location.clone();
         entries.push(MenuEntry::Separator);
@@ -353,6 +388,16 @@ impl NavSection for Section {
                 .on_choose(move |_, cx| pins::set_pinned(&at, !pinned, cx))
                 .into(),
         );
+        if is_recent {
+            let (places, at) = (self.places.clone(), location.clone());
+            entries.push(
+                MenuItem::new("removerecent", "Remove from Recent")
+                    .on_choose(move |_, cx| {
+                        places.update(cx, |places, cx| places.remove_recent(&at, cx));
+                    })
+                    .into(),
+            );
+        }
         if let Location::Local(path) = &location {
             let copied = path.clone();
             entries.push(
