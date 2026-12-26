@@ -34,9 +34,9 @@ bex-s3-ui = { path = "crates/bex-s3-ui" }
 # --- GPUI: one pinned commit. Do not change it (CLAUDE.md, rule 8). ---------
 # On Windows, depend on gpui_platform_windows directly: Bex embeds its own manifest, so GPUI's
 # `windows-manifest` feature stays off. gpui_platform is for macOS, where tests and quick runs happen.
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false }
 gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["d3d11"] }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image", "font-kit", "runtime_shaders"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 # --- Windows. Same version as GPUI uses. ---
 # One feature list for the whole workspace, on purpose. Every checkout builds into the same target folder, and
@@ -81,7 +81,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 # --- General ----------------------------------------------------------------
 anyhow = "1"
 log = "0.4"
-parking_lot = "0.12"
+parking_lot = "0.13"
 crossbeam-channel = "0.5"
 smallvec = "1"
 bitflags = "2"
@@ -117,7 +117,7 @@ oem_cp = "2.1.2"
 # --- bex-s3 -----------------------------------------------------------------
 # `~3.6`: Bex supplies the socket under ureq, through an interface that may change in a minor version.
 ureq = { version = "~3.6.0", default-features = false, features = ["native-tls-no-default"] }
-quick-xml = "0.43"
+quick-xml = "0.42"
 hmac = "0.13"
 sha2 = "0.11"
 md-5 = "0.11"
@@ -186,9 +186,8 @@ accesskit_windows = { path = "third_party/accesskit_windows" }
 hayro = { path = "third_party/hayro" }
 hayro-syntax = { path = "third_party/hayro-syntax" }
 hayro-font = { path = "third_party/hayro-font" }
-# Two crates that only GPUI asks for and that Bex never reaches, without what they carry (1.1 MB of bex.exe).
-# third_party/exr/README.md and third_party/jiff-tzdb/README.md say why that is safe, and when to look again.
-exr = { path = "third_party/exr" }
+# A crate that only GPUI asks for and that Bex never reaches, without what it carries (0.2 MB of bex.exe).
+# third_party/jiff-tzdb/README.md says why that is safe, and when to look again.
 jiff-tzdb = { path = "third_party/jiff-tzdb" }
 
 [workspace.lints.rust]
@@ -320,8 +319,7 @@ regex-automata.opt-level = 3
 aho-corasick.opt-level = 3
 bit-set.opt-level = 3
 calamine.opt-level = 3
-"quick-xml@0.42.0".opt-level = 3
-"quick-xml@0.43.0".opt-level = 3
+quick-xml.opt-level = 3
 atoi_simd.opt-level = 3
 fast-float2.opt-level = 3
 pulldown-cmark.opt-level = 3

@@ -321,11 +321,9 @@ impl WebHost {
         if !self.covered {
             return;
         }
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes);
-        let renderer = cx.svg_renderer();
         let decoded = cx
             .background_executor()
-            .spawn(async move { image.to_image_data(renderer) });
+            .spawn(async move { decode_png(&bytes) });
         self.waits = Some(cx.spawn(async move |this, cx| {
             let decoded = decoded.await;
             this.update(cx, |this, cx| {
@@ -499,6 +497,46 @@ impl Stage {
     }
 }
 
+/// Decodes a PNG screenshot from WebView2 directly into a GPUI `RenderImage` so GPUI's `image` feature stays off.
+fn decode_png(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size().ok_or("too large")?;
+    let mut buf = vec![0u8; size];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => {
+            let mut bgra = buf[..info.buffer_size()].to_vec();
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            bgra
+        }
+        png::ColorType::Rgb => {
+            let mut bgra = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in buf[..info.buffer_size()].as_chunks::<3>().0 {
+                bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            bgra
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut bgra = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &[g, a] in buf[..info.buffer_size()].as_chunks::<2>().0 {
+                bgra.extend_from_slice(&[g, g, g, a]);
+            }
+            bgra
+        }
+        other => return Err(format!("unexpected colour type {other:?}")),
+    };
+    let frame =
+        gpui::ImageFrame::from_bgra(info.width, info.height, pixels, std::time::Duration::ZERO)
+            .map_err(|e| e.to_string())?;
+    Ok(Arc::new(RenderImage::from_frames([frame])))
+}
+
 /// The window that belongs to `window`, as a number. Zero where there is none.
 pub(crate) fn owner(window: &Window) -> isize {
     #[cfg(windows)]
@@ -530,5 +568,25 @@ mod tests {
         // It is tried again, and nothing is said meanwhile.
         host.broken = Instant::now().checked_sub(RETRY_AFTER);
         assert_eq!(host.why_missing(), None);
+    }
+
+    #[test]
+    fn decodes_a_png_screenshot() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[255, 0, 0, 255, 0, 255, 0, 128])
+                .unwrap();
+        }
+        let image = decode_png(&bytes).unwrap();
+        assert_eq!(
+            image.size(0),
+            gpui::size(gpui::DevicePixels(2), gpui::DevicePixels(1))
+        );
+        assert!(decode_png(b"not a png").is_err());
     }
 }

@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::Read as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,8 +17,16 @@ use gpui::{App, AppContext as _, Window};
 
 use crate::services::Services;
 
-const TEXT: &str = include_str!("../resources/third-party-notices.txt");
+const COMPRESSED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/third-party-notices.zlib"));
 const NAME: &str = "Third-party notices.txt";
+
+fn notices_bytes() -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(COMPRESSED)
+        .read_to_end(&mut out)
+        .map_err(Error::from)?;
+    Ok(out)
+}
 
 pub fn init(services: &Services, cx: &mut App) {
     let folder = std::env::temp_dir().join("Bex");
@@ -81,9 +90,10 @@ fn write_to(folder: &Path) -> Result<LocalPath, Error> {
     let file = folder.join(NAME);
     let path = LocalPath::from_path(&file)
         .ok_or_else(|| Error::other("There is no folder for temporary files"))?;
-    if !fs::read(&file).is_ok_and(|there| there == TEXT.as_bytes()) {
+    let text = notices_bytes()?;
+    if !fs::read(&file).is_ok_and(|there| there == text) {
         fs::create_dir_all(folder)?;
-        fs::write(&file, TEXT)?;
+        fs::write(&file, &text)?;
     }
     Ok(path)
 }
@@ -163,7 +173,10 @@ mod tests {
         assert!(!press("settings.licences"), "it opened");
         let file = temp.path().join("Bex").join(NAME);
         assert_eq!(*shell.0.lock().unwrap(), std::slice::from_ref(&file));
-        assert_eq!(fs::read_to_string(file).unwrap(), TEXT);
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            String::from_utf8(notices_bytes().unwrap()).unwrap()
+        );
         assert!(press("settings.licences"), "the dialog says why not");
     }
 
@@ -172,8 +185,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("Bex");
         let file = folder.join(NAME);
+        let expected = String::from_utf8(notices_bytes().unwrap()).unwrap();
         assert_eq!(write_to(&folder).unwrap().to_path_buf(), file);
-        assert_eq!(fs::read_to_string(&file).unwrap(), TEXT);
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
 
         // Read-only stands for a program that lets nobody else write.
         let mut permissions = fs::metadata(&file).unwrap().permissions();
@@ -187,11 +201,12 @@ mod tests {
         // From another version of Bex, or changed by hand.
         fs::write(&file, "old").unwrap();
         write_to(&folder).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), TEXT);
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     }
 
     #[test]
     fn the_text_names_what_is_inside() {
+        let text = String::from_utf8(notices_bytes().unwrap()).unwrap();
         for name in [
             "gpui",
             "hayro-font",
@@ -199,12 +214,12 @@ mod tests {
             "alacritty_terminal",
             "two-face",
         ] {
-            assert!(TEXT.contains(&format!("\n  {name} ")), "{name}");
+            assert!(text.contains(&format!("\n  {name} ")), "{name}");
         }
         for name in ["Rust standard library", "WebView2 loader", "rustyfiles"] {
-            assert!(TEXT.contains(name), "{name}");
+            assert!(text.contains(name), "{name}");
         }
         // Bex has no licence of its own yet, and this is not the place to give it one.
-        assert!(!TEXT.contains("\n  bex-"));
+        assert!(!text.contains("\n  bex-"));
     }
 }

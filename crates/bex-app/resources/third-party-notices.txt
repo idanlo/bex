@@ -1,6 +1,6 @@
 THIRD-PARTY NOTICES
 
-Bex is built with the 464 pieces of software in this list: libraries, Rust's own library, grammars for
+Bex is built with the 461 pieces of software in this list: libraries, Rust's own library, grammars for
 colouring source code, fonts and tables. Each belongs to its authors and comes under its own licence. This
 file has those licences and notices, as they ask for. Where a piece offers a choice of licences, the one that
 is used here is named.
@@ -13,11 +13,11 @@ bex.exe also holds the start-up code and C library of Microsoft Visual C++, unde
 
 This file is made by tools/notices in the source of Bex, for the Windows x64 program.
 
-   1  Apache License 2.0, for 276 pieces
+   1  Apache License 2.0, for 275 pieces
    2  Apache License 2.0, for 11 pieces
    3  Apache License 2.0, for 3 pieces
    4  Apache License 2.0, for 2 pieces
-   5  MIT License, for 122 pieces
+   5  MIT License, for 120 pieces
    6  MIT License, for 2 pieces
    7  MIT License, for 1 piece
    8  MIT License, for 1 piece
@@ -50,7 +50,7 @@ This file is made by tools/notices in the source of Bex, for the Windows x64 pro
 1. Apache License 2.0
 ====================================================================================================
 
-This text is for 276 pieces:
+This text is for 275 pieces:
 
   ab_glyph_rasterizer 0.1.10
       https://crates.io/crates/ab_glyph_rasterizer/0.1.10
@@ -754,10 +754,6 @@ This text is for 276 pieces:
       Licence: BSD-3-Clause OR Apache-2.0. Used here: Apache-2.0.
       Copyright 2024 Radzivon Bartoshyk
       Copyright (c) Radzivon Bartoshyk. All rights reserved.
-  qoi 0.4.1
-      https://crates.io/crates/qoi/0.4.1
-      Licence: MIT/Apache-2.0. Used here: Apache-2.0.
-      Copyright (c) 2022 Ivan Smirnov
   quick-error 2.0.1
       https://crates.io/crates/quick-error/2.0.1
       Licence: MIT/Apache-2.0. Used here: Apache-2.0.
@@ -1926,7 +1922,7 @@ limitations under the License.
 5. MIT License
 ====================================================================================================
 
-This text is for 122 pieces:
+This text is for 120 pieces:
 
   aho-corasick 1.1.5
       https://crates.io/crates/aho-corasick/1.1.5
@@ -2011,9 +2007,6 @@ This text is for 122 pieces:
       Licence: MIT OR Apache-2.0. Used here: MIT.
       Copyright 2020 Nicolas Silva
       Copyright (c) 2020 Nicolas Silva
-  exr 1.74.3
-      changed by Bex, third_party/exr in its source; None
-      It comes without a text of the licence. This is the standard text.
   fancy-regex 0.16.2
       https://crates.io/crates/fancy-regex/0.16.2
       Copyright 2015 The Fancy Regex Authors.
@@ -2227,9 +2220,6 @@ This text is for 122 pieces:
       Copyright 2015 Google Inc. All rights reserved.
   quick-xml 0.42.0
       https://crates.io/crates/quick-xml/0.42.0
-      Copyright (c) 2016 Johann Tuffe
-  quick-xml 0.43.0
-      https://crates.io/crates/quick-xml/0.43.0
       Copyright (c) 2016 Johann Tuffe
   rgb 0.8.53
       https://crates.io/crates/rgb/0.8.53
