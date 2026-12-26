@@ -92,6 +92,17 @@ pub fn provide_neighbours(
     previews::set_neighbours(item_at, cx);
 }
 
+/// Says how to open an item that is listed in the preview of a folder or an archive, after a double-click on it.
+///
+/// `open(tab, item, window, cx)` opens a file as the tab's own list would, and goes to a folder. It returns whether the tab
+/// can do that.
+pub fn provide_open(
+    open: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    previews::set_open_item(open, cx);
+}
+
 /// Shows or hides the preview pane, in every window.
 pub fn toggle_pane(cx: &mut App) {
     ShellLayout::update(cx, |layout| layout.preview = !layout.preview);

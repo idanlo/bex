@@ -46,11 +46,14 @@ pub struct Environment {
 
 type ItemAt = Rc<dyn Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem>>;
 
+type OpenItem = Rc<dyn Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool>;
+
 struct Setup {
     environment: Environment,
     /// The same for every window: what is cached in it is shared.
     pipeline: Env,
     item_at: Option<ItemAt>,
+    open_item: Option<OpenItem>,
     by_workbench: HashMap<EntityId, Entity<Previews>>,
 }
 
@@ -63,6 +66,7 @@ pub(crate) fn set_up(environment: Environment, cx: &mut App) {
         environment,
         pipeline,
         item_at: None,
+        open_item: None,
         by_workbench: HashMap::new(),
     });
 }
@@ -72,6 +76,13 @@ pub(crate) fn set_neighbours(
     cx: &mut App,
 ) {
     cx.global_mut::<Setup>().item_at = Some(Rc::new(item_at));
+}
+
+pub(crate) fn set_open_item(
+    open: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Setup>().open_item = Some(Rc::new(open));
 }
 
 /// What "Preview Office files" is about.
@@ -673,6 +684,32 @@ impl Previews {
                 workbench.update(cx, |workbench, cx| workbench.focus_pane(pane, window, cx))
             });
             if let Err(error) = moved.flatten() {
+                log::debug!("the window is gone: {error}");
+            }
+        });
+    }
+
+    /// Has the tab open something that is in the shown folder or archive. Quick Look closes, as with its "Open", and the
+    /// list gets the keyboard.
+    pub(crate) fn open(&self, item: SelectedItem, cx: &mut Context<Self>) {
+        let Some(open) = cx.global::<Setup>().open_item.clone() else {
+            return;
+        };
+        let (window, workbench) = (self.window, self.workbench.clone());
+        cx.defer(move |cx| {
+            let opened = window.update(cx, |_, window, cx| {
+                let Some(workbench) = workbench.upgrade() else {
+                    return;
+                };
+                let tab = workbench.read(cx).active_tab().map(TabHandle::boxed_clone);
+                if tab.is_some_and(|tab| open(&*tab, item, window, cx)) {
+                    crate::close_quick_look(window, cx);
+                    workbench.update(cx, |workbench, cx| {
+                        workbench.focus_pane(Pane::Content, window, cx);
+                    });
+                }
+            });
+            if let Err(error) = opened {
                 log::debug!("the window is gone: {error}");
             }
         });
