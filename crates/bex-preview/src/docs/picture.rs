@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use crate::{
     api::{Bitmap, Cancel},
-    source::{MemSource, WindowReader},
+    source::WindowReader,
 };
 
 /// No side may be longer, in pixels.
@@ -17,7 +17,7 @@ const LARGEST: u64 = 256 << 20;
 
 /// A picture file whose header has been read.
 pub struct Picture {
-    bytes: Arc<[u8]>,
+    bytes: Arc<Vec<u8>>,
     size: (u32, u32),
     unpacked: u64,
     shrinks: bool,
@@ -26,7 +26,7 @@ pub struct Picture {
 impl Picture {
     /// `None` if we can't read it: a metafile, damaged, or larger than anybody needs.
     pub fn look(bytes: Vec<u8>) -> Option<Self> {
-        let bytes: Arc<[u8]> = Arc::from(bytes);
+        let bytes = Arc::new(bytes);
         let reader = reader(bytes.clone(), Cancel::new())?;
         let format = reader.format()?;
         let decoder = reader.into_decoder().ok()?;
@@ -111,11 +111,9 @@ impl Picture {
     }
 }
 
-// Uses `WindowReader` (the same reader type as `image::raster`) so `ImageReader` and its codecs are
-// monomorphized once across the binary instead of twice.
-fn reader(bytes: Arc<[u8]>, cancel: Cancel) -> Option<ImageReader<WindowReader>> {
-    let source = Arc::new(MemSource::new(bytes));
-    let mut reader = ImageReader::new(WindowReader::new(source, cancel))
+// The same type of reader as in `image::raster`: with another one, all decoders would be in the program twice (0.4 MB).
+fn reader(bytes: Arc<Vec<u8>>, cancel: Cancel) -> Option<ImageReader<WindowReader>> {
+    let mut reader = ImageReader::new(WindowReader::over(bytes, cancel))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();

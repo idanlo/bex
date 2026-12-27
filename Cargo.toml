@@ -117,7 +117,7 @@ oem_cp = "2.1.2"
 # --- bex-s3 -----------------------------------------------------------------
 # `~3.6`: Bex supplies the socket under ureq, through an interface that may change in a minor version.
 ureq = { version = "~3.6.0", default-features = false, features = ["native-tls-no-default"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 hmac = "0.13"
 sha2 = "0.11"
 md-5 = "0.11"
