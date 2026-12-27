@@ -50,7 +50,9 @@ pub fn init(cx: &mut App) {
 
 /// The first window is there. Looks once Bex has settled, and then once a day.
 pub fn begin(cx: &mut App) {
-    if !cx.has_global::<Updates>() {
+    // The constant, and not whether there is an `Updates`: so the compiler leaves all of it out of a build without an
+    // address.
+    if BUILT_IN.is_none() {
         return;
     }
     cx.spawn(async move |cx| {
