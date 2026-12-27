@@ -11,12 +11,19 @@ use windows::{
 };
 
 use super::super::error;
-use crate::pins::{MOST_PINS, OutsideRecents, Tally};
+use crate::pins::{MOST_PINS, OutsideRecents, Tally, by_place};
 
 /// `System.Home.IsPinned`. The folder also lists frequent folders and recent files.
 const IS_PINNED: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x30c8eef4_a832_41e2_ab32_e3c3ca28fd29),
     pid: 4,
+};
+
+/// `System.Home.SortOrder`: 0 for the first pin, 1 for the next. Explorer's own view of this folder sorts by it. What isn't
+/// pinned has `u32::MAX`.
+const PLACE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: IS_PINNED.fmtid,
+    pid: 3,
 };
 
 /// `System.DateAccessed`. For a recent file it is when Explorer has seen it opened, and not what the disk says.
@@ -70,7 +77,9 @@ pub fn read() -> Result<(Vec<LocalPath>, OutsideRecents, Tally)> {
             CoTaskMemFree(Some(text.0.cast()));
             let Some(path) = path else { continue };
             if pinned {
-                found.push(path);
+                // It comes from the item's name too.
+                let place = about.and_then(|about| about.GetUInt32(&PLACE)).ok();
+                found.push((place.filter(|place| *place != u32::MAX), path));
             } else if is_folder {
                 recents.folders.push(path);
             } else {
@@ -85,5 +94,6 @@ pub fn read() -> Result<(Vec<LocalPath>, OutsideRecents, Tally)> {
         }
     }
     tally.folders = found.len();
-    Ok((found, recents, tally))
+    tally.placed = found.iter().filter(|(place, _)| place.is_some()).count();
+    Ok((by_place(found), recents, tally))
 }

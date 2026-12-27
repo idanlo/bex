@@ -469,7 +469,12 @@ impl Places {
     /// For "Copy diagnostic info".
     pub fn diagnostics(&self) -> String {
         let own = self.pinned.iter().filter(|pin| pin.source.is_none());
-        pins::diagnostics(own.count(), &self.outside, self.hidden())
+        let (lines, mut left_out) = self.listed();
+        let files = lines
+            .iter()
+            .filter(|line| self.wrong.get(&line.location.folder_key()) == Some(&Not::AFolder));
+        left_out.extend(files.filter_map(|line| Some((line.source?, pins::Had::NoFolder))));
+        pins::diagnostics(own.count(), &self.outside, &left_out, self.hidden())
     }
 
     /// A window shows its first frame. What Explorer and Clover have waits for it: asking loads parts of the shell, and
@@ -764,15 +769,23 @@ impl Places {
         }
     }
 
-    fn pins_changed(&mut self, cx: &mut Context<Self>) {
+    /// All pins that are to be shown, and what of the other programs' isn't.
+    fn listed(&self) -> (Vec<pins::Line>, Vec<(PinSource, pins::Had)>) {
         let settings = self.services.settings.get();
         let shown = self.outside.iter().filter(|outside| match outside.of {
             PinSource::Explorer => settings.explorer_pins,
             PinSource::Clover => settings.clover_bookmarks,
         });
-        let hidden = &self.services.state.get().hidden_pins;
+        one_list(
+            self.own_pins(),
+            shown,
+            &self.services.state.get().hidden_pins,
+        )
+    }
+
+    fn pins_changed(&mut self, cx: &mut Context<Self>) {
         let mut names = HashSet::new();
-        self.pinned = one_list(self.own_pins(), shown, hidden)
+        self.pinned = (self.listed().0)
             .into_iter()
             .filter_map(|line| {
                 let wrong = self.wrong.get(&line.location.folder_key());
@@ -803,7 +816,7 @@ impl Places {
                     icon,
                     icon_large,
                     source: line.source,
-                    group: line.group.map(Into::into),
+                    group: line.group,
                     unavailable,
                 })
             })

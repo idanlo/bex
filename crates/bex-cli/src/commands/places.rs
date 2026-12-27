@@ -38,7 +38,7 @@ fn run(context: &mut Context, args: Args) -> Result<(), Failure> {
             Ok(Ok(found)) => {
                 for pin in found.into_iter().flat_map(|found| found.pins) {
                     let text = |text: Option<String>| text.unwrap_or("-".into());
-                    let (name, group) = (text(pin.name), text(pin.group));
+                    let (name, group) = (text(pin.name), text(pin.group.map(|group| group.name)));
                     writeln!(out, "  {} | {name} | {group}", pin.folder)?;
                 }
             }

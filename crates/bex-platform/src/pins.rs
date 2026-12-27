@@ -28,8 +28,18 @@ pub struct OutsidePin {
     pub folder: LocalPath,
     /// What the person calls it there, if that program has names of its own.
     pub name: Option<String>,
-    /// The bookmark folder it is in, with those around it: "Customers › Acme".
-    pub group: Option<String>,
+    /// The bookmark folder it is in.
+    pub group: Option<PinGroup>,
+}
+
+/// A bookmark folder. Two of them can have the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinGroup {
+    /// With those around it: "Customers › Acme".
+    pub name: String,
+    /// The how-manieth bookmark folder of the file it is. One comes before those inside it, as on the screen of the other
+    /// program, also when its own first bookmark comes after them.
+    pub place: usize,
 }
 
 /// The folders of one program, in its order.
@@ -85,6 +95,9 @@ const MOST_BYTES: u64 = 4 << 20;
 /// A name is cut here.
 const LONGEST_NAME: usize = 200;
 
+/// What the log says about the file is cut here.
+const LONGEST_SHAPE: usize = 300;
+
 /// Reads the bookmarks of Clover, given `%LOCALAPPDATA%`. Blocks. `None`: nothing new since `known`.
 ///
 /// `NotFound` if this Windows user has no Clover, with the place that was looked at as its text: nobody has seen yet where a
@@ -123,11 +136,12 @@ pub(crate) fn read_clover(
     let mut text = Vec::with_capacity(version.0 as usize);
     // It can grow while it is read.
     file.by_ref().take(MOST_BYTES).read_to_end(&mut text)?;
+    let (pins, shape) = bookmarks(&text)?;
     Ok(Some(OutsidePins {
-        pins: bookmarks(&text)?,
+        pins,
         recents: OutsideRecents::default(),
         version: Some(version),
-        note: format!("from a file of {} bytes", version.0),
+        note: format!("from a file of {} bytes: {shape}", version.0),
     }))
 }
 
@@ -156,6 +170,18 @@ pub(crate) struct Tally {
     pub silent: usize,
     /// The pinned ones that are folders with a path.
     pub folders: usize,
+    /// Those of them that say at which place they are.
+    pub placed: usize,
+}
+
+/// Puts the pins in the order of their places. The order in which Windows lists them is the same wherever it was looked at,
+/// but nothing promises that. If one of them has no place, they stay as they were listed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn by_place<T>(mut pins: Vec<(Option<u32>, T)>) -> Vec<T> {
+    if pins.iter().all(|(place, _)| place.is_some()) {
+        pins.sort_by_key(|(place, _)| *place);
+    }
+    pins.into_iter().map(|(_, pin)| pin).collect()
 }
 
 impl Tally {
@@ -166,62 +192,151 @@ impl Tally {
             pinned,
             silent,
             folders,
+            placed,
         } = self;
         // Not seen so far. A Windows that keeps this in another way would look like one without pins.
         if *items > 0 && silent == items {
             return format!("none of the {items} items in Quick access says whether it is pinned");
         }
-        format!(
+        let mut note = format!(
             "Quick access has {items} items: {pinned} pinned, {folders} of them folders; {silent} don't say"
-        )
+        );
+        if placed < folders {
+            let without = folders - placed;
+            note += &format!("; {without} have no place, so all are in the order of the list");
+        }
+        note
     }
 }
 
 /// The folders in a file of bookmarks as Chromium writes it, with those in the bar first.
 ///
 /// Unknown fields and entries that make no sense are passed over. An error if the whole is not such a file, as when it was
-/// cut in the middle.
-fn bookmarks(text: &[u8]) -> Result<Vec<OutsidePin>> {
+/// cut in the middle. The second is what the file looks like, see [`Reader::shape`].
+fn bookmarks(text: &[u8]) -> Result<(Vec<OutsidePin>, String)> {
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
     let value: Value = serde_json::from_str(&String::from_utf8_lossy(text))
         .map_err(|e| Error::other(format!("not a list of bookmarks: {e}")))?;
     let Some(roots) = value.get("roots").and_then(Value::as_object) else {
         return Err(Error::other("not a list of bookmarks: it has no roots"));
     };
-    let mut found = Vec::new();
+    let mut reader = Reader::default();
     if let Some(bar) = roots.get("bookmark_bar") {
-        walk(bar, None, &mut found);
+        reader.shape.push_str("bar");
+        reader.walk(bar, None);
     }
-    for (_, root) in roots.iter().filter(|(id, _)| *id != "bookmark_bar") {
+    for (id, root) in roots.iter().filter(|(id, _)| *id != "bookmark_bar") {
+        // Beside the folders there can be single values.
+        if root.get("children").is_none() {
+            continue;
+        }
+        let known = ["other", "synced"].contains(&id.as_str());
+        reader
+            .shape
+            .push_str(if known { "; " } else { "; unknown" });
+        reader.shape.push_str(if known { id } else { "" });
         let name = name_of(root).unwrap_or_else(|| "Other bookmarks".into());
-        walk(root, Some(&name), &mut found);
+        let group = reader.group(name);
+        reader.roots += 1;
+        reader.walk(root, Some(&group));
     }
-    Ok(found)
+    let shape = reader.shape();
+    Ok((reader.found, shape))
 }
 
-/// The depth is limited by `serde_json`, which refuses to read more than 128 levels.
-fn walk(folder: &Value, group: Option<&str>, found: &mut Vec<OutsidePin>) {
-    let entries = folder.get("children").and_then(Value::as_array);
-    for entry in entries.into_iter().flatten() {
-        if found.len() >= MOST_PINS {
-            return;
+/// Goes through a file of bookmarks from its start to its end.
+#[derive(Default)]
+struct Reader {
+    found: Vec<OutsidePin>,
+    /// Bookmark folders, and the roots other than the bar.
+    folders: usize,
+    roots: usize,
+    /// Bookmarks that are web pages.
+    pages: usize,
+    /// Other bookmarks that are no folder with a path, such as This PC.
+    others: usize,
+    shape: String,
+}
+
+impl Reader {
+    fn group(&mut self, name: String) -> PinGroup {
+        self.folders += 1;
+        PinGroup {
+            name,
+            place: self.folders,
         }
-        if entry.get("children").is_some() {
-            let name = name_of(entry);
-            let inside = match (group, name) {
-                (Some(group), Some(name)) => Some(format!("{group} \u{203A} {name}")),
-                (group, name) => name.or(group.map(str::to_owned)),
-            };
-            walk(entry, inside.as_deref(), found);
-        } else if let Some(address) = entry.get("url").and_then(Value::as_str)
-            && let Some(folder) = folder_at(address)
-        {
-            found.push(OutsidePin {
-                folder,
-                name: name_of(entry),
-                group: group.map(str::to_owned),
-            });
+    }
+
+    /// The depth is limited by `serde_json`, which refuses to read more than 128 levels.
+    fn walk(&mut self, folder: &Value, group: Option<&PinGroup>) {
+        let entries = folder.get("children").and_then(Value::as_array);
+        // How many of the same kind came one after the other.
+        let (mut taken, mut left_out) = (0, 0);
+        for entry in entries.into_iter().flatten() {
+            if self.found.len() >= MOST_PINS {
+                break;
+            }
+            if entry.get("children").is_some() {
+                self.runs(&mut taken, &mut left_out);
+                let name = name_of(entry);
+                self.shape
+                    .push_str(if name.is_some() { " [" } else { " [no name:" });
+                let inside = name.map(|name| {
+                    self.group(match group {
+                        Some(group) => format!("{} \u{203A} {name}", group.name),
+                        None => name,
+                    })
+                });
+                self.walk(entry, inside.as_ref().or(group));
+                self.shape.push_str(" ]");
+            } else if let Some(address) = entry.get("url").and_then(Value::as_str) {
+                if let Some(folder) = folder_at(address) {
+                    self.runs(&mut 0, &mut left_out);
+                    taken += 1;
+                    self.found.push(OutsidePin {
+                        folder,
+                        name: name_of(entry),
+                        group: group.cloned(),
+                    });
+                } else {
+                    self.runs(&mut taken, &mut 0);
+                    left_out += 1;
+                    let scheme = address.trim().split(':').next().unwrap_or_default();
+                    let is_page = ["http", "https"]
+                        .iter()
+                        .any(|web| scheme.eq_ignore_ascii_case(web));
+                    *(if is_page {
+                        &mut self.pages
+                    } else {
+                        &mut self.others
+                    }) += 1;
+                }
+            }
         }
+        self.runs(&mut taken, &mut left_out);
+    }
+
+    /// Writes down how many there were, and starts to count again.
+    fn runs(&mut self, taken: &mut usize, left_out: &mut usize) {
+        for (count, sign) in [(taken, ""), (left_out, "x")] {
+            if *count > 0 {
+                self.shape.push_str(&format!(" {sign}{count}"));
+                *count = 0;
+            }
+        }
+    }
+
+    /// Only numbers, for the log and "Copy diagnostic info": "bar 1 [ 2 x1 ] 3" is one bookmark, a bookmark folder with two
+    /// and one that was left out, and three more. A wrong order can be told from it without the names in the file.
+    fn shape(&self) -> String {
+        let mut shape: String = self.shape.chars().take(LONGEST_SHAPE).collect();
+        if shape.len() < self.shape.len() {
+            shape.push('\u{2026}');
+        }
+        let (folders, pages, others) = (self.folders - self.roots, self.pages, self.others);
+        format!(
+            "{shape} ({folders} bookmark folders; x: left out, {pages} web pages and {others} others)"
+        )
     }
 }
 
@@ -370,31 +485,74 @@ mod tests {
 
     #[test]
     fn bookmarks_in_the_order_of_the_bar() {
-        let found = bookmarks(FILE.as_bytes()).unwrap();
+        let (found, shape) = bookmarks(FILE.as_bytes()).unwrap();
         let lines: Vec<String> = found
             .iter()
             .map(|pin| {
-                let text = |text: &Option<String>| text.clone().unwrap_or("-".into());
-                format!(
-                    "{} | {} | {}",
-                    text(&pin.group),
-                    text(&pin.name),
-                    pin.folder
-                )
+                let group = pin.group.as_ref();
+                let group = group.map_or("-".into(), |g| format!("{} {}", g.place, g.name));
+                let name = pin.name.as_deref().unwrap_or("-");
+                format!("{group} | {name} | {}", pin.folder)
             })
             .collect();
         assert_eq!(
             lines,
             [
                 r"- | Team | \\files01\team",
-                r"Customers | - | Z:\Acme",
-                "Customers \u{203A} Old | 2019 and before | Z:\\Old",
+                r"1 Customers | - | Z:\Acme",
+                "2 Customers \u{203A} Old | 2019 and before | Z:\\Old",
                 r"- | Work | C:\Work",
-                r"Other | Scans | D:\Scans",
+                r"3 Other | Scans | D:\Scans",
             ]
         );
+        assert_eq!(
+            shape,
+            "bar 1 x1 [ 1 [ 1 ] ] 1; other 1; synced (2 bookmark folders; x: left out, 1 web pages and 0 others)"
+        );
         let with_mark = [b"\xEF\xBB\xBF", FILE.as_bytes()].concat();
-        assert_eq!(bookmarks(&with_mark).unwrap(), found);
+        assert_eq!(bookmarks(&with_mark).unwrap().0, found);
+    }
+
+    #[test]
+    fn a_bookmark_folder_has_its_place_in_the_file() {
+        let link = |name: &str| serde_json::json!({"name": name, "url": format!("C:\\{name}")});
+        let folder = |name: &str, children: Vec<Value>| serde_json::json!({"name": name, "children": children});
+        let bar = folder(
+            "bar",
+            vec![
+                folder("Work", vec![folder("Old", vec![link("y")]), link("a")]),
+                link("l"),
+                folder("", vec![link("n"), serde_json::json!({"url": "shell:x"})]),
+                folder("Work", vec![link("b")]),
+            ],
+        );
+        let file = serde_json::json!({"roots": {
+            "bookmark_bar": bar, "Secret": folder("Names", vec![]), "sync_transaction_version": "1"
+        }});
+        let (found, shape) = bookmarks(file.to_string().as_bytes()).unwrap();
+        let places: Vec<_> = found
+            .iter()
+            .map(|pin| pin.group.as_ref().map(|group| (group.place, &*group.name)))
+            .collect();
+        let old = "Work \u{203A} Old";
+        assert_eq!(
+            places,
+            [
+                Some((2, old)),
+                Some((1, "Work")),
+                None,
+                None,
+                Some((3, "Work"))
+            ]
+        );
+        assert_eq!(
+            shape,
+            "bar [ [ 1 ] 1 ] 1 [no name: 1 x1 ] [ 1 ]; unknown (3 bookmark folders; x: left out, 0 web pages and 1 others)"
+        );
+        let many = folder("bar", vec![folder("a", vec![link("b")]); 200]);
+        let file = serde_json::json!({"roots": {"bookmark_bar": many}});
+        let (_, shape) = bookmarks(file.to_string().as_bytes()).unwrap();
+        assert!(shape.contains("\u{2026} (200 bookmark folders") && shape.len() < 400);
     }
 
     #[test]
@@ -408,7 +566,7 @@ mod tests {
             assert!(bookmarks(text.as_bytes()).is_err());
         }
         let odd = r#"{"roots": {"bookmark_bar": 5, "other": {"children": {"a": 1}}}}"#;
-        assert_eq!(bookmarks(odd.as_bytes()).unwrap(), []);
+        assert_eq!(bookmarks(odd.as_bytes()).unwrap().0, []);
     }
 
     #[test]
@@ -428,19 +586,42 @@ mod tests {
             ..Tally::default()
         };
         assert!(tally.note().starts_with("none of the 7 items"));
-        (tally.silent, tally.pinned, tally.folders) = (1, 4, 3);
+        (tally.silent, tally.pinned, tally.folders, tally.placed) = (1, 4, 3, 3);
         assert_eq!(
             tally.note(),
             "Quick access has 7 items: 4 pinned, 3 of them folders; 1 don't say"
         );
         assert!(Tally::default().note().contains("0 items"));
+        tally.placed = 1;
+        assert!(
+            tally
+                .note()
+                .ends_with("; 2 have no place, so all are in the order of the list")
+        );
+    }
+
+    #[test]
+    fn pins_are_in_the_order_of_their_places() {
+        let listed = [
+            (Some(10), "d"),
+            (Some(2), "b"),
+            (Some(0), "a"),
+            (Some(9), "c"),
+        ];
+        assert_eq!(by_place(listed.to_vec()), ["a", "b", "c", "d"]);
+        let same = [(Some(1), "c"), (Some(0), "a"), (Some(0), "b")];
+        assert_eq!(by_place(same.to_vec()), ["a", "b", "c"]);
+        // A Windows that doesn't tell: half an order would be worse than that of the list.
+        let unknown = [(Some(2), "x"), (None, "y"), (Some(0), "z")];
+        assert_eq!(by_place(unknown.to_vec()), ["x", "y", "z"]);
+        assert_eq!(by_place::<&str>(Vec::new()), [""; 0]);
     }
 
     #[test]
     fn a_long_list_ends_somewhere() {
         let entry = r#"{"name": "a", "url": "file:///C:/a"},"#.repeat(MOST_PINS + 5);
         let text = format!(r#"{{"roots": {{"bookmark_bar": {{"children": [{entry} 0]}}}}}}"#);
-        assert_eq!(bookmarks(text.as_bytes()).unwrap().len(), MOST_PINS);
+        assert_eq!(bookmarks(text.as_bytes()).unwrap().0.len(), MOST_PINS);
     }
 
     #[test]

@@ -1742,16 +1742,30 @@ f01b4d95cf55d32a.automaticDestinations-ms`. Its format is not documented, so Bex
 whether the shell must be asked again. Code: `crates/bex-platform/src/win/shell/quick_access.rs`.
 
 - Pinning or unpinning changes that file within 0.04 to 0.9 s, also with the verbs `pintohome` and `unpinfromhome`. **[ran]**
-- The list comes in Explorer's order, and none of the folders is looked at: a deleted one still counts as a folder, and with
+- **The order** is `System.Home.SortOrder` (`30c8eef4-a832-41e2-ab32-e3c3ca28fd29`, 3; a `VT_UI4`): 0 for the first pin, 1 for
+  the next, and 0xFFFFFFFF for what isn't pinned. Explorer's own view of the folder says that it sorts by
+  `prop:System.Home.SortOrder;System.ItemNameDisplay;` (`SortColumns` of its `ShellFolderView`), so Bex sorts the pins by it
+  too. `IShellFolder::CompareIDs` is no help: it calls any two pins equal, and with `SHCIDS_CANONICALONLY` it gives an order
+  of its own. **[ran]**
+- The enumeration came in that same order each time on Windows 11 24H2, with 18 pins (27 Dec 2026): pinned one after the other
+  with names that sort differently, moved by dragging in the navigation pane, some opened often, unpinned and pinned again,
+  one of them by a `\\localhost\c$` path, and after a restart of Explorer. **[ran]** An enumeration promises no order, so the
+  sort is a safeguard. Explorer's Home page itself shows the old order after a drag until F5.
+- Dragging a pin in an Explorer window that isn't in front leaves the other program in front. Bex then doesn't come to the
+  front and doesn't ask again, until somebody switches to it from another window or presses F5 on Home. **[ran]**
+- None of the folders is looked at: a deleted one still counts as a folder, and with
   a pin on a server that gave no answer at all the list took 0.3 s, where a look at that folder took 21 s. **[ran]**
-- 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]**
+- 11 pins take 30 to 60 ms on a worker, up to 250 ms on a busy PC. **[ran]** 18 pins: 33.0 ms before the sort
+  and 33.3 ms with it (medians of 11 each, taking turns, `bex-cli places` in a VM, a debug build). **[ran]**
 - **Recent files and frequent folders** are in the same folder, not pinned: a file has no `SFGAO_FOLDER` (a zip has it with
   `SFGAO_STREAM`). For a file `System.DateAccessed` is when it was opened, in UTC: the same second as its link in
   `%APPDATA%\Microsoft\Windows\Recent`, also for files on drives that are gone. For a frequent folder it is 1601, so there is
   only an order. The recent files are kept in `5f7b5f1e01b83767.automaticDestinations-ms`. **[ran]**
 - Windows 10: not seen. The file manager [Files](https://github.com/files-community/Files) 3.0 reads the same property of the
   same folder and asks for Windows 10 2004 (`QuickAccessService.cs`, `TargetPlatformMinVersion` 10.0.19041), so it should be
-  there. **[inferred]** If it is not, the log says "none of the 12 items in Quick access says whether it is pinned".
+  there. **[inferred]** If it is not, the log says "none of the 12 items in Quick access says whether it is pinned". Whether
+  `System.Home.SortOrder` is there is not known either. If a pin has none, all stay in the order of the enumeration, and the log
+  and "Copy diagnostic info" say "18 have no place, so all are in the order of the list".
 
 **Clover** ("Chrome tabs for Explorer", ejie.me). There is no description of its files, and it was not run for this: it
 hooks into explorer.exe. What was found, from its installer taken apart (`setup_clover@3.5.4.exe` from
@@ -1769,7 +1783,13 @@ hooks into explorer.exe. What was found, from its installer taken apart (`setup_
 So Bex reads `%LOCALAPPDATA%\Clover\User Data\Default\Bookmarks` as Chrome's JSON: `roots.bookmark_bar` and then
 `roots.other`, nodes of `type` `url` (with `name` and `url`) or `folder` (with `name` and `children`). **[inferred]** Nobody
 has tried it beside a real Clover. The log and "Copy diagnostic info" name the first part of that path that isn't there. Version 3.5 can also sign in to an account of its own (it has a `user.db`); whether the
-bookmarks then lie elsewhere is not known. Code: `crates/bex-platform/src/pins.rs`, which takes any of the forms
+bookmarks then lie elsewhere is not known.
+
+What its order can look like (the same Clover.exe, read again on 27 Dec 2026, not run): the code is of a Chromium from about
+2011 (it has ICU 4.6), and it knows two roots only, `bookmark_bar` and `other`; there is no `synced`, and a check in it says
+`type == BookmarkNode::BOOKMARK_BAR ||type == BookmarkNode::OTHER_NODE`. **[read in the exe]** In Chromium the array `children`
+is the order on the bar, and nothing in the exe hints at another one or at a field for a place. **[inferred]** `push_url` stands
+among the keys and is no key of Chromium's; what it is for is not known, and Bex passes it over. Code: `crates/bex-platform/src/pins.rs`, which takes any of the forms
 `file:///C:/a%20b`, `file://server/share`, `C:\a` and `\\server\share`, and leaves out everything that is no folder address.
 
 ## 12. Noticing changes

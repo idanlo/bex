@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bex_core::Location;
-use bex_platform::{IconOf, PinSource};
+use bex_platform::{IconOf, PinGroup, PinSource};
 use bex_ui::IconName;
 use bex_workbench::{
     AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
@@ -43,7 +43,7 @@ struct Section {
     expanded: bool,
     /// By [`nav_key`]: the same for every row that shows a folder.
     open: HashMap<SharedString, Branch>,
-    /// The bookmark folders of Clover that are open.
+    /// The bookmark folders of Clover that are open, by the end of their automation id.
     groups: HashSet<SharedString>,
     folder_icon: IconHandle,
 }
@@ -131,13 +131,18 @@ impl Section {
         node
     }
 
-    /// The pinned folders. Those in a bookmark folder are inside a row of its name, which is closed at first.
+    /// The pinned folders. Those in a bookmark folder are inside a row of its name, which is closed at first. The rows follow
+    /// one another as the bookmark folders do in Clover.
     fn pinned_rows(&self, places: &Places) -> Vec<NavNode> {
-        let mut rows: Vec<NavNode> = Vec::new();
-        let mut groups: HashMap<&SharedString, usize> = HashMap::new();
+        let mut rows: Vec<(Option<&PinGroup>, NavNode)> = Vec::new();
+        let mut names: HashSet<SharedString> = HashSet::new();
+        let mut loose_at = None;
         let is_loose = |pin: &Pinned| pin.source == Some(PinSource::Clover) && pin.group.is_none();
         let loose = places.pinned().iter().filter(|pin| is_loose(pin)).count();
-        let loose_group = (loose > MOST_LOOSE).then_some(LOOSE);
+        let has_loose_row = loose > MOST_LOOSE;
+        if has_loose_row {
+            names.insert(LOOSE); // a bookmark folder can have that name too
+        }
         for pinned in places.pinned() {
             let row = || {
                 let id = format!("nav.pinned:{}", pinned.id);
@@ -150,29 +155,45 @@ impl Section {
                 }
                 self.with_children(node, &pinned.location)
             };
-            let group = match is_loose(pinned) {
-                true => loose_group.as_ref(),
-                false => pinned.group.as_ref(),
+            let closed_row = |key: &SharedString, name: SharedString| {
+                let id = format!("{GROUP}{key}");
+                let mut node = NavNode::new(id, name, self.folder_icon.source());
+                node.expanded = Some(self.groups.contains(key));
+                node
             };
-            let Some(group) = group else {
-                rows.push(row());
+            let at = if let Some(group) = &pinned.group {
+                let known = rows.iter().rposition(|(of, _)| *of == Some(group));
+                known.unwrap_or_else(|| {
+                    let name = SharedString::from(&group.name);
+                    let key = match names.insert(name.clone()) {
+                        true => name.clone(),
+                        false => format!("{name}#{}", group.place).into(),
+                    };
+                    let mut node = closed_row(&key, name);
+                    node.source = Some("Bookmark folder in Clover".into());
+                    // Those inside it can have been first, and it still comes before them.
+                    let is_after =
+                        |of: &Option<&PinGroup>| of.is_some_and(|of| of.place > group.place);
+                    let before = rows.iter().rposition(|(of, _)| !is_after(of));
+                    let at = before.map_or(0, |before| before + 1);
+                    rows.insert(at, (Some(group), node));
+                    at
+                })
+            } else if has_loose_row && is_loose(pinned) {
+                *loose_at.get_or_insert_with(|| {
+                    rows.push((None, closed_row(&LOOSE, LOOSE)));
+                    rows.len() - 1
+                })
+            } else {
+                rows.push((None, row()));
                 continue;
             };
-            let is_open = self.groups.contains(group);
-            let at = *groups.entry(group).or_insert_with(|| {
-                let id = format!("{GROUP}{group}");
-                let mut node = NavNode::new(id, group.clone(), self.folder_icon.source());
-                node.source = (*group != LOOSE).then(|| "Bookmark folder in Clover".into());
-                node.expanded = Some(is_open);
-                rows.push(node);
-                rows.len() - 1
-            });
-            if is_open {
+            if rows[at].1.expanded == Some(true) {
                 let row = row();
-                rows[at].children.push(row);
+                rows[at].1.children.push(row);
             }
         }
-        rows
+        rows.into_iter().map(|(_, node)| node).collect()
     }
 
     /// The place a row stands for.

@@ -2,10 +2,10 @@
 //!
 //! What the other two keep is only read. Unpinning one of theirs hides it in Bex and leaves it where it is.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use bex_core::Location;
-use bex_platform::{OutsidePin, OutsideRecents, PinSource, PinsVersion};
+use bex_platform::{OutsidePin, OutsideRecents, PinGroup, PinSource, PinsVersion};
 use bex_settings::Place;
 use bex_workbench::{
     AppSettings, Dialog, DialogAnswer, OpenIn, SettingRow, SettingsSection, Workbench,
@@ -30,7 +30,7 @@ pub(crate) struct Pinned {
     /// Who keeps it, if that isn't Bex.
     pub source: Option<PinSource>,
     /// The bookmark folder it is in.
-    pub group: Option<SharedString>,
+    pub group: Option<PinGroup>,
     /// It is gone, or did not answer the last time.
     pub unavailable: bool,
 }
@@ -73,15 +73,31 @@ impl Outside {
         }
     }
 
-    /// For "Copy diagnostic info": how many there are and why there may be fewer than somebody expects. No names and no
-    /// folders.
-    fn about(&self) -> String {
+    /// For "Copy diagnostic info": how many there are and why there may be fewer than somebody expects, or in another order. No
+    /// names and no folders.
+    fn about(&self, left_out: &[(PinSource, Had)]) -> String {
         let why = match &self.trouble {
             Some(trouble) => format!("can't be read, {trouble}"),
             None if self.note.is_empty() => "not looked at".to_owned(),
             None => self.note.clone(),
         };
-        format!("Pins of {:?}: {}, {why}\n", self.of, self.pins.len())
+        let mut text = format!("Pins of {:?}: {}", self.of, self.pins.len());
+        for (had, words) in [
+            (Had::ByBex, "also Bex's own"),
+            (Had::By(PinSource::Explorer), "earlier in Explorer's list"),
+            (Had::By(PinSource::Clover), "earlier in Clover's list"),
+            (Had::Hidden, "hidden"),
+            (Had::NoFolder, "no folders"),
+        ] {
+            let count = left_out
+                .iter()
+                .filter(|out| **out == (self.of, had))
+                .count();
+            if count > 0 {
+                text += &format!(", {count} {words}");
+            }
+        }
+        format!("{text}, {why}\n")
     }
 
     fn has(&self, location: &Location) -> bool {
@@ -102,19 +118,32 @@ pub(crate) struct Line {
     pub location: Location,
     pub name: Option<String>,
     pub source: Option<PinSource>,
-    pub group: Option<String>,
+    pub group: Option<PinGroup>,
 }
 
-/// Puts the lists behind one another. The same folder is only in it once, and what is `hidden` only if it is Bex's own.
+/// Why something that another program keeps isn't listed for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Had {
+    ByBex,
+    Hidden,
+    /// It comes earlier in the list of this program.
+    By(PinSource),
+    /// It turned out to be a file.
+    NoFolder,
+}
+
+/// Puts the lists behind one another. The same folder is only in it once, and what is `hidden` only if it is Bex's own. What
+/// was left out for that comes second.
 pub(crate) fn one_list<'a>(
     own: Vec<Location>,
     outside: impl IntoIterator<Item = &'a Outside>,
     hidden: &[Place],
-) -> Vec<Line> {
-    let mut seen: HashSet<String> = HashSet::new();
+) -> (Vec<Line>, Vec<(PinSource, Had)>) {
+    let mut seen: HashMap<String, Had> = HashMap::new();
+    let mut left_out = Vec::new();
     let mut lines: Vec<Line> = own
         .into_iter()
-        .filter(|location| seen.insert(location.folder_key()))
+        .filter(|location| seen.insert(location.folder_key(), Had::ByBex).is_none())
         .map(|location| Line {
             location,
             name: None,
@@ -122,21 +151,26 @@ pub(crate) fn one_list<'a>(
             group: None,
         })
         .collect();
-    seen.extend(hidden.iter().map(|place| place.0.folder_key()));
+    for place in hidden {
+        seen.entry(place.0.folder_key()).or_insert(Had::Hidden);
+    }
     for program in outside {
         for pin in &program.pins {
             let location = Location::Local(pin.folder.clone());
-            if seen.insert(location.folder_key()) {
-                lines.push(Line {
-                    location,
-                    name: pin.name.clone(),
-                    source: Some(program.of),
-                    group: pin.group.clone(),
-                });
+            if let Some(had) = seen.get(&location.folder_key()) {
+                left_out.push((program.of, *had));
+                continue;
             }
+            seen.insert(location.folder_key(), Had::By(program.of));
+            lines.push(Line {
+                location,
+                name: pin.name.clone(),
+                source: Some(program.of),
+                group: pin.group.clone(),
+            });
         }
     }
-    lines
+    (lines, left_out)
 }
 
 /// Pins a folder, or takes it away, and says so when that is not all there is to it.
@@ -231,9 +265,14 @@ pub(crate) fn register(cx: &mut App) {
 }
 
 /// What [`register_diagnostics`] adds about pins.
-pub(crate) fn diagnostics(own: usize, outside: &[Outside], hidden: usize) -> String {
+pub(crate) fn diagnostics(
+    own: usize,
+    outside: &[Outside],
+    left_out: &[(PinSource, Had)],
+    hidden: usize,
+) -> String {
     let mut text = format!("Pins of Bex: {own}, and {hidden} hidden\n");
-    text.extend(outside.iter().map(Outside::about));
+    text.extend(outside.iter().map(|outside| outside.about(left_out)));
     text
 }
 
