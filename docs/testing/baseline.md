@@ -204,3 +204,98 @@ cd C:\dev\run\bex-release
 
 Nothing may read the window meanwhile: no `vmpal_tree`, and `vmpal_act` only with `"observe": "none"`. The first read turns
 accessibility on until the process ends, and Bex then builds that tree with every frame.
+
+## The size of bex.exe
+
+Measured on 2026-12-27 in "Bex Lane 5" (Windows 11 ARM64 build 26100, 4 vCPU, 6 GB; x64 runs emulated there), twice: by the
+engineer who did the work and by a second one, who repeated it with builds of their own, repaired two changes and took one out.
+Before is `aafbce4f`, after is the end of `exe-size-check`. `tools/check-imports` passed on all four programs.
+
+| Program | | Before | After | Saved |
+| --- | --- | --- | --- | --- |
+| `bex.exe` | x64 | 53,736,960 B | **42,279,936 B** (42.3 MB) | 11.5 MB (21.3%) |
+| `bex-cli.exe` | x64 | 30,868,992 B | **27,569,152 B** (27.6 MB) | 3.3 MB (10.7%) |
+| `bex.exe` | ARM64 | 46,280,704 B | **36,087,808 B** (36.1 MB) | 10.2 MB (22.0%) |
+| `bex-cli.exe` | ARM64 | 26,174,976 B | **23,202,816 B** (23.2 MB) | 3.0 MB (11.4%) |
+
+### What the remaining 42.3 MB (x86-64) are made of
+
+From the PE headers and linker map of the x86-64 `bex.exe`, by the first engineer (24 KB smaller than the final one):
+
+- **`.text` (code): 31.34 MB (29.89 MiB, 74.2%)**. Largest crates: `gpui` (4.47 MB), `bex-preview` (1.80 MB), `zune-jpeg`
+  (0.94 MB), `bex-workbench` (0.89 MB), `bex-s3` (0.86 MB), `bex-browser` (0.75 MB), `bex-platform` (0.64 MB),
+  `hayro-interpret` (0.63 MB), `hayro-syntax` (0.53 MB), `usvg` (0.53 MB), `bex-ui` (0.49 MB), `bex-settings` (0.47 MB),
+  `harfrust` (0.47 MB), `fearless-simd` (0.46 MB), `read-fonts` (0.45 MB), `regex-automata` (0.43 MB), `bex-preview-ui`
+  (0.42 MB), `serde-json` (0.42 MB), `gpui-platform-windows` (0.42 MB), `bex-archive` (0.41 MB).
+- **`.rdata` (read-only data): 9.59 MB (9.14 MiB, 22.7%)**, of which ~4.26 MiB is Windows SEH unwind/exception metadata
+  (`$unwind`, `$ip2state`, `$cppxdata`), ~2.25 MiB is large static tables (`two-face` syntax definitions 0.96 MiB, PDF
+  CMaps/fonts and `brotli_decompressor` dictionary ~0.6+ MiB, `harfrust`/`read-fonts`/`encoding_rs`/`chardetng`/`icu`
+  tables, D3D11 precompiled DXBC shaders 65 KiB, compressed third-party notices ~60 KiB), and the rest is strings, vtables
+  and switch tables.
+- **`.pdata` (x64 unwind directory): 1.15 MB (1.09 MiB, 2.7%)**. Combined with `.rdata` unwind metadata, `panic = "unwind"`
+  accounts for ~5.6 MB of the executable.
+- **`.reloc`, `.rsrc` (icon + manifest), `.data`, `.tls`: 0.18 MB (0.4%)**.
+
+### What was changed
+
+1. **Release profile** (`Cargo.toml`, about 9.9 MB on x64): `lto = "fat"` instead of `"thin"`, `opt-level = "s"`, and 3 for the
+   99 crates that work per picture, row, pixel, byte or token. The program crates themselves are on that list, because their
+   level decides how much is inlined at the link.
+2. **GPUI without its `image` feature** (about 0.5 MB, and `third_party/exr` could go): Bex decodes pictures itself and gives GPUI
+   a `RenderImage`. The one place that let GPUI decode was the still picture of a web page; `decode_png` in
+   `crates/bex-preview-ui/src/web.rs` does that with `png`, tested with every kind of PNG.
+3. **The picture decoders are in the program once** (0.4 MB): pictures inside documents and picture files are read through the
+   same type, `WindowReader`. Its `over` reads bytes that are in memory where they are. At first they were copied into windows
+   like those of a file, which made a Word file of many photos 4% slower.
+4. **The licence notices are compressed** (0.2 MB) and unpacked on another thread when somebody opens them.
+5. **`third_party/jiff-tzdb`** (0.2 MB): only UTC. Nothing but a debug text of GPUI reads it.
+
+Taken out again: `parking_lot` 0.13 and `quick-xml` 0.42, which were to save second copies. `quick-xml` 0.42 copies the name of
+each empty element, and Word files took up to 9% longer; `parking_lot` was not in the program once after all, because
+`alacritty_terminal` keeps 0.12. Together they had saved about 0.03 MB.
+
+### How speed was compared
+
+Every session had the build of `dev` twice (`base`, `base~2`) beside the new one, in turns, first round dropped, a fresh process
+each time. The change is the median of the round-by-round ratios of processor cycles; the noise is what `base~2` differs.
+
+Change in processor cycles against `dev`, by the second engineer. The first report's numbers are used only where it says so.
+
+| Measure | x64 noise | x64 | ARM64 noise | ARM64 |
+| --- | --- | --- | --- | --- |
+| Word, 300 pages with photos (before the repair +3.7%) | +0.3% | **+0.1%** ±0.9 | +0.1% | **-0.4%** ±0.8 |
+| Word, a letter 60 times (before the repair +8.7%) | +0.8% | **-1.8%** ±2.7 | -1.6% | **-3.0%** ±4.0 |
+| PowerPoint, 60 photos | -0.1% | **+0.8%** ±1.3 | +0.5% | **+0.1%** ±1.1 |
+| Excel, 200,000 rows | -1.9% | **+0.1%** ±3.4 | -0.4% | **-0.6%** ±1.2 |
+| 33 engine tests, median | +0.8% | **+0.3%** | +0.3% | **+0.3%** |
+| 19 more: Hebrew names, sorts, storage map, big Markdown, 150 MB log, PDFs, AES zip; median | -0.2% | **-1.4%** | 0.0% | **+0.9%** |
+| Old text in Hebrew, Windows-1255 (before the repair +19 to +21%) | +3.0% | **-0.8%** ±4.3 (25 rounds) | +1.2% | **+0.4%** ±1.5 |
+| Old text in Japanese, Shift-JIS | +4.3% | **-2.2%** | -0.7% | **-4.2%** ±1.0 |
+| Terminal output | -1.2% | **-1.1%** ±1.6 | +0.4% | **-0.3%** (first report) |
+| Start until the window is there: Home | 128.5 of 128.2 ms | **128.6 ms** | 103.6 of 98.6 ms | **98.1 ms** |
+| the same, a folder of 100,000 | 143.2 of 142.3 ms | **141.7 ms** | 109.8 of 109.2 ms | **108.0 ms** |
+| the same, 30 saved tabs and 200 recent places | 136.1 of 134.2 ms | **134.2 ms** | 101.4 of 98.3 ms | **97.0 ms** |
+| Window, new tab, palette, paging, Ctrl+Tab: main thread | 0.0% | **-3.0%** | -2.9% | **-3.3%** |
+| Window, walking and holding through previews: main thread | +0.4% | **-2.8%** | +1.1% | **-2.5%** |
+| Window, scrolling previews of 8 kinds, per picture | -0.8% | **-4.3%** | 0.0% | **-5.1%** |
+| Window, Hebrew list of 100,000, paging held, per picture | -0.6% | **-3.0%** | 0.0% | **+0.9%** (6 rounds) |
+| Working set | +0.2% | **-1.1%** | +0.2% | **-1.6%** |
+| S3, list, get and put (first report) | -0.7% | **+0.3%** | -0.1% | **-2.0%** |
+| Idle for 60 s, wakes (first report) | 147 | **145** | 149 | **147** |
+
+What was looked at: 278 files (every kind of preview, odd and damaged ones) give the same text and the same pictures, byte for byte,
+in the old and the new `bex-cli`; on ARM64, 115 files in the preview pane and 35 in Quick Look look the same to the last pixel.
+
+Now and then a process runs in a slower state (9 MB more memory, 20% more time on the main thread), whatever the build. Two
+rounds say nothing, therefore: take four to six.
+
+### Put aside (costs speed or needs an owner decision)
+
+- **`opt-level = "z"` outside the hot list (~1.6 MB smaller)**: on par on ARM64, but on x64 paging took 4 to 12% longer per
+  picture. Rejected.
+- **`panic = "abort"` (~5.6 MB smaller)**: removes SEH unwind tables (`.pdata` + `.rdata` unwind metadata), but violates
+  `docs/architecture.md` section 2 (a panic in a preview or terminal parser thread would crash the whole app).
+- **Executable packers such as UPX**: slower start and frequent false positives from enterprise endpoint protection.
+- **Trimming `two-face` syntaxes (~0.96 MB) or PDF/Office/image decoders**: would drop user-visible formats or languages.
+- **Lowering `gpui`, `bex-preview`, `zune-jpeg`, `bex-s3` from `opt-level = 3` to `"s"`**: saves only ~0.55 MB and risks hot-path
+  regressions.

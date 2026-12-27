@@ -27,6 +27,7 @@ bex-storage-ui.workspace = true
 bex-terminal-ui.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
+flate2.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
@@ -52,6 +53,9 @@ windows = { workspace = true, features = [
 
 [target.'cfg(not(windows))'.dependencies]
 gpui_platform.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
 
 [dev-dependencies]
 bex-scan.workspace = true

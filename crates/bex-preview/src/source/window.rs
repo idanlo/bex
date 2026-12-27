@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use super::MemSource;
 use crate::api::{ByteSource, Cancel};
 
 /// A [`ByteSource`] as `Read + Seek + BufRead` with windows of bytes that survive seeking.
@@ -25,6 +26,8 @@ pub struct WindowReader {
     position: u64,
     /// [`GAP`], or none.
     gap: u64,
+    /// All of it, if it is in memory already: then there are no windows, and nothing is copied into one.
+    whole: Option<Arc<Vec<u8>>>,
 }
 
 struct Window {
@@ -42,6 +45,15 @@ impl Window {
 
     fn holds(&self, position: u64) -> bool {
         (self.start..self.end()).contains(&position)
+    }
+}
+
+/// What `Read` does by itself for `read_to_end`, where the reader has an own one.
+struct Plain<'a>(&'a mut WindowReader);
+
+impl Read for Plain<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
     }
 }
 
@@ -63,6 +75,18 @@ impl WindowReader {
             windows: Vec::new(),
             position: 0,
             gap: GAP,
+            whole: None,
+        }
+    }
+
+    /// The same over bytes in memory, as quick as a `Cursor`. It is not a `Cursor` so that the picture decoders are in the
+    /// program once: they are made anew for every type that they read from.
+    pub fn over(bytes: Arc<Vec<u8>>, cancel: Cancel) -> Self {
+        // Nothing asks the source: all there is to read is in `whole`.
+        let nothing = Arc::new(MemSource::new(Vec::new()));
+        Self {
+            whole: Some(bytes),
+            ..Self::new(nothing, cancel)
         }
     }
 
@@ -75,12 +99,15 @@ impl WindowReader {
 
     /// The source's length.
     pub fn len(&self) -> u64 {
-        self.source.len()
+        match &self.whole {
+            Some(bytes) => bytes.len() as u64,
+            None => self.source.len(),
+        }
     }
 
     /// Whether the source has no bytes.
     pub fn is_empty(&self) -> bool {
-        self.source.is_empty()
+        self.len() == 0
     }
 
     /// Puts the window with the position in front, if there is one.
@@ -94,6 +121,10 @@ impl WindowReader {
 
     /// What is in the window at the position, after [`find`](Self::find) or [`fill`](Self::fill).
     fn ahead(&self) -> &[u8] {
+        if let Some(bytes) = &self.whole {
+            let at = usize::try_from(self.position).ok();
+            return at.and_then(|at| bytes.get(at..)).unwrap_or_default();
+        }
         let window = self.windows.first().filter(|w| w.holds(self.position));
         window.map_or(&[], |w| &w.bytes[(self.position - w.start) as usize..])
     }
@@ -161,7 +192,7 @@ impl WindowReader {
 
 impl BufRead for WindowReader {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        if !self.find() {
+        if self.whole.is_none() && !self.find() {
             self.fill()?;
         }
         Ok(self.ahead())
@@ -177,7 +208,7 @@ impl Read for WindowReader {
         if self.cancel.is_cancelled() {
             return Err(super::for_read(super::interrupted()));
         }
-        if buf.len() >= LARGEST && !self.find() {
+        if self.whole.is_none() && buf.len() >= LARGEST && !self.find() {
             // Larger than the window would be: straight into the caller's memory.
             let read = self
                 .source
@@ -192,6 +223,22 @@ impl Read for WindowReader {
         self.consume(count);
         Ok(count)
     }
+
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(super::for_read(super::interrupted()));
+        }
+        if self.whole.is_none() {
+            return Plain(self).read_to_end(buf);
+        }
+        // In one step, and into memory of the right size.
+        let rest = self.ahead();
+        buf.try_reserve_exact(rest.len())?;
+        buf.extend_from_slice(rest);
+        let count = rest.len();
+        self.consume(count);
+        Ok(count)
+    }
 }
 
 impl Seek for WindowReader {
@@ -199,7 +246,7 @@ impl Seek for WindowReader {
         let (base, delta) = match to {
             SeekFrom::Start(offset) => (offset, 0),
             SeekFrom::Current(delta) => (self.position, delta),
-            SeekFrom::End(delta) => (self.source.len(), delta),
+            SeekFrom::End(delta) => (self.len(), delta),
         };
         self.position = base
             .checked_add_signed(delta)
@@ -274,6 +321,30 @@ mod tests {
         fn reach(&self) -> Reach {
             Reach::Local
         }
+    }
+
+    #[test]
+    fn bytes_in_memory_read_as_a_cursor_does() {
+        let bytes: Vec<u8> = (0..100_000).map(byte).collect();
+        let mut reader = WindowReader::over(Arc::new(bytes.clone()), Cancel::new());
+        assert_eq!(reader.len(), 100_000);
+        for at in [0, 99_990, 70_000, 5] {
+            look(&mut reader, at, 10);
+        }
+        assert!(reader.windows.is_empty(), "nothing is copied");
+        assert_eq!(reader.seek(SeekFrom::End(-7)).unwrap(), 99_993);
+        let mut rest = Vec::new();
+        assert_eq!(reader.read_to_end(&mut rest).unwrap(), 7);
+        assert_eq!(rest, bytes[99_993..]);
+        assert_eq!(reader.read(&mut [0; 4]).unwrap(), 0);
+        reader.seek(SeekFrom::Start(1 << 40)).unwrap();
+        assert_eq!(reader.read_to_end(&mut rest).unwrap(), 0);
+
+        let cancel = Cancel::new();
+        let mut reader = WindowReader::over(Arc::new(bytes), cancel.clone());
+        cancel.cancel();
+        assert!(reader.read(&mut [0; 4]).is_err());
+        assert!(reader.read_to_end(&mut rest).is_err());
     }
 
     #[test]

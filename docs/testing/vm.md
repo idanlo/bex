@@ -241,6 +241,12 @@ administrator helps it along. Delete `C:\dev\target\debug` or `\release` when yo
 
 ## Other gotchas
 
+- **An x64 build can end with an access violation here that an Intel or AMD PC doesn't have.** The VMs run x64 programs in
+  Windows' emulation, and there `cvtdq2pd xmm, [8 bytes]` reads 16: if the 8 bytes are the last ones before memory that isn't
+  mapped, the process ends with 0xc0000005. Bex meets it when a PDF page draws text (`fill_cached_glyph` of hayro, the last two
+  numbers of a 32-byte block): in 1 of 5 walks through a folder of mixed previews, in 0.1.6 and after it alike (27 Dec 2026).
+  `edge.ps1` in `~/.cache/bex/out/exe-size-check-kit` shows it with five bytes of machine code. An ARM64 build has no such
+  instruction. So look at the fault offset before you take a crash of an x64 build for one of Bex's, and try the ARM64 build.
 - **winget hangs.** Installing its package index never finishes (`AddPackage` blocks), so any `winget install` runs into its
   timeout. Download installers directly, as the provisioning script does.
 - Windows Update is paused until 2027-01-27, the most the Settings app allows. Re-run the Admin stage to extend it. Edge and

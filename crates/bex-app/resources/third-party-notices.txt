@@ -1,19 +1,19 @@
 THIRD-PARTY NOTICES
 
-Bex is built with the 470 pieces of software in this list: libraries, Rust's own library, grammars for
+Bex is built with the 462 pieces of software in this list: libraries, Rust's own library, grammars for
 colouring source code, fonts and tables. Each belongs to its authors and comes under its own licence. This
 file has those licences and notices, as they ask for. Where a piece offers a choice of licences, the one that
 is used here is named.
 
 GPUI, which draws the window, is in section 2, with its compiled shaders. The only fonts inside Bex are the
-substitutes for PDF files, from PDFium: see hayro-font in section 32. The letters and signs in the window are
+substitutes for PDF files, from PDFium: see hayro-font in section 31. The letters and signs in the window are
 Windows' own fonts, and the app icon was drawn for Bex.
 
 bex.exe also holds the start-up code and C library of Microsoft Visual C++, under Microsoft's terms.
 
 This file is made by tools/notices in the source of Bex, for the Windows x64 program.
 
-   1  Apache License 2.0, for 281 pieces
+   1  Apache License 2.0, for 275 pieces
    2  Apache License 2.0, for 11 pieces
    3  Apache License 2.0, for 3 pieces
    4  Apache License 2.0, for 2 pieces
@@ -28,30 +28,29 @@ This file is made by tools/notices in the source of Bex, for the Windows x64 pro
   13  BSD 2-Clause License, for 3 pieces
   14  BSD 2-Clause License, for 1 piece
   15  BSD 2-Clause License, for 1 piece
-  16  BSD 3-Clause License, for 6 pieces
+  16  BSD 3-Clause License, for 5 pieces
   17  BSD 3-Clause License, for 2 pieces
   18  BSD 3-Clause License, for 1 piece
   19  BSD 3-Clause License, for 1 piece
   20  BSD 3-Clause License, for 1 piece
-  21  BSD 3-Clause License, for 1 piece
-  22  zlib License, for 3 pieces
-  23  MIT No Attribution, for 1 piece
-  24  Unicode License v3, for 22 pieces
-  25  Unicode License v3, for 2 pieces
-  26  bzip2 License, for 1 piece
-  27  Creative Commons Zero 1.0, for 1 piece
-  28  Apache License 2.0 with LLVM Exceptions, for 2 pieces
-  29  Apache License 2.0 and MIT License and BSD 3-Clause License, for 1 piece
-  30  MIT License and BSD 3-Clause License, for 1 piece
-  31  Apache License 2.0 and MIT License, for 1 piece
-  32  Further notices
+  21  zlib License, for 3 pieces
+  22  MIT No Attribution, for 1 piece
+  23  Unicode License v3, for 22 pieces
+  24  Unicode License v3, for 2 pieces
+  25  bzip2 License, for 1 piece
+  26  Creative Commons Zero 1.0, for 1 piece
+  27  Apache License 2.0 with LLVM Exceptions, for 2 pieces
+  28  Apache License 2.0 and MIT License and BSD 3-Clause License, for 1 piece
+  29  MIT License and BSD 3-Clause License, for 1 piece
+  30  Apache License 2.0 and MIT License, for 1 piece
+  31  Further notices
 
 
 ====================================================================================================
 1. Apache License 2.0
 ====================================================================================================
 
-This text is for 281 pieces:
+This text is for 275 pieces:
 
   ab_glyph_rasterizer 0.1.10
       https://crates.io/crates/ab_glyph_rasterizer/0.1.10
@@ -126,10 +125,6 @@ This text is for 281 pieces:
       https://crates.io/crates/bit-vec/0.8.0
       Licence: Apache-2.0 OR MIT. Used here: Apache-2.0.
       Copyright (c) 2023 The Rust Project Developers
-  bit_field 0.10.4
-      https://crates.io/crates/bit_field/0.10.4
-      Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
-      Copyright (c) 2016 Philipp Oppermann
   bitflags 2.13.2
       https://crates.io/crates/bitflags/2.13.2
       Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
@@ -649,14 +644,6 @@ This text is for 281 pieces:
       Licence: BSD-3-Clause OR Apache-2.0. Used here: Apache-2.0.
       Copyright 2024 Radzivon Bartoshyk
       Copyright (c) Radzivon Bartoshyk. All rights reserved.
-  multiversion 0.8.1
-      https://crates.io/crates/multiversion/0.8.1
-      Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
-      Copyright 2019 Caleb Zulawski
-  multiversion-macros 0.8.1
-      https://crates.io/crates/multiversion-macros/0.8.1
-      Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
-      Copyright 2019 Caleb Zulawski
   multiversion_no_op 1.0.0
       https://crates.io/crates/multiversion_no_op/1.0.0
       Licence: Apache-2.0 OR MIT. Used here: Apache-2.0.
@@ -767,10 +754,6 @@ This text is for 281 pieces:
       Licence: BSD-3-Clause OR Apache-2.0. Used here: Apache-2.0.
       Copyright 2024 Radzivon Bartoshyk
       Copyright (c) Radzivon Bartoshyk. All rights reserved.
-  qoi 0.4.1
-      https://crates.io/crates/qoi/0.4.1
-      Licence: MIT/Apache-2.0. Used here: Apache-2.0.
-      Copyright (c) 2022 Ivan Smirnov
   quick-error 2.0.1
       https://crates.io/crates/quick-error/2.0.1
       Licence: MIT/Apache-2.0. Used here: Apache-2.0.
@@ -943,10 +926,6 @@ This text is for 281 pieces:
       https://crates.io/crates/tar/0.4.47
       Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
       Copyright (c) The tar-rs Project Contributors
-  target-features 0.1.6
-      https://crates.io/crates/target-features/0.1.6
-      Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
-      Copyright 2022 Caleb Zulawski
   tempfile 3.27.0
       https://crates.io/crates/tempfile/3.27.0
       Licence: MIT OR Apache-2.0. Used here: Apache-2.0.
@@ -1154,10 +1133,6 @@ This text is for 281 pieces:
       Copyright 2011 Google Inc.
   zune-core 0.5.6
       https://crates.io/crates/zune-core/0.5.6
-      Licence: MIT OR Apache-2.0 OR Zlib. Used here: Apache-2.0.
-      Copyright (c) zune-image developers
-  zune-inflate 0.2.56
-      https://crates.io/crates/zune-inflate/0.2.56
       Licence: MIT OR Apache-2.0 OR Zlib. Used here: Apache-2.0.
       Copyright (c) zune-image developers
   zune-jpeg 0.5.19
@@ -2205,9 +2180,9 @@ This text is for 121 pieces:
       Licence: Unlicense OR MIT. Used here: MIT.
       Copyright (c) 2015 Andrew Gallant
   jiff-tzdb 1.0.0
-      https://crates.io/crates/jiff-tzdb/1.0.0
+      changed by Bex, third_party/jiff-tzdb in its source; None
       Licence: Unlicense OR MIT. Used here: MIT.
-      Copyright (c) 2015 Andrew Gallant
+      It comes without a text of the licence. This is the standard text.
   jiff-tzdb-platform 1.0.0
       https://crates.io/crates/jiff-tzdb-platform/1.0.0
       Licence: Unlicense OR MIT. Used here: MIT.
@@ -2735,7 +2710,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 16. BSD 3-Clause License
 ====================================================================================================
 
-This text is for 6 pieces:
+This text is for 5 pieces:
 
   alloc-no-stdlib 2.0.4
       https://crates.io/crates/alloc-no-stdlib/2.0.4
@@ -2758,9 +2733,6 @@ This text is for 6 pieces:
       Licence: (Apache-2.0 OR MIT) AND BSD-3-Clause. Used here: Apache-2.0 AND BSD-3-Clause.
       Copyright Mozilla Foundation
       Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
-  lebe 0.5.3
-      https://crates.io/crates/lebe/0.5.3
-      Copyright (c) 2022 Contributors to the lebe Project. All rights reserved.
 
 ----------------------------------------------------------------------------------------------------
 
@@ -2839,79 +2811,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 This text is for 1 piece:
 
-  exr 1.74.3
-      https://crates.io/crates/exr/1.74.3
-      Copyright (c) Contributors to the OpenEXR Project. All rights reserved.
-      Copyright (c) Contributors to the exrs Project. All rights reserved.
-
-----------------------------------------------------------------------------------------------------
-
-# Licenses
-
-This Rust implementation of the OpenEXR image format
-and the exrs crate are not affiliated with the
-[OpenEXR project](https://www.openexr.com/) or the
-[ACADEMY SOFTWARE FOUNDATION](https://www.aswf.io/).
-
-## The OpenEXR Image Format:
-[BSD-3-Clause](https://github.com/AcademySoftwareFoundation/openexr/blob/master/LICENSE.md)
-Copyright (c) Contributors to the OpenEXR Project. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without modification, are permitted
-provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this list of conditions
-and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions
-and the following disclaimer in the documentation and/or other materials provided with the
-distribution.
-
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse
-or promote products derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
-IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
-IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
-THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-## The `exrs` Project, and independent Rust implementation of the official OpenEXR Image Format:
-Also [BSD-3-Clause](https://github.com/AcademySoftwareFoundation/openexr/blob/master/LICENSE.md)
-Copyright (c) Contributors to the exrs Project. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without modification, are permitted
-provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this list of conditions
-and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions
-and the following disclaimer in the documentation and/or other materials provided with the
-distribution.
-
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse
-or promote products derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
-IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
-IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
-THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-====================================================================================================
-19. BSD 3-Clause License
-====================================================================================================
-
-This text is for 1 piece:
-
   WebView2 loader, SDK 1.0.3800.47
       https://www.nuget.org/packages/Microsoft.Web.WebView2
       Finds the browser that draws HTML files in the preview pane. The crate webview2-com-sys brings it.
@@ -2949,7 +2848,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ====================================================================================================
-20. BSD 3-Clause License
+19. BSD 3-Clause License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -2989,7 +2888,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ====================================================================================================
-21. BSD 3-Clause License
+20. BSD 3-Clause License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -3090,7 +2989,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ====================================================================================================
-22. zlib License
+21. zlib License
 ====================================================================================================
 
 This text is for 3 pieces:
@@ -3127,7 +3026,7 @@ the following restrictions:
 
 
 ====================================================================================================
-23. MIT No Attribution
+22. MIT No Attribution
 ====================================================================================================
 
 This text is for 1 piece:
@@ -3158,7 +3057,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ====================================================================================================
-24. Unicode License v3
+23. Unicode License v3
 ====================================================================================================
 
 This text is for 22 pieces:
@@ -3279,7 +3178,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 
 ====================================================================================================
-25. Unicode License v3
+24. Unicode License v3
 ====================================================================================================
 
 This text is for 2 pieces:
@@ -3341,7 +3240,7 @@ authorization of the copyright holder.
 
 
 ====================================================================================================
-26. bzip2 License
+25. bzip2 License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -3404,7 +3303,7 @@ bzip2/libbzip2 version 1.1.0 of 6 September 2010
 
 
 ====================================================================================================
-27. Creative Commons Zero 1.0
+26. Creative Commons Zero 1.0
 ====================================================================================================
 
 This text is for 1 piece:
@@ -3539,7 +3438,7 @@ express Statement of Purpose.
 
 
 ====================================================================================================
-28. Apache License 2.0 with LLVM Exceptions
+27. Apache License 2.0 with LLVM Exceptions
 ====================================================================================================
 
 This text is for 2 pieces:
@@ -3780,7 +3679,7 @@ Software.
 
 
 ====================================================================================================
-29. Apache License 2.0 and MIT License and BSD 3-Clause License
+28. Apache License 2.0 and MIT License and BSD 3-Clause License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -4387,7 +4286,7 @@ limitations under the License.
 
 
 ====================================================================================================
-30. MIT License and BSD 3-Clause License
+29. MIT License and BSD 3-Clause License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -4463,7 +4362,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ====================================================================================================
-31. Apache License 2.0 and MIT License
+30. Apache License 2.0 and MIT License
 ====================================================================================================
 
 This text is for 1 piece:
@@ -4742,7 +4641,7 @@ Copyright notices are retained in src/* files where relevant.
 
 
 ====================================================================================================
-32. Further notices
+31. Further notices
 ====================================================================================================
 
 What parts of Bex say beside their licence, or about something that is inside them.
@@ -4785,7 +4684,6 @@ What parts of Bex say beside their licence, or about something that is inside th
   byteorder 1.5.1
   jiff 1.1.1
   jiff-core 1.1.1
-  jiff-tzdb 1.0.0
   jiff-tzdb-platform 1.0.0
   memchr 2.8.4
   same-file 1.0.6

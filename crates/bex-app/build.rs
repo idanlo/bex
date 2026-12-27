@@ -7,6 +7,7 @@ use std::{
     env,
     error::Error,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -14,12 +15,19 @@ use std::{
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=resources");
+    let resources = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("resources");
+    let out = PathBuf::from(env::var("OUT_DIR")?);
+
+    // Compress the licence text at build time (~257 KB -> ~60 KB) so it does not sit raw in .rdata.
+    let notices = fs::read(resources.join("third-party-notices.txt"))?;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&notices)?;
+    fs::write(out.join("third-party-notices.zlib"), encoder.finish()?)?;
+
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" {
         return Ok(());
     }
 
-    let resources = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("resources");
-    let out = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out.join("bex.rc"), resource_script(&resources)?)?;
 
     let compiler = resource_compiler();

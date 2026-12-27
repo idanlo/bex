@@ -34,9 +34,9 @@ bex-s3-ui = { path = "crates/bex-s3-ui" }
 # --- GPUI: one pinned commit. Do not change it (CLAUDE.md, rule 8). ---------
 # On Windows, depend on gpui_platform_windows directly: Bex embeds its own manifest, so GPUI's
 # `windows-manifest` feature stays off. gpui_platform is for macOS, where tests and quick runs happen.
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false }
 gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["d3d11"] }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["image", "font-kit", "runtime_shaders"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f389bcaee615f712d2dfcd9c6154471852d7", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 # --- Windows. Same version as GPUI uses. ---
 # One feature list for the whole workspace, on purpose. Every checkout builds into the same target folder, and
@@ -186,6 +186,9 @@ accesskit_windows = { path = "third_party/accesskit_windows" }
 hayro = { path = "third_party/hayro" }
 hayro-syntax = { path = "third_party/hayro-syntax" }
 hayro-font = { path = "third_party/hayro-font" }
+# A crate that only GPUI asks for and that Bex never reaches, without what it carries (0.2 MB of bex.exe).
+# third_party/jiff-tzdb/README.md says why that is safe, and when to look again.
+jiff-tzdb = { path = "third_party/jiff-tzdb" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -206,10 +209,131 @@ panic = "unwind"
 opt-level = 3
 debug = false
 
+# bex.exe is as small as it can be without being slower; where the two are in doubt, speed wins (27 Dec 2026: 53.7 MB
+# before, 42.3 MB since on x64; 46.3 MB before, 36.1 MB since on ARM64). Most of the program runs once per click, and
+# there nobody can tell `"s"` (small) from `3` (fast). What runs for every picture, row, pixel, byte or token is listed
+# below at 3. Where a comment has a number, that is what it cost without the group.
+#
+# **A new crate is small unless it is listed.** If it does work per item, add it, and measure: `--config` on a cargo
+# command tries a setting without changing this file, `bex-cli` runs every engine without the window, and
+# docs/testing/baseline.md, "The size of bex.exe", says how the builds were compared and what was left aside.
 [profile.release]
-opt-level = 3
-lto = "thin"
+# Not "z": 1.6 MB less and as fast on ARM64, but on x64, which people get, scrolling took 4 to 12% longer.
+opt-level = "s"
+# Looks at all crates at once, which "thin" does not: 3 MB less, and no slower. A build takes 3 to 5 minutes.
+lto = "fat"
 codegen-units = 1
 debug = false
 strip = "symbols"
 panic = "unwind"
+
+[profile.release.package]
+# The last crate of each program: its level decides how much is inlined at the link, in all crates. At "s", SVG +29%.
+bex-app.opt-level = 3
+bex-cli.opt-level = 3
+bex-bench.opt-level = 3
+# Every picture of the window. Our own UI crates are not here: at 3 they add 3 to 5 MB, and no key or scroll is faster.
+gpui.opt-level = 3
+gpui_platform_windows.opt-level = 3
+gpui_renderer_d3d11.opt-level = 3
+gpui_sum_tree.opt-level = 3
+gpui_scheduler.opt-level = 3
+taffy.opt-level = 3
+# Listing, sorting, searching, scanning. Without them a list of 100,000 takes 6 to 12% longer.
+bex-core.opt-level = 3
+bex-platform.opt-level = 3
+bex-scan.opt-level = 3
+memchr.opt-level = 3
+hashbrown.opt-level = 3
+foldhash.opt-level = 3
+# Shapes, SVG and PDF pages. Without them SVG takes 3 times as long, plans in a PDF +14%.
+resvg.opt-level = 3
+usvg.opt-level = 3
+roxmltree.opt-level = 3
+simplecss.opt-level = 3
+svgtypes.opt-level = 3
+tiny-skia.opt-level = 3
+tiny-skia-path.opt-level = 3
+kurbo.opt-level = 3
+peniko.opt-level = 3
+vello_common.opt-level = 3
+vello_cpu.opt-level = 3
+fearless_simd.opt-level = 3
+filtra.opt-level = 3
+filtra_core.opt-level = 3
+filtra_kernels.opt-level = 3
+hayro.opt-level = 3
+hayro-interpret.opt-level = 3
+hayro-syntax.opt-level = 3
+hayro-font.opt-level = 3
+hayro-cmap.opt-level = 3
+hayro-postscript.opt-level = 3
+skrifa.opt-level = 3
+read-fonts.opt-level = 3
+harfrust.opt-level = 3
+# Pictures: decoding, scaling, colours.
+image.opt-level = 3
+image-webp.opt-level = 3
+png.opt-level = 3
+fdeflate.opt-level = 3
+gif.opt-level = 3
+weezl.opt-level = 3
+tiff.opt-level = 3
+fax.opt-level = 3
+zune-core.opt-level = 3
+zune-jpeg.opt-level = 3
+hayro-ccitt.opt-level = 3
+hayro-jbig2.opt-level = 3
+hayro-jpeg2000.opt-level = 3
+pic-scale.opt-level = 3
+moxcms.opt-level = 3
+# Archives, checksums and encryption: every byte goes through these.
+bex-archive.opt-level = 3
+zip.opt-level = 3
+flate2.opt-level = 3
+zlib-rs.opt-level = 3
+"miniz_oxide@0.8.9".opt-level = 3
+"miniz_oxide@0.9.1".opt-level = 3
+crc32fast.opt-level = 3
+simd-adler32.opt-level = 3
+deflate64.opt-level = 3
+"lzma-rust2@0.26.1".opt-level = 3
+"lzma-rust2@0.27.0".opt-level = 3
+libbz2-rs-sys.opt-level = 3
+ppmd-rust.opt-level = 3
+ruzstd.opt-level = 3
+aes.opt-level = 3
+sha1.opt-level = 3
+sha2.opt-level = 3
+md-5.opt-level = 3
+"base64@0.22.1".opt-level = 3
+"base64@0.23.1".opt-level = 3
+# Text, code and documents. Without them coloured source takes 12% longer, a workbook 14 to 60%.
+bex-preview.opt-level = 3
+encoding_rs.opt-level = 3
+# Guesses how an old text file is written, letter by letter. Without it one in Hebrew (Windows-1255) takes 21% longer.
+chardetng.opt-level = 3
+simdutf8.opt-level = 3
+syntect.opt-level = 3
+bincode.opt-level = 3
+fancy-regex.opt-level = 3
+regex-automata.opt-level = 3
+aho-corasick.opt-level = 3
+bit-set.opt-level = 3
+calamine.opt-level = 3
+quick-xml.opt-level = 3
+atoi_simd.opt-level = 3
+fast-float2.opt-level = 3
+pulldown-cmark.opt-level = 3
+# The terminal: every byte of output.
+bex-term.opt-level = 3
+alacritty_terminal.opt-level = 3
+vte.opt-level = 3
+# S3. Without them listing costs 11% more processor time, and a download 15%.
+bex-s3.opt-level = 3
+ureq.opt-level = 3
+ureq-proto.opt-level = 3
+http.opt-level = 3
+httparse.opt-level = 3
+schannel.opt-level = 3
+native-tls.opt-level = 3

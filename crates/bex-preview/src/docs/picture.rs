@@ -1,11 +1,14 @@
 //! Pictures inside documents, decoded to the size they are shown at.
 
-use std::io::Cursor;
+use std::sync::Arc;
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use parking_lot::Mutex;
 
-use crate::api::{Bitmap, Cancel};
+use crate::{
+    api::{Bitmap, Cancel},
+    source::WindowReader,
+};
 
 /// No side may be longer, in pixels.
 const LONGEST: u32 = 32_000;
@@ -14,7 +17,7 @@ const LARGEST: u64 = 256 << 20;
 
 /// A picture file whose header has been read.
 pub struct Picture {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     size: (u32, u32),
     unpacked: u64,
     shrinks: bool,
@@ -23,7 +26,8 @@ pub struct Picture {
 impl Picture {
     /// `None` if we can't read it: a metafile, damaged, or larger than anybody needs.
     pub fn look(bytes: Vec<u8>) -> Option<Self> {
-        let reader = reader(&bytes)?;
+        let bytes = Arc::new(bytes);
+        let reader = reader(bytes.clone(), Cancel::new())?;
         let format = reader.format()?;
         let decoder = reader.into_decoder().ok()?;
         let (size, unpacked) = (decoder.dimensions(), decoder.total_bytes());
@@ -96,7 +100,7 @@ impl Picture {
         if cancel.is_cancelled() {
             return None;
         }
-        let mut picture = reader(&self.bytes)?.decode().ok()?;
+        let mut picture = reader(self.bytes.clone(), cancel.clone())?.decode().ok()?;
         if from != self.size {
             picture = picture.crop_imm(at.0, at.1, from.0, from.1);
         }
@@ -107,8 +111,9 @@ impl Picture {
     }
 }
 
-fn reader(bytes: &[u8]) -> Option<ImageReader<Cursor<&[u8]>>> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
+// The same type of reader as in `image::raster`: with another one, all decoders would be in the program twice (0.4 MB).
+fn reader(bytes: Arc<Vec<u8>>, cancel: Cancel) -> Option<ImageReader<WindowReader>> {
+    let mut reader = ImageReader::new(WindowReader::over(bytes, cancel))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();
@@ -160,6 +165,8 @@ fn resize(picture: &DynamicImage, w: u32, h: u32) -> DynamicImage {
 
 #[cfg(test)]
 pub mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     /// A PNG whose left half is red and whose right half is blue.
