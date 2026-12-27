@@ -96,6 +96,7 @@ fn start(folder: DataFolder) {
         std::env::current_dir().ok().as_deref(),
     );
     if let Some(before) = bex_platform::process::takes_over_from() {
+        bex_platform::process::take_front_from(before);
         // It writes its files at its end, and holds the name that says that Bex runs.
         bex_platform::process::wait_for_end(before, TAKE_OVER);
         launch.restarted = true;

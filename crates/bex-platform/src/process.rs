@@ -42,10 +42,12 @@ pub fn hold_until_first_frame(at_most: Duration) {
     *HELD.lock() = Some(Instant::now() + at_most);
 }
 
-/// Lets go what waits since [`hold_until_first_frame`].
+/// Lets go what waits since [`hold_until_first_frame`]. On the main thread.
 pub fn first_frame_is_here() {
     *HELD.lock() = None;
     LET_GO.notify_all();
+    #[cfg(windows)]
+    crate::win::process::leave_front();
 }
 
 /// Blocks while a first window is being made. Never call it on the main thread.
@@ -62,8 +64,9 @@ pub fn wait_for_first_frame() {
 const RESTARTED: &str = "--restarted=";
 
 /// Starts the `bex.exe` that is there now, for the same person and with the same environment. It waits until this process
-/// has ended. Blocks until the new one may come to the front, a second at most. Close the windows after that: only the
-/// program in front can hand on its place.
+/// has ended. Blocks until the new one is the program in front instead of this one, a second at most. Close the windows
+/// after that: with nobody in front in between, Windows gives the place to another program, and the new window opens
+/// behind that.
 pub fn start_again() -> std::io::Result<()> {
     let started = std::process::Command::new(std::env::current_exe()?)
         .arg(format!("{RESTARTED}{}", std::process::id()))
@@ -72,7 +75,7 @@ pub fn start_again() -> std::io::Result<()> {
         .stderr(std::process::Stdio::null())
         .spawn()?;
     #[cfg(windows)]
-    crate::win::process::let_come_to_front(started.id());
+    crate::win::process::hand_on_front(started.id());
     #[cfg(not(windows))]
     drop(started);
     Ok(())
@@ -82,6 +85,15 @@ pub fn start_again() -> std::io::Result<()> {
 pub fn takes_over_from() -> Option<u32> {
     let first = std::env::args_os().nth(1)?;
     first.to_str()?.strip_prefix(RESTARTED)?.parse().ok()
+}
+
+/// The new one's part of [`start_again`]: takes the place in front from that process while its windows are still there.
+/// Call it on the main thread and before [`wait_for_end`]. It lasts until [`first_frame_is_here`].
+pub fn take_front_from(id: u32) {
+    #[cfg(windows)]
+    crate::win::process::take_front_from(id);
+    #[cfg(not(windows))]
+    let _ = id;
 }
 
 /// Waits until the process with this id has ended, but not longer than `patience`. Returns at once when there is none.

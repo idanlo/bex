@@ -42,7 +42,7 @@ fn ask(mut windows: Vec<AnyWindowHandle>, start: Start, cx: &mut App) {
 
 fn leave(start: Start, cx: &mut App) {
     session::restarts(true, cx);
-    // While there are windows, this is the program in front, and the new one may come to the front too.
+    // The windows stay until the new Bex has taken the place in front.
     let started = cx.background_spawn(async move { start() });
     cx.spawn(async move |cx| {
         let started = started.await;
