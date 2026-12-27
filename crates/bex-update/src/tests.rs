@@ -547,3 +547,13 @@ fn the_tool_for_releases_and_bex_agree() {
     }
     assert!(!folder.path().join("no").exists());
 }
+
+/// Needs a server with a certificate that nobody knows, such as one that made its own: `BEX_TEST_HTTPS` is the folder there that has
+/// `bex-update.txt`. For a VM.
+#[test]
+#[ignore = "needs a server"]
+fn a_certificate_that_nobody_knows_is_no_obstacle() {
+    let address = std::env::var("BEX_TEST_HTTPS").unwrap();
+    let text = Server::new(&address).text(offer::FILE).unwrap();
+    assert!(text.starts_with(b"bex-update 1"));
+}

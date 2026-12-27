@@ -949,7 +949,9 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | Terminal | Default shell | PowerShell, then the others found | |
 | | Text size | 13 | |
 | | Warn before pasting several lines | On | |
-| About | Version, "Check for updates", "Copy diagnostic info", which says "Diagnostic info copied" until the page is left | | |
+| About | Version, "Copy diagnostic info", which says "Diagnostic info copied" until the page is left | | |
+| | Update Bex by itself, only in a build with an update address ([Updates](#updates)) | On | On: "Once a day Bex asks github.com for a newer version." Off: "Bex asks github.com only when you press the button." The name is that of its own server |
+| | The state in words, with "Check for updates", or "Restart" once a version is ready. Only in such a build | | Below, under Updates |
 | | Open-source software in Bex | "Open-source licences" opens the text in the program for text files | |
 
 A box with choices is as wide as its longest one, and at least 176. If that leaves less than 320 for the name and the sentence, the box goes below them. So no choice is ever cut off while there is room.
@@ -1070,6 +1072,36 @@ It is written when it happens, not when Bex closes. An older Bex that writes `se
 **Windows 10.** Nothing here needs Windows 11: the card is opaque, the keys on it are drawn with text and borders, and it has no icon. Not seen on Windows 10.
 
 **Tests.** `run.ps1` and `measure.ps1` start with an empty data folder, so every start there would have the card. `BEX_LAYOUT` gets the word `no-offer` for those that don't test it, and both scripts pass it unless they are told not to. With it Bex neither shows the card nor writes the mark.
+
+### Updates
+
+Only a Bex that was built with an update address updates itself ([updates.md](../updates.md)). In every other one there is no card, no line in Settings and no connection.
+
+**The card.** Once the new version is in place, the card along the bottom says so in one line: "Bex 0.1.8 is ready. Restart to update." · "Restart" · "Not now". It is the card of the first start with the same place and manners, but without keys and without a second text. It comes in the window that was used last. While the card about Win+E is there, it waits until that one is answered. It never takes the keyboard.
+
+- "Not now", Close or ignoring it: the next start of Bex is the new version anyway. The card doesn't come again for the same version.
+- "Restart" asks first whatever closing the windows would ask, in every window: "Restart Bex?", with what the busy tabs do, "Restart" · "Cancel"; and "2 operations are still running.", "Cancel them and restart" · "Cancel". One "Cancel" and nothing has happened. Then all windows close and come back with the same tabs, also when "Reopen tabs from last time" is off.
+- If Windows doesn't start the new one, the windows stay, and the status bar says for 8 seconds: "Bex couldn't start again. Close it and open it yourself."
+- Nothing else is ever said by itself: no box, no line in the status bar, nothing when it fails.
+
+**In Settings, About.** The line changes by itself while the page is open:
+
+| State | Line, and below it |
+| --- | --- |
+| Nobody has asked yet | "Not checked for updates yet" |
+| Under way | "Looking for a newer version…", then "Getting Bex 0.1.8…" |
+| Nothing newer | "This is the newest version" |
+| In place | "Bex 0.1.8 is ready. Restart to update.", with "Restart" instead of "Check for updates" |
+| In a temporary folder | "Bex can't update itself here", "It runs from a temporary folder. Copy bex.exe to a folder on this PC and start it there." |
+| No right to change it | "Bex can't update itself here", "You may not change the folder that bex.exe is in." |
+| No answer, or no such file | "github.com can't be reached, or has no update", "Nothing was changed." |
+| Signature wrong | "What github.com offers isn't signed for this Bex", "Nothing was changed." |
+| Size or hash wrong | "Bex 0.1.8 didn't arrive as it was signed", "Nothing was changed." |
+| It didn't say its version | "Bex 0.1.8 doesn't start on this PC", "Nothing was changed." It is tried again only by the button, or when there is another one |
+| No exe for this processor | "Bex 0.1.8 isn't there for this kind of processor", "Nothing was changed." |
+| Something else | "The update didn't work", "Nothing was changed. Bex's log says why." |
+
+Turning the switch on asks at once.
 
 ## 19. Status bar
 
@@ -1237,6 +1269,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `offer.wine.on` | "Open Bex with Win+E". Description: the second text, then "Alt+E" | `Button` | Button |
 | `offer.wine.undo`, `.retry`, `.show` | "Undo", "Try again", "Show bex.exe". Description: the second text | `Button` | Button |
 | `offer.close` | "Not now" or "Close". Description of "Close": the first line and the second text | `Button` | Button |
+| `offer.update`, `offer.update.restart` | "Bex 0.1.8 is ready. Restart to update.", "Restart" | `Label`, `Button` | Text, Button |
 | `status.offer` | "You can open Bex with Win+E later: Settings, Startup." | `Label` | Text |
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
@@ -1301,6 +1334,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore`, `.wine` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |
+| `settings.updates` | "Update Bex by itself" | `Switch`, toggled | Button |
+| `settings.checkforupdates`, `.restart` | "Check for updates", "Restart": one or the other | `Button` | Button |
 | `settings.copydiagnostics`, `.licences` | "Copy diagnostic info" or "Diagnostic info copied", "Open-source licences" | `Button` | Button |
 
 Notes for building it:
@@ -1343,4 +1378,4 @@ Beyond names:
 - Whoever saw the boxes is not asked by [the card at the first start](#the-card-at-the-first-start), whatever was chosen. After an installation without a window the card does come, unless Win+E was named.
 - A copy of Bex that had a switch before loses it to the installed one when the box is ticked. The person can delete that copy then.
 
-**Uninstalling.** From "Installed apps" in Windows. "Uninstall Bex", "Win+E and folders open again what they opened before Bex.", "Your settings, tabs and pins stay on this PC, in C:\Users\Dana\AppData\Local\Bex.", "Uninstall" · "Cancel". While Bex runs it asks as above. When Windows refuses to give the two back, everything stays: "Bex stays installed: Win+E and folders could not be given back to what opened them before. This may be locked by your company." When somebody deleted `bex.exe` by hand while a switch was on: "bex.exe is missing, and Windows still opens it. Install Bex again, then uninstall it."
+**Uninstalling.** From "Installed apps" in Windows. "Uninstall Bex", "Win+E and folders open again what they opened before Bex.", "Your settings, tabs and pins stay on this PC, in C:\Users\Dana\AppData\Local\Bex.", "Uninstall" · "Cancel". While Bex runs it asks as above, also when it runs from the `bex.exe` before an update. When Windows refuses to give the two back, everything stays: "Bex stays installed: Win+E and folders could not be given back to what opened them before. This may be locked by your company." When somebody deleted `bex.exe` by hand while a switch was on: "bex.exe is missing, and Windows still opens it. Install Bex again, then uninstall it."

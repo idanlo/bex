@@ -348,11 +348,30 @@ measurement of the waits are in
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
 
+### Updates
+
+What Bex does depends on how your copy was built, and **Settings, About** tells you:
+
+- **It has no line about updates:** this Bex never looks for a newer version. Download the new `bex.exe` yourself and put it
+  in the place of the old one while Bex is closed, or run the newer `BexSetup.exe`.
+- **It has "Update Bex by itself":** this Bex asks one server for a newer version, a few seconds after it starts and then
+  once a day, and the line names that server. A Bex from this page asks `github.com`, which hands out its files from
+  `githubusercontent.com`. A Bex from your company asks a server inside the company, and nobody else. The request says which
+  version of Bex asks and for which kind of processor, and nothing about you. **The switch turns it off.**
+
+A newer version is taken only if it is signed with the key that your Bex was built with. It is put beside the old one,
+checked and tried, and then takes its place. Bex says so in one line with a "Restart" button that brings your tabs back; if you
+ignore it, the next start is the new version. If you may not change the folder that `bex.exe` is in, nothing happens. For
+a moment there is a `bex.exe.old` beside it, which a later start deletes.
+
+For a company: how to build such a Bex, sign a version and put it on a web server of your own is in
+[`docs/updates.md`](docs/updates.md).
+
 **Removing it.** If you used the installer, uninstall Bex from "Installed apps" in Windows' Settings: it gives Win+E
 and folders back to what opened them before, and only then removes the program. If Windows refuses that, it removes
 nothing and says so. Without the installer: if you turned on "Open Bex with Win+E" or "Open folders from other apps in
 Bex", turn them off under Settings, Startup first, or Win+E stops working and other apps can't open folders.
-Then close Bex, and delete `bex.exe`. Either way these stay until you delete them:
+Then close Bex, and delete `bex.exe`, and `bex.exe.old` if there is one. Either way these stay until you delete them:
 
 - the folder `%LOCALAPPDATA%\Bex`
 - the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3
@@ -362,7 +381,8 @@ Then close Bex, and delete `bex.exe`. Either way these stay until you delete the
 ## No internet
 
 Bex is made for PCs without an internet connection. The rule is simple: **Bex opens no connection that you did not ask
-for,** with one exception, described next. No update check, no usage data, no crash upload, nothing downloaded at the
+for,** with one exception, described next, and a second one for a Bex that was built to update itself: see
+[Updates](#updates). No usage data, no crash upload, nothing downloaded at the
 first start. All other traffic is to the file shares and S3 servers you name yourself. Previews of web pages load
 nothing from the network either.
 

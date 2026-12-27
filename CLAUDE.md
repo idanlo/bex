@@ -18,6 +18,7 @@ does not start there at all.
 | [`docs/design/design-language.md`](docs/design/design-language.md), [`docs/design/mockups/`](docs/design/mockups) | Look and motion. Each screen has a `.dark.png` and `.light.png` |
 | [`docs/research/`](docs/research) | Measured findings and tested code: `gpui.md`, `windows-shell.md`, `engines.md`, `preview.md`, `terminal-s3.md`, `first-start-warning.md` (Windows' question at the start, and signing) |
 | [`docs/testing/vm.md`](docs/testing/vm.md), [`docs/testing/seed-corpus.md`](docs/testing/seed-corpus.md) | Driving the Windows VMs, and the test files on them |
+| [`docs/updates.md`](docs/updates.md) | How a Bex with an update address updates itself, the format of the signed file, and the steps of such a release |
 | [`docs/building-on-the-foundation.md`](docs/building-on-the-foundation.md), [`docs/testing/baseline.md`](docs/testing/baseline.md) | How the parts are wired, with code that compiles; and what start-up, idle and memory measured (`tools/vm/measure.ps1`) |
 
 Read the sections that cover your task before writing code. The research already answers most "how do I do X in GPUI
@@ -45,7 +46,12 @@ or Win32" questions with code that ran.
    services, region discovery, other certificate or font fetches of our own). The only network traffic is to the file shares
    and S3 endpoints the user named, and, when an S3 server leaves out its issuer's certificate, one plain http request for
    each such certificate, to the address that the certificate names for it (decided by the owner on 24 Dec 2026, so that S3 works with
-   nothing to set up; Settings switches it off). Everything Bex needs is inside the exe or already part of Windows (10 22H2 and 11).
+   nothing to set up; Settings switches it off). A second exception, also the owner's (27 Dec 2026): a Bex that was **built with an update address**
+   asks that one server once a day for a newer version and downloads it, and Settings switches it off. The GitHub build asks this repository's
+   releases on `github.com`, which hands out its files from `*.githubusercontent.com`; a company build asks one server inside the
+   company, and never follows it to another host. **A build without an address, which is every build of `tools/build-win` unless it is told
+   otherwise, asks nobody**, and has nothing of it in Settings. A company's address is never written into this repo, a commit, a test or a doc
+   ([`docs/updates.md`](docs/updates.md)). Everything Bex needs is inside the exe or already part of Windows (10 22H2 and 11).
 10. **On the Mac, end only a process that you started yourself.** Never `pkill` or `killall`, and never `kill` a
     parent id that you looked up: a command you start is a child of the program that runs you and every other
     engineer. On 25 Dec 2026 one `kill` of the parent of a hanging test ended that program, and with it the work of
@@ -178,6 +184,7 @@ cargo check -p <crate> --target aarch64-pc-windows-msvc     the Windows code mus
 tools/build-win [--release] [-p bex-cli]   cross-build and stage to ~/.cache/bex/out/<stage>/  (use this for any .exe).
                                            Without -p it stages bex.exe and bex-cli.exe. Every call first removes
                                            the stage's .exe files: a call with -p bex-cli after it leaves no bex.exe
+                                           --updates-from <file> makes one that updates itself (docs/updates.md)
 tools/vm/lane acquire --owner <you>        take a test VM: prints LANE=<n> VM=<id>
 tools/vm/lane release <n> --owner <you>    give it back, always, also after a failure of your work. If `acquire`
                                            itself failed you hold nothing: do not release, do not touch a VM
