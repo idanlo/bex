@@ -40,6 +40,8 @@ struct Session {
     /// Of the windows that are there already when Bex starts, those that are still to be opened. They must not be
     /// forgotten when the first one is written down.
     waiting: Vec<WindowState>,
+    /// Bex starts again. What is written down now is what comes back, whichever window closes first.
+    restarts: bool,
 }
 
 impl Global for Session {}
@@ -48,7 +50,7 @@ impl Global for Session {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Session::default());
     cx.on_window_closed(|cx, id| {
-        if !cx.has_global::<Session>() {
+        if !cx.has_global::<Session>() || cx.global::<Session>().restarts {
             return;
         }
         let session = cx.global_mut::<Session>();
@@ -129,7 +131,8 @@ fn visited(workbench: &Workbench, cx: &mut App) {
 
 /// Something about a window is different. Writes all of them down in a moment.
 fn changed(cx: &mut App) {
-    if cx.global::<Session>().saving.is_some() {
+    let session = cx.global::<Session>();
+    if session.saving.is_some() || session.restarts {
         return;
     }
     let saving = cx.spawn(async move |cx: &mut AsyncApp| {
@@ -157,6 +160,20 @@ fn take_all(cx: &mut App) {
             set(id, state, cx);
         }
     }
+}
+
+/// Writes everything down as it is, for the Bex that comes next. With `false` this one goes on after all.
+pub(crate) fn restarts(restarts: bool, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if restarts {
+        take_all(cx);
+        write_down(cx);
+    }
+    let session = cx.global_mut::<Session>();
+    session.saving = None;
+    session.restarts = restarts;
 }
 
 fn take(window: &Window, cx: &App) -> Option<WindowState> {
@@ -301,6 +318,9 @@ pub struct LaunchRequest {
     pub exact: bool,
     /// A tab for the folder was opened a moment ago, and the file is to be selected there.
     pub select: bool,
+    /// Bex takes over from itself, after an update: the tabs come back whatever Settings say. Never sent to another Bex.
+    #[serde(skip)]
+    pub restarted: bool,
 }
 
 impl LaunchRequest {
@@ -320,6 +340,7 @@ impl LaunchRequest {
             folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
             exact,
             select: false,
+            restarted: false,
         }
     }
 
@@ -330,6 +351,7 @@ impl LaunchRequest {
             folder: None,
             exact: true,
             select: true,
+            restarted: false,
         }
     }
 
@@ -354,7 +376,7 @@ pub fn open_session(
     cx: &mut App,
 ) -> Task<anyhow::Result<gpui::WindowHandle<Workbench>>> {
     let state = AppState::get(cx);
-    let with_tabs = AppSettings::get(cx).reopen_tabs;
+    let with_tabs = launch.restarted || AppSettings::get(cx).reopen_tabs;
     let screens: Vec<_> = cx
         .displays()
         .iter()
@@ -526,6 +548,17 @@ pub(crate) fn open_in_last_window(tabs: &[TabRequest], select: bool, cx: &mut Ap
         Some(())
     });
     matches!(opened, Ok(Some(())))
+}
+
+/// The workbench of the window that was used last.
+pub(crate) fn last_workbench(cx: &mut App) -> Option<Entity<Workbench>> {
+    let last = last_in_front(cx);
+    last.and_then(|window| {
+        window
+            .update(cx, |_, window, cx| Workbench::of(window, cx))
+            .ok()?
+    })
+    .or_else(|| Workbench::all(cx).pop())
 }
 
 /// Brings the window that was used last to the front, with the keyboard in it.

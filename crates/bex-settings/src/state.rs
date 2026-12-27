@@ -52,6 +52,8 @@ pub struct State {
     /// Commands that were run from the command palette, by id, the latest first. Add with
     /// [`command_used`](Self::command_used).
     pub recent_commands: Vec<String>,
+    /// The SHA-256 of a new `bex.exe` that didn't start on this PC. It isn't fetched again by itself.
+    pub failed_update: Option<String>,
 }
 
 impl Document for State {

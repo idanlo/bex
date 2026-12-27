@@ -748,6 +748,22 @@ fn closing_can_wait_for_what_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_restart_asks_about_what_runs_also_with_another_window(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let running = fixture.run_for_long();
+    let other = |cx: &mut App| open_window(WindowRequest::default(), cx);
+    fixture.cx.update(|_, cx| other(cx)).detach();
+    fixture.settle();
+    assert_eq!(fixture.cx.windows().len(), 2);
+    fixture.cx.update(|_, cx| bex_workbench::restart(cx));
+    fixture.settle();
+    assert!(fixture.shown("dialog.closewindow"));
+    fixture.keys("escape");
+    assert_eq!(fixture.cx.windows().len(), 2);
+    drop(running);
+}
+
+#[gpui::test]
 fn closing_can_cancel_what_runs(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx);
     let _running = fixture.run_for_long();

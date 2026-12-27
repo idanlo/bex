@@ -45,6 +45,9 @@ use super::{render::PATIENCE, win};
 use crate::api::{Bitmap, ByteSource, Cancel, Fail, Part, Reach};
 
 /// The argument that makes a process of Bex the helper.
+///
+/// After an update (`bex-update`) a Bex that still runs starts the new `bex.exe` with it, since that has the name now. So a
+/// change to what the two say to each other needs another argument, and the process has to end for this one.
 const FLAG: &str = "--pdf-helper";
 /// What the process may hold. A page of a real file took up to 350 MB, and Windows doesn't say how much it needs.
 const MEMORY: usize = 1 << 30;

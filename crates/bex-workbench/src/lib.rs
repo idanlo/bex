@@ -175,6 +175,7 @@ mod offer;
 mod overlay;
 mod palette;
 mod registry;
+mod restart;
 mod saved;
 mod session;
 mod settings_page;
@@ -197,7 +198,7 @@ pub use layout::ShellLayout;
 pub use navigation_pane::{NavNode, NavSection, place_name};
 pub use offer::{
     Offer, init_offer, look as look_for_offer, look_again as look_for_offer_again, no_more_offers,
-    offer_late,
+    offer_late, offer_update,
 };
 pub use overlay::{
     Dialog, DialogAnswer, LazyEntries, Menu, MenuEntry, MenuItem, MenuItemKind, MenuOptions,
@@ -212,6 +213,7 @@ pub use registry::{
     register_new_tab_entries, register_pinned_places, register_preview, register_status_item,
     register_tab_kind, set_default_tab, take_dropped_paths,
 };
+pub use restart::restart;
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
 pub use session::{LaunchRequest, open_launched, open_session, show_last_window};
 pub use settings_page::{

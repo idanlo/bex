@@ -373,3 +373,144 @@ fn the_card_and_the_switch_in_settings_agree(cx: &mut TestAppContext) {
     assert!(!fixture.shown("offer"), "the switch was an answer");
     bex_platform::win_e::turn_off().unwrap();
 }
+
+// The news of an update, on the same card
+
+fn update_is_ready(fixture: &mut Fixture) {
+    let version = "0.1.8".to_owned();
+    fixture.cx.update(|_, cx| crate::offer_update(version, cx));
+    fixture.settle();
+}
+
+#[gpui::test]
+fn an_update_is_said_in_one_line_and_not_twice(cx: &mut TestAppContext) {
+    // Also where the card of the first start is switched off.
+    let mut fixture = start(Offer::Off, &["a"], cx);
+    update_is_ready(&mut fixture);
+    assert_eq!(
+        fixture.name_of("offer.update"),
+        "Bex 0.1.8 is ready. Restart to update."
+    );
+    assert_eq!(fixture.name_of("offer.update.restart"), "Restart");
+    assert_eq!(fixture.name_of("offer.close"), "Not now");
+    assert!(!fixture.shown("offer.wine.text"));
+    assert_eq!(fixture.pane(), Some(Pane::Content), "the keyboard stays");
+    fixture.keys("alt-e");
+    // Win+E is something else, whatever is done with it.
+    fixture
+        .cx
+        .update(|_, cx| crate::offer::answered_in_settings(cx));
+    fixture.settle();
+    assert!(fixture.shown("offer.update"));
+    let mark = fixture.mark();
+    fixture.click("offer.close");
+    assert!(!fixture.shown("offer"));
+    assert_eq!(fixture.mark(), mark);
+}
+
+#[gpui::test]
+fn an_update_waits_until_win_e_is_answered(cx: &mut TestAppContext) {
+    let mut fixture = start(asks(), &["a"], cx);
+    update_is_ready(&mut fixture);
+    assert!(fixture.shown("offer.wine") && !fixture.shown("offer.update"));
+    fixture.click("offer.close");
+    assert!(fixture.shown("offer.update"));
+    // And the other way round, Win+E waits for the next start or for its turn.
+    fixture.cx.update(|_, cx| offer_late(asks(), cx));
+    fixture.settle();
+    assert!(fixture.shown("offer.update") && !fixture.shown("offer.wine"));
+}
+
+/// How often the new Bex was started, by all tests of this thread.
+fn started() -> usize {
+    STARTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn starts() -> std::io::Result<()> {
+    STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn does_not_start() -> std::io::Result<()> {
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+fn restart(fixture: &mut Fixture, start: fn() -> std::io::Result<()>) {
+    fixture
+        .cx
+        .update(|_, cx| crate::restart::restart_with(start, cx));
+    fixture.settle();
+}
+
+fn tabs_written(app: &TestAppContext) -> Vec<usize> {
+    app.update(|cx| {
+        let state = AppState::get(cx);
+        assert!(state.closed_tabs.is_empty(), "nobody closed a tab");
+        state
+            .windows
+            .iter()
+            .map(|window| window.tabs.len())
+            .collect()
+    })
+}
+
+/// One test, because it counts the starts.
+#[gpui::test]
+fn a_restart_asks_everybody_and_keeps_all_tabs(cx: &mut TestAppContext) {
+    let mut fixture = start(Offer::Nothing, &["a", "busy"], cx);
+    let tab = TabRequest::with_state(KIND, json!("b"));
+    let request = WindowRequest {
+        tabs: vec![tab],
+        ..WindowRequest::default()
+    };
+    fixture.cx.update(|_, cx| open_window(request, cx)).detach();
+    fixture.cx.run_until_parked();
+    let app: TestAppContext = (*fixture.cx).clone();
+    let windows = || app.update(|cx| cx.windows().len());
+    assert_eq!(windows(), 2);
+    // The usual helpers rest while there is another window.
+    let draw = |fixture: &mut Fixture| {
+        for _ in 0..40 {
+            app.run_until_parked();
+            fixture.cx.platform_window().simulate_scheduled_frame();
+            let clock = fixture.cx.scheduler();
+            clock.advance_clock(Duration::from_millis(16));
+        }
+    };
+
+    // "Cancel", and nothing has happened.
+    restart(&mut fixture, starts);
+    draw(&mut fixture);
+    assert!(fixture.shown("dialog.closewindow"));
+    fixture.keys("escape");
+    draw(&mut fixture);
+    assert!(!fixture.shown("dialog.closewindow"));
+    assert_eq!((windows(), started()), (2, 0));
+    let workbench = fixture.workbench.clone();
+    assert!(!workbench.read_with(&fixture.cx, |workbench, _| workbench.is_restarting()));
+
+    restart(&mut fixture, starts);
+    draw(&mut fixture);
+    let position = fixture.center("dialog.primary");
+    fixture.cx.simulate_click(position, Modifiers::none());
+    app.run_until_parked();
+    assert_eq!((windows(), started()), (0, 1));
+    assert_eq!(tabs_written(&app).iter().sum::<usize>(), 3);
+}
+
+#[gpui::test]
+fn a_new_bex_that_cannot_be_started_leaves_this_one(cx: &mut TestAppContext) {
+    let mut fixture = start(Offer::Nothing, &["a"], cx);
+    restart(&mut fixture, does_not_start);
+    assert!(fixture.window_exists());
+    assert_eq!(
+        fixture.name_of("status.offer"),
+        "Bex couldn\u{2019}t start again. Close it and open it yourself."
+    );
+    // The windows are followed again.
+    fixture.keys("ctrl-t");
+    fixture.wait(Duration::from_secs(1));
+    let app: TestAppContext = (*fixture.cx).clone();
+    assert_eq!(tabs_written(&app), [2]);
+}

@@ -141,7 +141,12 @@ struct Closing {
     question: Option<(OverlayId, Option<EntityId>)>,
     /// The other tabs that this question speaks of.
     answered_with_it: Vec<EntityId>,
+    /// Bex starts again: when nobody objects, the window stays, and this goes on with the next one.
+    then: Option<Agreed>,
 }
+
+/// What happens once everybody in a window agrees that Bex starts again.
+pub(crate) type Agreed = Box<dyn FnOnce(&mut App)>;
 
 /// Something that may have a question before it closes.
 enum CloseStep {
@@ -829,6 +834,43 @@ impl Workbench {
         Self::close_in_steps(this, steps, whole_window, by_window, window, cx);
     }
 
+    /// Asks in this window what closing it would ask, and closes nothing. `then` is called when nobody objects.
+    /// `guards`: also what is asked for the last window.
+    pub(crate) fn ask_before_restart(
+        this: &Entity<Self>,
+        guards: bool,
+        then: Agreed,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if this.read(cx).is_asking(cx) {
+            return;
+        }
+        let mut steps: VecDeque<_> = (this.read(cx).tabs())
+            .map(|tab| CloseStep::Tab(tab.entity_id()))
+            .collect();
+        if guards {
+            steps.extend(guard_steps(cx));
+        }
+        this.update(cx, |workbench, _| {
+            workbench.closing = Some(Closing {
+                steps,
+                window: true,
+                by_window: true,
+                question: None,
+                answered_with_it: Vec::new(),
+                then: Some(then),
+            });
+        });
+        Self::continue_close(&this.downgrade(), window, cx);
+    }
+
+    /// For a question of [`crate::register_close_guard`]: all of Bex is about to end and to start again, and not only this
+    /// window.
+    pub fn is_restarting(&self) -> bool {
+        (self.closing.as_ref()).is_some_and(|closing| closing.then.is_some())
+    }
+
     fn close_in_steps(
         this: &WeakEntity<Self>,
         steps: VecDeque<CloseStep>,
@@ -844,6 +886,7 @@ impl Workbench {
                 by_window,
                 question: None,
                 answered_with_it: Vec::new(),
+                then: None,
             });
         })
         .ok();
@@ -867,8 +910,10 @@ impl Workbench {
                 return;
             };
             let Some(step) = step else {
-                workbench.update(cx, |workbench, _| workbench.closing = None);
-                if whole_window {
+                let closing = workbench.update(cx, |workbench, _| workbench.closing.take());
+                if let Some(then) = closing.and_then(|closing| closing.then) {
+                    cx.defer(then);
+                } else if whole_window {
                     session::closing(window, cx);
                     window.remove_window();
                 }
@@ -950,6 +995,10 @@ impl Workbench {
                     if by_window {
                         dialog = dialog.id("closewindow");
                     }
+                    if workbench.read(cx).is_restarting() {
+                        // It may be behind the one where somebody pressed "Restart".
+                        window.activate_window();
+                    }
                     let question = show_dialog(dialog, window, cx);
                     workbench.update(cx, |workbench, _| {
                         if let Some(closing) = &mut workbench.closing {
@@ -1010,10 +1059,15 @@ impl Workbench {
             1 => message.push_str(" 1 more tab is busy."),
             more => message.push_str(&format!(" {more} more tabs are busy.")),
         }
+        let (title, confirm) = if this.read(cx).is_restarting() {
+            ("Restart Bex?", "Restart")
+        } else {
+            ("Close this window?", "Close window")
+        };
         CloseDecision::Ask {
-            title: "Close this window?".into(),
+            title: title.into(),
             message: message.into(),
-            confirm: "Close window".into(),
+            confirm: confirm.into(),
         }
     }
 
@@ -1448,6 +1502,10 @@ impl Workbench {
 
     /// Something to offer that wasn't known when the window was opened.
     pub(crate) fn offer_late(&mut self, case: Case, cx: &mut Context<Self>) {
+        // Win+E is offered again at the next start.
+        if !case.is_update() && self.waiting_offer.as_ref().is_some_and(Case::is_update) {
+            return;
+        }
         self.waiting_offer = Some(case);
         cx.notify();
     }
@@ -1461,7 +1519,15 @@ impl Workbench {
         if is_busy {
             return;
         }
-        let Some(case) = self.waiting_offer.take() else {
+        let shown = self.offer.as_ref().map(|offer| offer.card.read(cx));
+        let about_update = shown.map(OfferCard::is_update);
+        // What is about Win+E may take the place of its own kind only, and the news of an update waits for its turn.
+        let Some(case) =
+            (self.waiting_offer).take_if(|case| match (about_update, case.is_update()) {
+                (None, _) => true,
+                (Some(shown), waits) => shown == waits,
+            })
+        else {
             return;
         };
         self.offer = Some(Self::new_offer(case, true, window, cx));
@@ -1499,6 +1565,7 @@ impl Workbench {
                     self.open_location(folder, Some(name), OpenIn::NewTab, window, cx);
                 }
             }
+            OfferEvent::Restart => crate::restart(cx),
             OfferEvent::Closed(then) => {
                 let had_keyboard = self.focused_pane(window, cx) == Some(Pane::Offer);
                 self.drop_offer(cx);
@@ -1523,10 +1590,23 @@ impl Workbench {
     /// Takes the card away. Whoever does that sees to the keyboard: when it was in the card, `on_focus_lost` of the
     /// window brings it to the list.
     pub(crate) fn drop_offer(&mut self, cx: &mut Context<Self>) {
-        self.waiting_offer = None;
+        self.waiting_offer.take_if(|case| !case.is_update());
         if self.offer.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// The same for a card about Win+E only.
+    pub(crate) fn drop_win_e_offer(&mut self, cx: &mut Context<Self>) {
+        let is_update = |offer: &Offer| offer.card.read(cx).is_update();
+        if !self.offer.as_ref().is_some_and(is_update) {
+            self.drop_offer(cx);
+        }
+    }
+
+    /// Says something in the status bar for a moment.
+    pub(crate) fn say(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        (self.status_bar).update(cx, |bar, cx| bar.say_about_offer(text, cx));
     }
 
     /// The person goes on after a yes. What is on the screen changes anyway, so the card goes with it.

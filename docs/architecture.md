@@ -83,7 +83,7 @@ Three rules follow from the table, and they apply to every crate:
 | Network drives | First-class in version 1: mapped drives and `\\server\share` paths list, copy and preview without ever freezing the window, a copy survives a dropped connection, and one rule (`Caps::remote` plus a setting) decides what may be read unasked | The user works on network drives every day. Tested between two VMs over SMB, with the serving VM paused to play a dead server |
 | SFTP, FTP | Not in version 1. `Backend` and `Location` leave room for another scheme | Asked on 24 December; the answer named network drives only |
 | Two folders side by side | Later | The user: "not critical for the first version" |
-| No internet | Bex opens no connection the user did not ask for: no update check, telemetry or crash upload, nothing downloaded at run time or first start, no cloud lookups. The only traffic is to file shares and S3 endpoints the user named; HTML previews load nothing from the network | The user's PCs are on a company network with no internet (their definition of done, 24 December). Checked before a build is handed over by running it with outbound connections logged |
+| No internet | Bex opens no connection the user did not ask for: no update check, telemetry or crash upload, nothing downloaded at run time or first start, no cloud lookups. The only traffic is to file shares and S3 endpoints the user named; HTML previews load nothing from the network. The exceptions are in CLAUDE.md, rule 9: a missing certificate of an issuer, and a build that was given an update address, which asks that one server ([`updates.md`](updates.md)) | The user's PCs are on a company network with no internet (their definition of done, 24 December). Checked before a build is handed over by running it with outbound connections logged |
 | How it ships | One `bex.exe` for x86-64 that runs from any folder with nothing to install. `BexSetup.exe` holds the same file, for those who want an installer (section 9) | The user's definition of done, 24 December: "ideally a standalone exe but an installer is fine", and it must "just work" on a PC with no internet |
 
 ## 3. Crates
@@ -98,6 +98,7 @@ crates/
   bex-scan         Storage scan, size tree, treemap layout, search below a folder.
   bex-preview      Preview providers and the preview pipeline. Produces pixels and text, not GPUI elements.
   bex-term         Terminal sessions: PTY, emulator, grid snapshots. No GPUI.
+  bex-update       Updating: the signed file on the server, the download, and the swap of bex.exe (updates.md).
   bex-settings     Settings, window and tab state, per-folder view state, pins. The data folder.
   bex-ui           Theme tokens and controls: button, text field, scrollbar, menu, dialog, tooltip, splitter, ...
   bex-workbench    The window: title bar, tabs (top or side), navigation row, command bar, navigation pane,
@@ -126,7 +127,7 @@ Rules:
   in the report as a request, with the smallest patch that would do, unless the task says otherwise.
 - **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D, DirectWrite, Windows' PDF
   renderer and media properties in `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`, the proxy setting
-  (WinHTTP) in `bex-s3`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider. The benchmark
+  (WinHTTP) in `bex-s3`, the check of a signature (BCrypt) in `bex-update`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider. The benchmark
   kit, which has to stand outside of Bex, has its own in `bex-bench/src/win`.
   `unsafe` appears nowhere else, and every `unsafe` block says in a comment why it is sound.
 - **Everything compiles on macOS.** Windows-only code is behind `cfg(windows)` with a fallback that works well enough
@@ -363,6 +364,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-spelling` | How the disk writes the folders above a path that was typed, asked while the folder opens already. One per drive or share, and only the latest question counts | 5 s at most, then as `bex-model` |
 | `bex-run` | Finding and starting a program typed into the address bar, one per start | Until it has started, or the question of Windows is answered |
 | `bex-instance` | Waits for other starts of Bex on a named pipe | Always. No processor time while it waits |
+| `bex-update` | Only in a build with an update address: deletes the old `bex.exe`, and looks for a newer one 10 s after the first window and once a day | For the look |
 | `bex-settings`, `bex-log` | Writing the files of section 8 | Same as `bex-model` |
 | `bex-early` | The empty window that is on the screen before GPUI can draw (`crates/bex-app/src/early_window.rs`) | Until the first real window is shown, 10 s at most |
 | `bex-events` | Platform: drives, network, colours and file types that change | While somebody listens |
@@ -429,6 +431,7 @@ tools/clippy --workspace --target aarch64-pc-windows-msvc    the same for the Wi
 cargo test --workspace                   tests on the Mac (pure logic and GPUI's headless test window)
 tools/build-win [--release] [--x64]      build bex.exe and bex-cli.exe, staged to ~/.cache/bex/out/<stage>/
 tools/build-installer <bex.exe>          make BexSetup.exe from it
+tools/sign-update sign | new-key         make the files that a Bex with an update address takes its updates from (updates.md)
 tools/check-imports <exe>                whether Windows 10 has every function the exe needs to start. The build runs it
 tools/notices                            write the licences of what is in bex.exe again, after `Cargo.lock` changed
 tools/vm/lane acquire | release <n>      exclusive use of one test VM
@@ -442,7 +445,9 @@ PC should look at, is in [`testing/windows-10.md`](testing/windows-10.md).
 
 **What `bex.exe` understands.** A path opens that folder, or the folder of that file with the file selected, in a new tab of the window that was used last. `--gallery` shows the
 controls. `--from-windows` before a path is what Windows' registry has: the program that opens the folder may then also say which
-file to select. For an installer, without a window:
+file to select. `--version` writes the version to the standard output and ends with 0, without a window: an older Bex asks a new `bex.exe` that
+before it takes its place. `--restarted=<process id>` is how Bex starts itself after an update: it waits until that process has ended and opens its
+tabs. For an installer, without a window:
 
 | Argument | |
 | --- | --- |
@@ -461,7 +466,8 @@ is a program with windows, so a Command Prompt doesn't wait for it: `start /wait
 `uninstall.exe` into `%LOCALAPPDATA%\Programs\Bex`, "Bex" into Start, and the entry for "Installed apps" into
 `HKCU\...\Uninstall\Bex`. That is all it writes: the two switches, and that the card was answered, are `bex.exe`'s own doing, by the
 arguments above. It opens no connection, starts nothing with Windows, never touches `%LOCALAPPDATA%\Bex`, and uses nothing but what
-comes with NSIS. `bex.exe` is replaced in one step, and goes last when it is removed: only after `--restore-windows` ended with 0.
+comes with NSIS. A Bex that updates itself also writes the new version into that entry, and may leave `bex.exe.old` beside `bex.exe` until
+its next start; the uninstaller knows that name. `bex.exe` is replaced in one step, and goes last when it is removed: only after `--restore-windows` ended with 0.
 
 For many PCs, as the person and not as an administrator: `BexSetup.exe /S [/WIN-E] [/FOLDERS]`. A switch that isn't named stays as it
 is. Exit code 0 is done, 2 nothing was changed (Bex runs, for one), 3 installed, but a switch was refused. To remove it, use the

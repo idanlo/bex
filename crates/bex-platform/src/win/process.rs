@@ -1,13 +1,17 @@
 //! This process.
 
-use std::{path::Path, time::Duration};
+use std::{
+    cell::Cell,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use bex_core::entry::Time;
 use parking_lot::Mutex;
 use windows::{
     Wdk::Storage::FileSystem::RtlSetProcessPlaceholderCompatibilityMode,
     Win32::{
-        Foundation::{FILETIME, HANDLE, HMODULE},
+        Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE, HWND},
         System::{
             Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE},
             Diagnostics::Debug::{
@@ -24,19 +28,22 @@ use windows::{
                 GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
             },
             Threading::{
-                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW,
-                STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW, OpenProcess,
+                PROCESS_SYNCHRONIZE, STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority,
+                THREAD_PRIORITY_LOWEST, WaitForSingleObject,
             },
         },
         UI::{
             Input::KeyboardAndMouse::*,
             Shell::SetCurrentProcessExplicitAppUserModelID,
             WindowsAndMessaging::{
-                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, WSF_VISIBLE,
+                AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, GetForegroundWindow,
+                GetWindowThreadProcessId, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+                SetForegroundWindow, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WSF_VISIBLE,
             },
         },
     },
-    core::{HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR, w},
 };
 
 use crate::process::Memory;
@@ -87,6 +94,79 @@ pub fn leave_file_explorer_button() {
 fn is_file_explorer_button(link: &str) -> bool {
     let link = link.to_lowercase();
     link.ends_with(r"\user pinned\taskbar\file explorer.lnk")
+}
+
+/// The process whose window is in front, or 0.
+fn in_front() -> u32 {
+    let mut id = 0;
+    // SAFETY: the number belongs to this function, and without a window it stays as it is.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id)) };
+    id
+}
+
+/// How long the two processes try to hand on the place in front.
+const HAND_ON: Duration = Duration::from_secs(1);
+
+/// Tries until the process has it. Windows refuses at first, because the new process isn't ready for windows yet.
+pub fn hand_on_front(id: u32) {
+    let until = Instant::now() + HAND_ON;
+    // Otherwise the person has gone to another program, and that one keeps it.
+    while in_front() == std::process::id() && Instant::now() < until {
+        // SAFETY: a number is passed along, and an id that nobody has is an error.
+        unsafe { AllowSetForegroundWindow(id) }.ok();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+thread_local! {
+    /// The window without a size that stands in front until there is a real one.
+    static STAND_IN: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+pub fn take_front_from(id: u32) {
+    // SAFETY: a class of Windows' own, and strings that live as long as the call.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("Static"),
+            w!("Bex"),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let Ok(window) = window else { return };
+    STAND_IN.set(Some(window));
+    let until = Instant::now() + HAND_ON;
+    while in_front() == id && Instant::now() < until {
+        // SAFETY: the window belongs to this thread.
+        _ = unsafe { SetForegroundWindow(window) };
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn leave_front() {
+    if let Some(window) = STAND_IN.take() {
+        // SAFETY: this thread made it, for the place is one of the thread's own.
+        unsafe { DestroyWindow(window) }.ok();
+    }
+}
+
+pub fn wait_for_end(id: u32, patience: Duration) {
+    // SAFETY: only a wait is asked for, and the handle is closed once, after it.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) else {
+            return;
+        };
+        WaitForSingleObject(process, patience.as_millis() as u32);
+        CloseHandle(process).ok();
+    }
 }
 
 pub fn age() -> Option<Duration> {
