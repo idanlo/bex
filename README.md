@@ -572,6 +572,9 @@ These are only in the way:
   with test programs, not with Chrome and not on Windows 10, where folders that you double-click on the desktop may
   open in Bex too.
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
+- **On a PC with an ARM processor,** where Windows translates `bex.exe`, Bex can end while it shows PDF pages (once in
+  five walks through a folder of mixed files in one of our tests; 0.1.6 does it too). It comes from Windows' translation, so
+  we expect none of it on an Intel or AMD PC.
 - **The installer** always has a light window. On a PC with an ARM processor each run leaves a small folder
   `ns….tmp` with its own helper files in your temp folder.
 - **A tab that you bring back with Ctrl+Shift+T** comes back as the last one, not in its old place.
