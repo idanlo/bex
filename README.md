@@ -34,8 +34,9 @@ a short [website](https://idanlo.github.io/bex/).
 
 ## How fast it is
 
-Version 0.1.6 is about speed. In seconds, the middle of several tries, measured on 25 December 2026. For each line both
-versions took turns on the same Windows 11 virtual machine:
+Version 0.1.6 was about speed, and 0.1.7 made `bex.exe` a fifth smaller (42 MB) without giving any of it back. In
+seconds, the middle of several tries, measured on 25 December 2026. For each line 0.1.5 and 0.1.6 took turns on the
+same Windows 11 virtual machine:
 
 | | 0.1.5 | 0.1.6 |
 | --- | --- | --- |
@@ -437,7 +438,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.6, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.7, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -565,6 +566,14 @@ These are only in the way:
 - **After a search,** "Open file location" for a file in the very folder you searched leaves no way Back to the results.
   Search again.
 - **Win+E,** if you turned it on, can take one to four seconds while Bex copies thousands of small files.
+- **"Open folders from other apps in Bex":** when a program shows several files at once, Bex selects only the first.
+  If you delete `bex.exe` while the switch is on, "Show in folder" in other apps says "Application not found" and that
+  app can hang for half a minute; start any copy of Bex, or run `bex.exe --restore-windows`. It was tried with Edge and
+  with test programs, not with Chrome and not on Windows 10, where folders that you double-click on the desktop may
+  open in Bex too.
+- **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
+- **The installer** always has a light window. On a PC with an ARM processor each run leaves a small folder
+  `ns….tmp` with its own helper files in your temp folder.
 - **A tab that you bring back with Ctrl+Shift+T** comes back as the last one, not in its old place.
 - **An S3 service of several machines behind one address,** each with a certificate it made itself, stops Bex at every
   machine that it has not met, until you have trusted each one.
@@ -605,7 +614,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.6 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.7 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
