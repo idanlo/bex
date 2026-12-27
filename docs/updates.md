@@ -21,8 +21,8 @@ What the person sees is in [ux-spec.md](design/ux-spec.md), section 18, "Updates
    it stays open. Between those moments nothing runs. "Check for updates" in Settings asks at once, and the switch there turns the
    rest off.
 2. If the signature is right and the version is higher than its own, it fetches the exe for its own kind of processor into
-   `bex-update.exe`, beside `bex.exe`, and compares size and SHA-256.
-3. It starts that file once as `bex-update.exe --version`, without a window. It has to answer with the version that was signed and end
+   `bex-new.exe`, beside `bex.exe`, and compares size and SHA-256.
+3. It starts that file once as `bex-new.exe --version`, without a window. It has to answer with the version that was signed and end
    with 0, within three minutes. **Every later `bex.exe` has to go on answering this**, because older ones ask.
 4. `bex.exe` gets a second name, `bex.exe.old`, and the new file takes the name `bex.exe` in one step. So there is always a whole
    `bex.exe`, and every Bex that runs goes on with the old file. On a disk that knows no second names (FAT, some shares) the old file is

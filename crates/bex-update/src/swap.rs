@@ -10,7 +10,7 @@
 //!
 //! | Beside `bex.exe` | |
 //! | --- | --- |
-//! | `bex-update.exe` | The new one, until it has the place |
+//! | `bex-new.exe` | The new one, until it has the place |
 //! | `bex.exe.old`, `bex.exe.old2` to `bex.exe.old9` | Old ones that something may still run from |
 //! | `bex.exe.updating` | Empty. Keeps two Bex from doing this at once, and is gone when the one that made it ends |
 //!
@@ -156,9 +156,11 @@ fn beside(exe: &Path, end: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// Not a name with "update", "setup", "install" or "patch" in it: Windows asks for an administrator before it starts a program
+/// that is called so and has no manifest (seen in a VM). Ours has one, but nothing should hang on that.
 fn new_name(exe: &Path) -> PathBuf {
     let mut name = exe.file_stem().map_or_else(OsString::new, OsString::from);
-    name.push("-update.exe");
+    name.push("-new.exe");
     exe.with_file_name(name)
 }
 

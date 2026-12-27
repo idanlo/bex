@@ -230,7 +230,7 @@ fn a_new_version_takes_the_place() {
         Some("9.0.10".into())
     });
     assert_eq!(state, State::Ready(new));
-    assert_eq!(asked.into_inner().unwrap(), "bex-update.exe");
+    assert_eq!(asked.into_inner().unwrap(), "bex-new.exe");
     assert_eq!(*pc.told.borrow(), [State::Asking, State::Fetching(new)]);
     assert_eq!(pc.names(), ["bex.exe", "bex.exe.old"]);
     assert_eq!(fs::read(&pc.exe).unwrap(), signed::EXE);
@@ -431,7 +431,7 @@ fn a_name_that_is_in_use_is_passed_over() {
 #[test]
 fn what_an_interrupted_update_left_is_deleted() {
     let pc = Pc::new();
-    fs::write(pc.folder.path().join("bex-update.exe"), b"half").unwrap();
+    fs::write(pc.folder.path().join("bex-new.exe"), b"half").unwrap();
     tidy_beside(&pc.exe);
     pc.is_as_before();
 }

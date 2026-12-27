@@ -265,7 +265,7 @@ Section Uninstall
     ClearErrors
     Delete "$INSTDIR\bex.exe.old"
     Delete "$INSTDIR\bex.exe.old?"
-    Delete "$INSTDIR\bex-update.exe"
+    Delete "$INSTDIR\bex-new.exe"
     Delete "$INSTDIR\bex.exe.updating"
     ${If} ${Errors}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Bex is open. Close all its windows, then try again." /SD IDCANCEL IDRETRY running
