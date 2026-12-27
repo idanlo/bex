@@ -81,7 +81,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 # --- General ----------------------------------------------------------------
 anyhow = "1"
 log = "0.4"
-parking_lot = "0.13"
+parking_lot = "0.12"
 crossbeam-channel = "0.5"
 smallvec = "1"
 bitflags = "2"

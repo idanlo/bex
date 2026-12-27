@@ -497,43 +497,34 @@ impl Stage {
     }
 }
 
-/// Decodes a PNG screenshot from WebView2 directly into a GPUI `RenderImage` so GPUI's `image` feature stays off.
+/// More than any screen has: a header that says so is wrong.
+const MOST_PIXELS: usize = 512 << 20;
+
+/// The PNG that the browser control makes of the page, as GPUI draws it: blue first, and the alpha not multiplied in.
+/// GPUI's own decoder brings a dozen picture formats along that nothing else needs (its feature `image` is off).
 fn decode_png(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
+    // Whatever the kind, eight bits for each of grey or red, green and blue, and an alpha after them.
+    decoder.set_transformations(png::Transformations::STRIP_16 | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-    let size = reader.output_buffer_size().ok_or("too large")?;
-    let mut buf = vec![0u8; size];
-    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let pixels = match info.color_type {
+    let size = reader.output_buffer_size().filter(|n| *n <= MOST_PIXELS);
+    let mut pixels = vec![0; size.ok_or("it is too large")?];
+    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
+    pixels.truncate(info.buffer_size());
+    match info.color_type {
         png::ColorType::Rgba => {
-            let mut bgra = buf[..info.buffer_size()].to_vec();
-            for px in bgra.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
             }
-            bgra
-        }
-        png::ColorType::Rgb => {
-            let mut bgra = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for px in buf[..info.buffer_size()].as_chunks::<3>().0 {
-                bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            }
-            bgra
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut bgra = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for &[g, a] in buf[..info.buffer_size()].as_chunks::<2>().0 {
-                bgra.extend_from_slice(&[g, g, g, a]);
-            }
-            bgra
+            let grey = pixels.as_chunks::<2>().0.iter();
+            pixels = grey.flat_map(|&[grey, a]| [grey, grey, grey, a]).collect();
         }
-        other => return Err(format!("unexpected colour type {other:?}")),
-    };
-    let frame =
-        gpui::ImageFrame::from_bgra(info.width, info.height, pixels, std::time::Duration::ZERO)
-            .map_err(|e| e.to_string())?;
+        other => return Err(format!("unexpected colours: {other:?}")),
+    }
+    let frame = gpui::ImageFrame::from_bgra(info.width, info.height, pixels, Duration::ZERO)
+        .map_err(|e| e.to_string())?;
     Ok(Arc::new(RenderImage::from_frames([frame])))
 }
 
@@ -571,22 +562,43 @@ mod tests {
     }
 
     #[test]
-    fn decodes_a_png_screenshot() {
-        let mut bytes = Vec::new();
-        {
+    fn every_kind_of_png_becomes_blue_green_red_alpha() {
+        use png::{BitDepth::*, ColorType::*};
+
+        let png = |color, depth, data: &[u8]| {
+            let mut bytes = Vec::new();
             let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if color == Indexed {
+                encoder.set_palette(&[1, 2, 3, 4, 5, 6][..]);
+                encoder.set_trns(&[255, 7][..]);
+            }
             let mut writer = encoder.write_header().unwrap();
-            writer
-                .write_image_data(&[255, 0, 0, 255, 0, 255, 0, 128])
-                .unwrap();
-        }
-        let image = decode_png(&bytes).unwrap();
-        assert_eq!(
-            image.size(0),
-            gpui::size(gpui::DevicePixels(2), gpui::DevicePixels(1))
-        );
+            writer.write_image_data(data).unwrap();
+            drop(writer);
+            bytes
+        };
+        let decoded = |bytes: &[u8]| {
+            let picture = decode_png(bytes).unwrap();
+            assert_eq!(picture.size(0).width.0, 2);
+            picture.as_bytes(0).unwrap().to_vec()
+        };
+        // Half transparent stays as bright as it is: GPUI wants the alpha beside the colours, not in them.
+        let rgba = png(Rgba, Eight, &[200, 100, 50, 255, 200, 100, 50, 128]);
+        assert_eq!(decoded(&rgba), [50, 100, 200, 255, 50, 100, 200, 128]);
+        let rgb = png(Rgb, Eight, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(decoded(&rgb), [3, 2, 1, 255, 6, 5, 4, 255]);
+        let deep = png(Rgb, Sixteen, &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0]);
+        assert_eq!(decoded(&deep), [3, 2, 1, 255, 6, 5, 4, 255]);
+        let grey = png(Grayscale, Eight, &[9, 200]);
+        assert_eq!(decoded(&grey), [9, 9, 9, 255, 200, 200, 200, 255]);
+        let bits = png(Grayscale, One, &[0b0100_0000]);
+        assert_eq!(decoded(&bits), [0, 0, 0, 255, 255, 255, 255, 255]);
+        let palette = png(Indexed, Eight, &[0, 1]);
+        assert_eq!(decoded(&palette), [3, 2, 1, 255, 6, 5, 4, 7]);
+
         assert!(decode_png(b"not a png").is_err());
+        assert!(decode_png(&rgba[..rgba.len() - 20]).is_err());
     }
 }
