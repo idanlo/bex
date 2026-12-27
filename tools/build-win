@@ -6,7 +6,7 @@
 #   tools/build-win --x64                x86_64 instead of ARM64 (most real PCs)
 #   tools/build-win -p bex-cli           one package only (repeatable)
 #   tools/build-win --stage NAME         stage folder name; default is this checkout's folder name
-#   tools/build-win --updates-from FILE  a bex.exe that updates itself (docs/updates.md). FILE is outside the repository and
+#   tools/build-win --updates-from FILE  a bex.exe that updates itself (docs/updates.md). FILE is outside any git repository and
 #                                        has two lines, address=... and key=...
 #                                        Without it Bex asks nobody for updates, whatever the environment says.
 #

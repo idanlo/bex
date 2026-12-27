@@ -22,8 +22,10 @@ What the person sees is in [ux-spec.md](design/ux-spec.md), section 18, "Updates
    rest off.
 2. If the signature is right and the version is higher than its own, it fetches the exe for its own kind of processor into
    `bex-new.exe`, beside `bex.exe`, and compares size and SHA-256.
+   The room for it is taken first, so a full disk is noticed before anything is fetched. If the `bex.exe` that is there by then has that
+   version or a higher one, because another Bex was quicker or the person put it there, it stays and is what the card speaks of.
 3. It starts that file once as `bex-new.exe --version`, without a window. It has to answer with the version that was signed and end
-   with 0, within three minutes. **Every later `bex.exe` has to go on answering this**, because older ones ask.
+   with 0, within three minutes. A start that Windows refuses is tried again for two seconds: a virus scanner may have the file. **Every later `bex.exe` has to go on answering this**, because older ones ask.
 4. `bex.exe` gets a second name, `bex.exe.old`, and the new file takes the name `bex.exe` in one step. So there is always a whole
    `bex.exe`, and every Bex that runs goes on with the old file. On a disk that knows no second names (FAT, some shares) the old file is
    moved aside first and moved back if the next step fails: only there is a moment without a `bex.exe`.
@@ -97,7 +99,7 @@ another one for a company. `bex-update.pub` is the public half.
 
 ## A release
 
-1. A file outside the repository, once for each address. The address is that of a folder and ends in `/`:
+1. A file outside any git repository, once for each address. The address is that of a folder and ends in `/`:
 
    ```
    address=https://updates.example/bex/
