@@ -260,6 +260,17 @@ Section Uninstall
       Abort "Bex was not uninstalled."
     ${EndIf}
     FileClose $0
+    ; After an update, a Bex may still run from the bex.exe before it (crates/bex-update/src/swap.rs has the names), or be
+    ; at an update right now.
+    ClearErrors
+    Delete "$INSTDIR\bex.exe.old"
+    Delete "$INSTDIR\bex.exe.old?"
+    Delete "$INSTDIR\bex-update.exe"
+    Delete "$INSTDIR\bex.exe.updating"
+    ${If} ${Errors}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Bex is open. Close all its windows, then try again." /SD IDCANCEL IDRETRY running
+      Abort "Bex was not uninstalled."
+    ${EndIf}
     ; Only bex.exe knows what was there before, so it goes last. If Windows still named it afterwards, no program could open
     ; a folder any more.
     StrCpy $0 ""

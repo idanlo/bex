@@ -18,7 +18,7 @@ const STOPPING: Duration = Duration::from_secs(5);
 pub(crate) fn init(cx: &mut App) {
     register_close_guard(
         0,
-        |_, _, cx| {
+        |workbench, _, cx| {
             let Some(operations) = model::get(cx) else {
                 return CloseDecision::Close;
             };
@@ -27,17 +27,27 @@ pub(crate) fn init(cx: &mut App) {
                 operations.closing = None;
                 operations.all_unfinished()
             });
-            if running == 0 || cx.windows().len() > 1 {
+            let restarts = workbench.read(cx).is_restarting();
+            if running == 0 || !restarts && cx.windows().len() > 1 {
                 return CloseDecision::Close;
             }
             let (are, them) = match running {
                 1 => ("is", "it"),
                 _ => ("are", "them"),
             };
+            let title = format!("{} {are} still running.", text::operations(running)).into();
+            let message =
+                format!("If you cancel {them}, what is done so far stays as it is.").into();
+            if restarts {
+                return CloseDecision::Ask {
+                    title,
+                    message,
+                    confirm: format!("Cancel {them} and restart").into(),
+                };
+            }
             CloseDecision::AskOrWait {
-                title: format!("{} {are} still running.", text::operations(running)).into(),
-                message: format!("If you cancel {them}, what is done so far stays as it is.")
-                    .into(),
+                title,
+                message,
                 wait: "Finish, then close".into(),
                 on_wait: OnWait(finish_then_close),
                 confirm: format!("Cancel {them} and close").into(),

@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 use windows::{
     Wdk::Storage::FileSystem::RtlSetProcessPlaceholderCompatibilityMode,
     Win32::{
-        Foundation::{FILETIME, HANDLE, HMODULE},
+        Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE},
         System::{
             Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE},
             Diagnostics::Debug::{
@@ -24,8 +24,9 @@ use windows::{
                 GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
             },
             Threading::{
-                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW,
-                STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+                GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetStartupInfoW, OpenProcess,
+                PROCESS_SYNCHRONIZE, STARTF_TITLEISLINKNAME, STARTUPINFOW, SetThreadPriority,
+                THREAD_PRIORITY_LOWEST, WaitForSingleObject,
             },
         },
         UI::{
@@ -87,6 +88,17 @@ pub fn leave_file_explorer_button() {
 fn is_file_explorer_button(link: &str) -> bool {
     let link = link.to_lowercase();
     link.ends_with(r"\user pinned\taskbar\file explorer.lnk")
+}
+
+pub fn wait_for_end(id: u32, patience: Duration) {
+    // SAFETY: only a wait is asked for, and the handle is closed once, after it.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) else {
+            return;
+        };
+        WaitForSingleObject(process, patience.as_millis() as u32);
+        CloseHandle(process).ok();
+    }
 }
 
 pub fn age() -> Option<Duration> {

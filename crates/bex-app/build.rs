@@ -82,6 +82,15 @@ fn resource_script(resources: &Path) -> Result<String, Box<dyn Error>> {
         }
         _ => version.clone(),
     };
+    // A person can tell from the file whom it asks for updates. crates/bex-update/build.rs has looked at the address.
+    println!("cargo:rerun-if-env-changed=BEX_UPDATE_ADDRESS");
+    let address = env::var("BEX_UPDATE_ADDRESS").unwrap_or_default();
+    let host = address.split('/').nth(2).unwrap_or_default();
+    let product = if host.is_empty() {
+        product
+    } else {
+        format!("{product}, updates from {host}")
+    };
     let quote = |path: PathBuf| path.display().to_string().replace('\\', "\\\\");
     // Resource 1 of type ICON is the one GPUI puts on its windows, and the one Explorer shows for the file.
     // 24 is RT_MANIFEST and must have id 1 in an exe.

@@ -58,6 +58,35 @@ pub fn wait_for_first_frame() {
     }
 }
 
+/// The argument of a Bex that takes over from one that ends, before the id of that process.
+const RESTARTED: &str = "--restarted=";
+
+/// Starts the `bex.exe` that is there now, for the same person and with the same environment. It waits until this process
+/// has ended. Blocks until Windows has made it.
+pub fn start_again() -> std::io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .arg(format!("{RESTARTED}{}", std::process::id()))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+}
+
+/// Whom this process takes over from, if [`start_again`] has started it.
+pub fn takes_over_from() -> Option<u32> {
+    let first = std::env::args_os().nth(1)?;
+    first.to_str()?.strip_prefix(RESTARTED)?.parse().ok()
+}
+
+/// Waits until the process with this id has ended, but not longer than `patience`. Returns at once when there is none.
+pub fn wait_for_end(id: u32, patience: Duration) {
+    #[cfg(windows)]
+    crate::win::process::wait_for_end(id, patience);
+    #[cfg(not(windows))]
+    let _ = (id, patience);
+}
+
 /// Time since the process was created, before any of our code ran. `None` where that isn't known.
 pub fn age() -> Option<Duration> {
     #[cfg(windows)]

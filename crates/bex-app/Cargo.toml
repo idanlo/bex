@@ -26,6 +26,7 @@ bex-settings.workspace = true
 bex-storage-ui.workspace = true
 bex-terminal-ui.workspace = true
 bex-ui.workspace = true
+bex-update.workspace = true
 bex-workbench.workspace = true
 flate2.workspace = true
 futures.workspace = true

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Makes the files that a Bex with an update address takes its updates from. docs/updates.md says how to use them.
+
+    tools/sign-update new-key <folder>
+        a new pair of keys: bex-update.key (private: whoever has it can put any program on every PC with such a Bex)
+        and bex-update.pub (for tools/build-win --updates-from). The folder must not be in a git repository.
+
+    tools/sign-update sign <out folder> --key <bex-update.key> [--x64 <bex.exe>] [--arm64 <bex.exe>]
+        bex-<version>-x64.exe and/or bex-<version>-arm64.exe, and bex-update.txt, which names and signs them. All of it
+        goes into the folder that the address names, or among the files of a GitHub release: the same files for both.
+
+It refuses a bex.exe that couldn't go on updating with this key, one for another processor, and two versions at once.
+Uses only Python and the openssl of macOS, and opens no connection.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+OPENSSL = "/usr/bin/openssl"
+FILE = "bex-update.txt"
+# These have to stay as they are for ever: crates/bex-update/src/offer.rs.
+FIRST_LINE = "bex-update 1"
+KEY_MARK = b"bex-update-key:"
+MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+
+
+def die(why):
+    sys.exit(f"sign-update: {why}")
+
+
+def openssl(*args, stdin=None):
+    done = subprocess.run([OPENSSL, *map(str, args)], input=stdin, capture_output=True)
+    if done.returncode:
+        die(f"openssl {args[0]}: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout
+
+
+def public_key(key):
+    """x and y in base64, as Bex wants it."""
+    der = openssl("ec", "-in", key, "-pubout", "-outform", "DER")
+    # SubjectPublicKeyInfo of an uncompressed point on P-256 is 91 bytes, and the point is the end of it.
+    if len(der) != 91 or der[26] != 4:
+        die(f"{key} is no key for P-256")
+    return base64.b64encode(der[27:]).decode()
+
+
+def new_key(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    folder = folder.resolve()
+    if any((above / ".git").exists() for above in [folder, *folder.parents]):
+        die(f"{folder} is in a git repository. A private key never goes there")
+    key, public = folder / "bex-update.key", folder / "bex-update.pub"
+    if key.exists() or public.exists():
+        die(f"there is a key in {folder} already")
+    # Only this person may read it, from the first moment on.
+    os.close(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    key.write_bytes(openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout"))
+    public.write_text(public_key(key) + "\n")
+    print(f"private: {key}\npublic:  {public}  {public_key(key)}")
+
+
+def look_at(exe, architecture, public):
+    """The bytes and the version of a bex.exe that is fit to be an update."""
+    data = exe.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" and len(data) > 0x40 else 0
+    if data[pe : pe + 4] != b"PE\0\0":
+        die(f"{exe} is no Windows program")
+    if struct.unpack_from("<H", data, pe + 4)[0] != MACHINES[architecture]:
+        die(f"{exe} is not for {architecture}")
+    if KEY_MARK not in data:
+        die(f"{exe} was built without an update address, and whoever got it would never be updated again")
+    if KEY_MARK + public.encode() not in data:
+        die(f"{exe} was built for another key, and would not take the update after this one")
+    # From the version information, a text in UTF-16: the name, a zero, padding, the version, a zero.
+    found = re.search("FileVersion\0".encode("utf-16-le") + rb"(?:\0\0)*((?:[0-9.]\0)+)\0\0", data)
+    version = found[1].decode("utf-16-le") if found else ""
+    if not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", version):
+        die(f"{exe}: its version is {version!r}, and has to be three numbers")
+    return data, version
+
+
+def signature(text, key):
+    """r and s, 32 bytes each, in base64."""
+    with tempfile.TemporaryDirectory() as folder:
+        signed, der = Path(folder, "signed"), Path(folder, "signature")
+        signed.write_bytes(text)
+        openssl("dgst", "-sha256", "-sign", key, "-out", der, signed)
+        # Look at it as Bex will.
+        public = Path(folder, "public")
+        public.write_bytes(openssl("ec", "-in", key, "-pubout"))
+        openssl("dgst", "-sha256", "-verify", public, "-signature", der, signed)
+        der = der.read_bytes()
+    # SEQUENCE { INTEGER r, INTEGER s }, all of it short.
+    numbers, at = [], 2
+    for _ in range(2):
+        length = der[at + 1]
+        numbers.append(int.from_bytes(der[at + 2 : at + 2 + length], "big").to_bytes(32, "big"))
+        at += 2 + length
+    return base64.b64encode(b"".join(numbers)).decode()
+
+
+def sign(out, key, exes):
+    if not exes:
+        die("name at least one bex.exe, with --x64 or --arm64")
+    public = public_key(key)
+    looked = {architecture: look_at(exe, architecture, public) for architecture, exe in exes.items()}
+    versions = {version for _, version in looked.values()}
+    if len(versions) != 1:
+        die(f"these are two versions: {', '.join(sorted(versions))}")
+    version = versions.pop()
+    out.mkdir(parents=True, exist_ok=True)
+    entries = {}
+    for architecture, (data, _) in looked.items():
+        name = f"bex-{version}-{architecture}.exe"
+        shutil.copyfile(exes[architecture], out / name)
+        entries[architecture] = {"file": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    content = json.dumps({"version": version, "exes": entries}, separators=(",", ":"))
+    signed = f"{FIRST_LINE}\n{content}"
+    (out / FILE).write_bytes(f"{FIRST_LINE}\n{signature(signed.encode(), key)}\n{content}\n".encode())
+    print(f"Bex {version} for {' and '.join(entries)}, in {out}:")
+    for name in [*(entry["file"] for entry in entries.values()), FILE]:
+        print(f"  {name}")
+    print(f"Put {FILE} on the server last: whoever reads it then finds the rest.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    one = modes.add_parser("new-key")
+    one.add_argument("folder", type=Path)
+    two = modes.add_parser("sign")
+    two.add_argument("out", type=Path)
+    two.add_argument("--key", type=Path, required=True)
+    for architecture in MACHINES:
+        two.add_argument(f"--{architecture}", type=Path)
+    args = parser.parse_args()
+    if args.mode == "new-key":
+        new_key(args.folder)
+    else:
+        exes = {name: getattr(args, name) for name in MACHINES if getattr(args, name)}
+        for path in [args.key, *exes.values()]:
+            if not path.is_file():
+                die(f"no {path}")
+        sign(args.out, args.key, exes)
+
+
+if __name__ == "__main__":
+    main()

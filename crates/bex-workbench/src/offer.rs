@@ -1,4 +1,5 @@
-//! The card at the first start, which offers to open Bex with Win+E (ux-spec.md, section 18).
+//! The card at the first start, which offers to open Bex with Win+E (ux-spec.md, section 18). The same card says that a new
+//! version is ready ([`Case::Update`]), which has nothing to do with Win+E and asks nothing of Windows.
 //!
 //! What it shows is found out while Bex starts, on the thread that reads the settings: [`look`], and once more
 //! [`look_again`] when the start may have changed who has the key. The main thread only ever gets the answer.
@@ -27,7 +28,7 @@ use gpui::{
 use crate::{
     AppSettings, AppState, LaunchRequest, OverlayStack, SavedFiles, Workbench,
     actions::Dismiss,
-    context, keymap,
+    context, keymap, session,
     win_e::{Answer, change, explain},
 };
 
@@ -86,6 +87,14 @@ pub enum Case {
     },
     /// This `bex.exe` is somewhere from where it can't always be started.
     Place(ExePlace),
+    /// This version is in the place of `bex.exe` and runs after a restart.
+    Update(String),
+}
+
+impl Case {
+    pub(crate) fn is_update(&self) -> bool {
+        matches!(self, Self::Update(_))
+    }
 }
 
 /// Finds out whether the card is to be shown at this start. For the thread that reads the settings: it blocks for
@@ -306,6 +315,15 @@ pub fn offer_late(offer: Offer, cx: &mut App) {
     }
 }
 
+/// Says in the window that was used last that this version is ready.
+pub fn offer_update(version: String, cx: &mut App) {
+    if let Some(workbench) = session::last_workbench(cx) {
+        workbench.update(cx, |workbench, cx| {
+            workbench.offer_late(Case::Update(version), cx);
+        });
+    }
+}
+
 /// What the first window has to show. A window that is made later gets nothing.
 pub(crate) fn claim(window: WeakEntity<Workbench>, cx: &mut App) -> Option<Case> {
     if !cx.has_global::<Offers>() {
@@ -335,7 +353,7 @@ fn remember(mark: WinEOffer, cx: &mut App) {
 pub(crate) fn answered_in_settings(cx: &mut App) {
     remember(WinEOffer::Answered, cx);
     for workbench in Workbench::all(cx) {
-        workbench.update(cx, |workbench, cx| workbench.drop_offer(cx));
+        workbench.update(cx, |workbench, cx| workbench.drop_win_e_offer(cx));
     }
 }
 
@@ -371,6 +389,7 @@ enum Main {
     Undo,
     Retry,
     Show,
+    Restart,
 }
 
 impl Main {
@@ -380,6 +399,7 @@ impl Main {
             Self::Undo => ("offer.wine.undo", "Undo"),
             Self::Retry => ("offer.wine.retry", "Try again"),
             Self::Show => ("offer.wine.show", "Show bex.exe"),
+            Self::Restart => ("offer.update.restart", "Restart"),
         }
     }
 }
@@ -395,6 +415,7 @@ impl Now {
                 },
             ) => Some(Main::On),
             Self::Asks(Case::Place(_) | Case::Dead { .. }) => Some(Main::Show),
+            Self::Asks(Case::Update(_)) => Some(Main::Restart),
             Self::Done { .. } => Some(Main::Undo),
             // What a company has locked stays locked.
             Self::Failed {
@@ -435,6 +456,9 @@ impl Now {
                 }
             }
             .into(),
+            Self::Asks(Case::Update(version)) => {
+                format!("Bex {version} is ready. Restart to update.")
+            }
             Self::Done { .. } => "Win+E opens Bex now.".into(),
             Self::Failed { undo: true, .. } => "Win+E still opens Bex.".into(),
             Self::Failed { holder, .. } => format!("Win+E still opens {}.", name(holder)),
@@ -505,6 +529,7 @@ impl Now {
                      {then}."
                 )
             }
+            Self::Asks(Case::Update(_)) => String::new(),
             Self::Asks(Case::Key(_)) => {
                 "It changes Windows for you only. The taskbar's File Explorer button opens Bex too, the one in Start \
                  doesn't. On a company PC, ask IT first: security software may report it."
@@ -561,6 +586,7 @@ impl Now {
             }
             // Who has the key is nothing to that card, as long as it isn't this Bex.
             Self::Asks(Case::Place(_)) => !is_on,
+            Self::Asks(Case::Update(_)) => true,
             Self::Done { .. } | Self::Failed { undo: true, .. } => is_on,
         };
         match (holds, is_on) {
@@ -599,6 +625,8 @@ pub(crate) enum OfferEvent {
     Changed,
     /// "Show bex.exe".
     ShowExe,
+    /// "Restart".
+    Restart,
     /// It was answered or closed. The status bar says the rest.
     Closed(Option<&'static str>),
 }
@@ -673,6 +701,9 @@ impl OfferCard {
     /// Asks Windows whether what the card says still holds. Whether the other copy of Bex is still there comes later, in
     /// [`Self::found`].
     fn look(&mut self, cx: &mut Context<Self>) {
+        if self.is_update() {
+            return;
+        }
         let said = self.said;
         let looking = change(Switch::WinE, || Ok(()), cx);
         cx.spawn(async move |card, cx| {
@@ -754,6 +785,10 @@ impl OfferCard {
         self.now.main() == Some(Main::On) && !self.working
     }
 
+    pub(crate) fn is_update(&self) -> bool {
+        matches!(&self.now, Now::Asks(case) if case.is_update())
+    }
+
     /// The yes was heard, so the card has nothing more to ask.
     pub(crate) fn is_done(&self) -> bool {
         matches!(self.now, Now::Done { .. })
@@ -785,7 +820,7 @@ impl OfferCard {
             Now::Asks(Case::Key(holder)) | Now::Failed { holder, .. } => holder.clone(),
             Now::Done { before, .. } => before.clone(),
             // A Bex that can't be started doesn't get it back: Win+E would be dead again.
-            Now::Asks(Case::Place(_) | Case::Dead { .. }) => Opens::FileExplorer,
+            Now::Asks(Case::Place(_) | Case::Dead { .. } | Case::Update(_)) => Opens::FileExplorer,
         }
     }
 
@@ -911,6 +946,7 @@ impl OfferCard {
                 self.change(!undo, by_keyboard, window, cx);
             }
             (Some(Main::Show), _) => cx.emit(OfferEvent::ShowExe),
+            (Some(Main::Restart), _) => cx.emit(OfferEvent::Restart),
             _ => {}
         }
         if !by_keyboard {
@@ -928,28 +964,32 @@ impl OfferCard {
             AppState::update(cx, |state| close_dead(state, exe, place));
         }
         let (mark, then) = match &self.now {
+            // It runs from the next start on anyway, and Settings, About, says so until then.
+            Now::Asks(Case::Update(_)) => (None, None),
             Now::Asks(Case::Dead { why, place, .. }) if *place != ExePlace::Good => (
                 // An answer from before stays one.
-                match mark_in(&AppSettings::get(cx), &AppState::get(cx)) {
+                Some(match mark_in(&AppSettings::get(cx), &AppState::get(cx)) {
                     WinEOffer::NotYet => WinEOffer::BadPlace,
                     mark => mark,
-                },
+                }),
                 Some(match why {
                     Dead::Gone => "Win+E works again when bex.exe is in a better place.",
                     Dead::Away => "Bex asks again when bex.exe is in a better place.",
                 }),
             ),
             Now::Asks(Case::Place(_)) => (
-                WinEOffer::BadPlace,
+                Some(WinEOffer::BadPlace),
                 Some("Bex asks again when bex.exe is in a better place."),
             ),
             Now::Asks(Case::Key(_) | Case::Dead { .. }) => (
-                WinEOffer::Answered,
+                Some(WinEOffer::Answered),
                 Some("You can open Bex with Win+E later: Settings, Startup."),
             ),
-            Now::Done { .. } | Now::Failed { .. } => (WinEOffer::Answered, None),
+            Now::Done { .. } | Now::Failed { .. } => (Some(WinEOffer::Answered), None),
         };
-        remember(mark, cx);
+        if let Some(mark) = mark {
+            remember(mark, cx);
+        }
         cx.emit(OfferEvent::Closed(then));
         if !by_keyboard {
             OverlayStack::of(window, cx).update(cx, |stack, cx| stack.was_answered(cx));
@@ -981,10 +1021,10 @@ impl OfferCard {
         };
         div().flex().w(laid.main_width).child(
             Button::new(id, text)
-                .accent(main == Main::On)
+                .accent(matches!(main, Main::On | Main::Restart))
                 .disabled(self.is_slow)
                 .fill_width()
-                .description(description)
+                .when(!second.is_empty(), |button| button.description(description))
                 .shortcut(keys)
                 .track_focus(&self.main)
                 .keep_focus_on_click()
@@ -1029,14 +1069,19 @@ fn lay_out(now: &Now, width: Pixels, theme: &Theme, window: &Window) -> Laid {
     let main_width = (now.main()).map_or(px(0.), |main| natural(main.id_and_text().1));
     let close_width = natural(now.close());
     let narrow = width < NARROW;
-    let keys: Pixels = keys(fonts, window)
-        .iter()
-        .fold(metrics::SPACE_XS, |sum, (_, width)| sum + *width);
-    let mut room = width - PADDING.0 * 2. - keys;
-    if narrow {
-        room -= metrics::SPACE_S;
-    } else {
-        room -= metrics::SPACE_L + metrics::SPACE_XL + close_width;
+    let mut room = width - PADDING.0 * 2.;
+    let is_update = matches!(now, Now::Asks(Case::Update(_)));
+    if !is_update {
+        let keys = keys(fonts, window);
+        room -= (keys.iter()).fold(metrics::SPACE_XS, |sum, (_, width)| sum + *width);
+        room -= if narrow {
+            metrics::SPACE_S
+        } else {
+            metrics::SPACE_L
+        };
+    }
+    if !narrow {
+        room -= metrics::SPACE_XL + close_width;
         if main_width > px(0.) {
             room -= main_width + metrics::SPACE_S;
         }
@@ -1058,13 +1103,17 @@ fn lay_out(now: &Now, width: Pixels, theme: &Theme, window: &Window) -> Laid {
     let first = SharedString::from(now.first_line());
     let text_height = strong.line_height
         * wrapped_lines(&first, &fonts.text, strong, text_width, window) as f32
-        + TEXT_GAP
-        + list.line_height * lines(&second) as f32;
+        + if second.is_empty() {
+            px(0.)
+        } else {
+            TEXT_GAP + list.line_height * lines(&second) as f32
+        };
     let button = theme.sizes.control_height;
     let inside = if narrow {
         text_height + metrics::SPACE_M + button
     } else {
-        text_height.max(button).max(KEY_SIZE)
+        let keys = if is_update { px(0.) } else { KEY_SIZE };
+        text_height.max(button).max(keys)
     };
     Laid {
         narrow,
@@ -1112,6 +1161,12 @@ impl Render for OfferCard {
         let first = SharedString::from(self.now.first_line());
         let whole = laid.whole.clone().unwrap_or_else(|| laid.second.clone());
 
+        let is_update = self.is_update();
+        let name = if is_update {
+            "offer.update"
+        } else {
+            "offer.wine"
+        };
         let keys = div().flex().flex_none().gap(metrics::SPACE_XS).children(
             keys(&theme.fonts, window).map(|(key, width)| {
                 // The lower edge is the thickness of the key. A border has one colour, so that edge is painted inside it.
@@ -1144,20 +1199,22 @@ impl Render for OfferCard {
             .gap(TEXT_GAP)
             .child(
                 div()
-                    .control("offer.wine", Role::Label, first.clone())
+                    .control(name, Role::Label, first.clone())
                     .type_body_strong(&theme.fonts)
                     .child(first.clone()),
             )
-            .child(
-                div()
-                    .control("offer.wine.text", Role::Label, whole.clone())
-                    .relative()
-                    .text_color(colors.text_fill_color_secondary)
-                    .child(laid.second.clone())
-                    .when_some(laid.whole.clone(), |line, whole| {
-                        line.tooltip_text("offer.wine.text", whole, TooltipPlacement::Above)
-                    }),
-            );
+            .when(!is_update, |text| {
+                text.child(
+                    div()
+                        .control("offer.wine.text", Role::Label, whole.clone())
+                        .relative()
+                        .text_color(colors.text_fill_color_secondary)
+                        .child(laid.second.clone())
+                        .when_some(laid.whole.clone(), |line, whole| {
+                            line.tooltip_text("offer.wine.text", whole, TooltipPlacement::Above)
+                        }),
+                )
+            });
         let main = self.now.main().map(|main| self.button(main, &laid, cx));
         let close = self.close_button(&first, &laid, cx);
         let buttons = div()
@@ -1169,7 +1226,7 @@ impl Render for OfferCard {
 
         let card = div()
             .control("offer", Role::Region, first)
-            .aria_description(whole)
+            .when(!is_update, |card| card.aria_description(whole))
             .key_context(context::OFFER)
             .track_focus(&self.focus)
             // Whatever is clicked here, the keyboard stays in the list.
@@ -1188,8 +1245,13 @@ impl Render for OfferCard {
             .border_color(colors.divider_stroke_color_default)
             .type_list(&theme.fonts)
             .flex()
-            .items_start()
-            .child(keys);
+            .map(|card| {
+                if is_update {
+                    card.items_center()
+                } else {
+                    card.items_start().child(keys)
+                }
+            });
         let card = if laid.narrow {
             card.gap(metrics::SPACE_S).child(
                 div()
@@ -1200,7 +1262,7 @@ impl Render for OfferCard {
                     .child(buttons),
             )
         } else {
-            card.child(text.ml(metrics::SPACE_L))
+            card.child(text.when(!is_update, |text| text.ml(metrics::SPACE_L)))
                 .child(div().flex_1())
                 .child(buttons)
         };

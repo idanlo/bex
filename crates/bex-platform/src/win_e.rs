@@ -410,6 +410,32 @@ impl Text {
     }
 }
 
+/// What `tools/installer/bex.nsi` writes for "Installed apps" in Windows' settings.
+const INSTALLED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Bex";
+
+/// Lets "Installed apps" show the version of a `bex.exe` that was just updated. Does nothing when this one wasn't put there
+/// by the installer. Blocks, for microseconds.
+pub fn installed_version_is(exe: &Path, version: &str) -> Result<()> {
+    set_installed_version(&registry(), exe, version)
+}
+
+fn set_installed_version(registry: &impl Registry, exe: &Path, version: &str) -> Result<()> {
+    let exe = exe.to_string_lossy();
+    let this = exe.rsplit_once('\\').map(|(folder, _)| folder);
+    let installed = registry.text(INSTALLED, "InstallLocation")?;
+    let is_this = installed
+        .zip(this)
+        .is_some_and(|(installed, this)| installed.text.eq_ignore_ascii_case(this));
+    if !is_this {
+        return Ok(());
+    }
+    let version = Text {
+        text: version.into(),
+        expands: false,
+    };
+    registry.set_text(INSTALLED, "DisplayVersion", &version)
+}
+
 /// The person's part of the registry, `HKEY_CURRENT_USER`. The value without a name is `""`.
 pub(crate) trait Registry {
     /// `None` when there is no such key or value, or when it is no text.
@@ -1225,5 +1251,34 @@ mod tests {
         key.turn_on(a).unwrap();
         key.put_back(a, |_| Presence::There).unwrap();
         assert_eq!(registry.dump(), before);
+    }
+
+    #[test]
+    fn only_the_installed_bex_gets_a_new_version_in_installed_apps() {
+        let registry = &Memory::new();
+        let text = |name| {
+            let value = registry.text(INSTALLED, name).unwrap();
+            value.map(|value| value.text)
+        };
+        let update = |exe: &str| set_installed_version(&registry, Path::new(exe), "0.1.8");
+        let exe = r"C:\Users\a\AppData\Local\Programs\Bex\bex.exe";
+        let before = registry.dump();
+        update(exe).unwrap();
+        assert_eq!(registry.dump(), before, "nothing is installed");
+
+        for (name, value) in [
+            ("InstallLocation", r"c:\users\a\AppData\Local\Programs\Bex"),
+            ("DisplayVersion", "0.1.7"),
+        ] {
+            let value = Text {
+                text: value.into(),
+                expands: false,
+            };
+            registry.set_text(INSTALLED, name, &value).unwrap();
+        }
+        update(A).unwrap();
+        assert_eq!(text("DisplayVersion").unwrap(), "0.1.7");
+        update(exe).unwrap();
+        assert_eq!(text("DisplayVersion").unwrap(), "0.1.8");
     }
 }

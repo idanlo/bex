@@ -9,6 +9,9 @@
 //! | `--from-windows` | Before a path: Windows started Bex for a folder that another program opens, which may also say which file to select |
 //! | `--win-e=on`, `--win-e=off`, `--folders=on`, `--folders=off`, `--restore-windows` | For an installer, without a window: see [`switches`] |
 //!
+//! | `--version` | Writes the version and ends, without a window. An older Bex asks a new `bex.exe` before it takes its place |
+//! | `--restarted=<process id>` | Bex starts itself so after an update: it waits until that process has ended, and opens its tabs |
+//!
 //! When Bex runs already, it opens the tab or the window, and this process ends.
 //!
 //! | Variable | |
@@ -37,6 +40,7 @@ mod place;
 mod services;
 mod switches;
 mod tabs;
+mod update;
 
 #[cfg(any(windows, test))]
 use std::ffi::OsStr;
@@ -74,6 +78,7 @@ use crate::{no_window::Failure, services::Services};
 
 fn main() {
     bex_platform::process::init();
+    update::say_version_if_asked();
     bex_platform::process::leave_file_explorer_button();
     // Bex starts itself once more to draw some PDFs. That process ends in here.
     bex_preview::pdf::serve_if_asked();
@@ -86,10 +91,15 @@ fn start(folder: DataFolder) {
     let gallery = std::env::args()
         .skip(1)
         .any(|argument| argument == "--gallery");
-    let launch = LaunchRequest::new(
+    let mut launch = LaunchRequest::new(
         std::env::args_os().skip(1),
         std::env::current_dir().ok().as_deref(),
     );
+    if let Some(before) = bex_platform::process::takes_over_from() {
+        // It writes its files at its end, and holds the name that says that Bex runs.
+        bex_platform::process::wait_for_end(before, TAKE_OVER);
+        launch.restarted = true;
+    }
     let key = folder.path().to_string_lossy().into_owned();
     let selecting = Selecting::begin(&launch, &key);
     // Before the log: it belongs to the Bex that runs already.
@@ -263,6 +273,10 @@ impl Default for Files {
     }
 }
 
+/// How long a Bex that takes over from itself waits for the one before. That one gives running copies five seconds to stop,
+/// and shells and uploads two each.
+const TAKE_OVER: Duration = Duration::from_secs(15);
+
 /// Where in the data folder Bex writes down which files it has not finished.
 const UNFINISHED: &str = "unfinished";
 
@@ -396,7 +410,7 @@ fn first_folder(saved: &SavedFiles, launch: &LaunchRequest) -> Option<Location> 
     if let Some(place) = launch.open.last() {
         return Location::parse(place).ok();
     }
-    if !saved.settings().reopen_tabs {
+    if !launch.restarted && !saved.settings().reopen_tabs {
         return None;
     }
     let state = saved.state();
@@ -504,6 +518,8 @@ fn init_features(services: &Services, views: Store<FolderViews>, cache: &Path, c
         cx,
     );
     tabs::init(services, cache, cx);
+    // In front of the licences in Settings, About.
+    update::init(cx);
     notices::init(services, cx);
 }
 
@@ -553,6 +569,7 @@ fn open_workbench(
                 }
             })
             .ok();
+        cx.update(update::begin);
     })
 }
 

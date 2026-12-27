@@ -62,6 +62,8 @@ pub struct Settings {
     pub unknown_certificate: UnknownCertificate,
     /// Fetch the certificate of an issuer that an S3 server leaves out, from the address in the server's own one.
     pub fetch_certificates: bool,
+    /// Look for a newer Bex once a day. Only a build that was given an address to ask obeys it.
+    pub updates: bool,
 
     /// The shell of a new terminal tab, by the name that the terminal gives it. `None`: the first one found.
     pub default_shell: Option<String>,
@@ -97,6 +99,7 @@ impl Default for Settings {
             preview_office: true,
             unknown_certificate: UnknownCertificate::Remember,
             fetch_certificates: true,
+            updates: true,
             default_shell: None,
             terminal_text_size: 13,
             confirm_paste_lines: true,

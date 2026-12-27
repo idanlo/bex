@@ -6,6 +6,9 @@
 #   tools/build-win --x64                x86_64 instead of ARM64 (most real PCs)
 #   tools/build-win -p bex-cli           one package only (repeatable)
 #   tools/build-win --stage NAME         stage folder name; default is this checkout's folder name
+#   tools/build-win --updates-from FILE  a bex.exe that updates itself (docs/updates.md). FILE is outside the repository and
+#                                        has two lines, address=... and key=...
+#                                        Without it Bex asks nobody for updates, whatever the environment says.
 #
 # Output: ~/.cache/bex/out/<stage>/*.exe, which every VM sees as Z:\bex-out\<stage>\.
 # Ends with an error if an .exe needs a function that Windows 10 does not have (tools/check-imports).
@@ -20,16 +23,31 @@ STAGE="$(basename "$ROOT")"
 TRIPLE="aarch64-pc-windows-msvc"
 PROFILE_FLAG=""; PROFILE_DIR="debug"
 PACKAGES=()
+UPDATES=""
+unset BEX_UPDATE_ADDRESS BEX_UPDATE_KEY
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --release) PROFILE_FLAG="--release"; PROFILE_DIR="release"; shift ;;
     --x64) TRIPLE="x86_64-pc-windows-msvc"; shift ;;
     --stage) STAGE="$2"; shift 2 ;;
+    --updates-from) UPDATES="$2"; shift 2 ;;
     -p) PACKAGES+=("-p" "$2"); shift 2 ;;
     *) echo "build-win: unknown option $1" >&2; exit 2 ;;
   esac
 done
+if [ -n "$UPDATES" ]; then
+  [ -r "$UPDATES" ] || { echo "build-win: can't read $UPDATES" >&2; exit 2; }
+  case "$(cd "$(dirname "$UPDATES")" && pwd -P)/" in
+    "$(cd "$ROOT" && pwd -P)"/*) echo "build-win: $UPDATES is inside the repository. An address must never get in there." >&2; exit 2 ;;
+  esac
+  BEX_UPDATE_ADDRESS="$(sed -n 's/^address=//p' "$UPDATES")"
+  BEX_UPDATE_KEY="$(sed -n 's/^key=//p' "$UPDATES")"
+  if [ -z "$BEX_UPDATE_ADDRESS" ] || [ -z "$BEX_UPDATE_KEY" ]; then
+    echo "build-win: $UPDATES needs the lines address=... and key=..." >&2; exit 2
+  fi
+  export BEX_UPDATE_ADDRESS BEX_UPDATE_KEY
+fi
 [ ${#PACKAGES[@]} -gt 0 ] || PACKAGES=(-p bex-app -p bex-cli)
 
 FREE_GB=$(df -g / | awk 'NR==2 {print $4}')
@@ -123,6 +141,7 @@ for line in open(sys.argv[1]):
   echo "commit=$(git rev-parse --short HEAD)$(git diff --quiet || echo '+dirty')"
   echo "triple=$TRIPLE"
   echo "profile=$PROFILE_DIR"
+  echo "updates=$([ -n "$UPDATES" ] && echo yes || echo no)"
   echo "built=$(date '+%Y-%m-%d %H:%M:%S')"
 } > "$OUT/BUILD.txt"
 

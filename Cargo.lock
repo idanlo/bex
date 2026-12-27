@@ -441,6 +441,7 @@ dependencies = [
  "bex-term",
  "bex-terminal-ui",
  "bex-ui",
+ "bex-update",
  "bex-workbench",
  "flate2",
  "futures",
@@ -780,6 +781,21 @@ dependencies = [
  "log",
  "unicode-bidi",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "bex-update"
+version = "0.1.7"
+dependencies = [
+ "base64 0.23.1",
+ "bex-platform",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+ "windows",
 ]
 
 [[package]]

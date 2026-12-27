@@ -22,6 +22,7 @@ bex-scan = { path = "crates/bex-scan" }
 bex-preview = { path = "crates/bex-preview" }
 bex-term = { path = "crates/bex-term" }
 bex-settings = { path = "crates/bex-settings" }
+bex-update = { path = "crates/bex-update" }
 bex-ui = { path = "crates/bex-ui" }
 bex-workbench = { path = "crates/bex-workbench" }
 bex-browser = { path = "crates/bex-browser" }
