@@ -1,13 +1,16 @@
 //! This process.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use bex_core::entry::Time;
 use parking_lot::Mutex;
 use windows::{
     Wdk::Storage::FileSystem::RtlSetProcessPlaceholderCompatibilityMode,
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE},
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HMODULE},
         System::{
             Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE},
             Diagnostics::Debug::{
@@ -33,7 +36,8 @@ use windows::{
             Input::KeyboardAndMouse::*,
             Shell::SetCurrentProcessExplicitAppUserModelID,
             WindowsAndMessaging::{
-                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, WSF_VISIBLE,
+                AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+                WSF_VISIBLE,
             },
         },
     },
@@ -88,6 +92,24 @@ pub fn leave_file_explorer_button() {
 fn is_file_explorer_button(link: &str) -> bool {
     let link = link.to_lowercase();
     link.ends_with(r"\user pinned\taskbar\file explorer.lnk")
+}
+
+/// Hands on the place in front to a process that was started just now. Windows refuses that until the process has loaded
+/// `user32.dll`, and would open its window behind the others if this program had closed its own before.
+pub fn let_come_to_front(id: u32) {
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        // SAFETY: a number is passed along, and an id that nobody has is an error.
+        let Err(error) = (unsafe { AllowSetForegroundWindow(id) }) else {
+            return;
+        };
+        // Refused for good: this program isn't in front itself.
+        if error.code() == ERROR_ACCESS_DENIED.to_hresult() || Instant::now() >= until {
+            log::info!("the new window may stay behind: {error}");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 pub fn wait_for_end(id: u32, patience: Duration) {

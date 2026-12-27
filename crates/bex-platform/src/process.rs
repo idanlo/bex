@@ -62,15 +62,20 @@ pub fn wait_for_first_frame() {
 const RESTARTED: &str = "--restarted=";
 
 /// Starts the `bex.exe` that is there now, for the same person and with the same environment. It waits until this process
-/// has ended. Blocks until Windows has made it.
+/// has ended. Blocks until the new one may come to the front, a second at most. Close the windows after that: only the
+/// program in front can hand on its place.
 pub fn start_again() -> std::io::Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
+    let started = std::process::Command::new(std::env::current_exe()?)
         .arg(format!("{RESTARTED}{}", std::process::id()))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
+        .spawn()?;
+    #[cfg(windows)]
+    crate::win::process::let_come_to_front(started.id());
+    #[cfg(not(windows))]
+    drop(started);
+    Ok(())
 }
 
 /// Whom this process takes over from, if [`start_again`] has started it.
