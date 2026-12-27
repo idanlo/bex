@@ -232,7 +232,7 @@ panic = "unwind"
 bex-app.opt-level = 3
 bex-cli.opt-level = 3
 bex-bench.opt-level = 3
-# Every picture of the window. Our own UI crates are not here: at 3 they add 3.3 MB, and no key or scroll is faster.
+# Every picture of the window. Our own UI crates are not here: at 3 they add 3 to 5 MB, and no key or scroll is faster.
 gpui.opt-level = 3
 gpui_platform_windows.opt-level = 3
 gpui_renderer_d3d11.opt-level = 3
@@ -311,6 +311,8 @@ md-5.opt-level = 3
 # Text, code and documents. Without them coloured source takes 12% longer, a workbook 14 to 60%.
 bex-preview.opt-level = 3
 encoding_rs.opt-level = 3
+# Guesses how an old text file is written, letter by letter. Without it one in Hebrew (Windows-1255) takes 21% longer.
+chardetng.opt-level = 3
 simdutf8.opt-level = 3
 syntect.opt-level = 3
 bincode.opt-level = 3

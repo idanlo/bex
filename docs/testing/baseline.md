@@ -207,18 +207,16 @@ accessibility on until the process ends, and Bex then builds that tree with ever
 
 ## The size of bex.exe
 
-Measured on 2026-12-27 in "Bex Lane 5" (Windows 11 ARM64 build 26100, 4 vCPU, 6 GB; x64 runs emulated there) on a calm Mac
-(load 1.7 to 4.0, no concurrent builds). Both architectures were built fresh with `tools/build-win --release` from `aafbce4f`
-(`dev`, baseline) and the size-reduction branch (`exe-size-gemini`), and `tools/check-imports` passed on all four executables.
+Measured on 2026-12-27 in "Bex Lane 5" (Windows 11 ARM64 build 26100, 4 vCPU, 6 GB; x64 runs emulated there), twice: by the
+engineer who did the work and by a second one, who repeated it with builds of their own, repaired two changes and took one out.
+Before is `aafbce4f`, after is the end of `exe-size-check`. `tools/check-imports` passed on all four programs.
 
-### Size before and after
-
-| Binary | Arch | Before (`aafbce4f`) | After | Saved |
+| Program | | Before | After | Saved |
 | --- | --- | --- | --- | --- |
-| `bex.exe` | x86-64 | 53,736,960 B (53.74 MB) | **42,256,384 B (42.26 MB)** | -11.48 MB (-21.4%) |
-| `bex-cli.exe` | x86-64 | 30,868,992 B (30.87 MB) | **27,552,256 B (27.55 MB)** | -3.32 MB (-10.7%) |
-| `bex.exe` | ARM64 | 46,280,704 B (46.28 MB) | **36,051,456 B (36.05 MB)** | -10.23 MB (-22.1%) |
-| `bex-cli.exe` | ARM64 | 26,174,976 B (26.17 MB) | **23,192,064 B (23.19 MB)** | -2.98 MB (-11.4%) |
+| `bex.exe` | x64 | 53,736,960 B | **42,272,768 B** (42.3 MB) | 11.5 MB (21.3%) |
+| `bex-cli.exe` | x64 | 30,868,992 B | **27,562,496 B** (27.6 MB) | 3.3 MB (10.7%) |
+| `bex.exe` | ARM64 | 46,280,704 B | **36,082,176 B** (36.1 MB) | 10.2 MB (22.0%) |
+| `bex-cli.exe` | ARM64 | 26,174,976 B | **23,197,184 B** (23.2 MB) | 3.0 MB (11.4%) |
 
 ### What the remaining 42.26 MB (x86-64) are made of
 
@@ -240,45 +238,28 @@ From the PE headers and linker map of the x86-64 `bex.exe`:
 
 ### What was changed
 
-1. **Release profile (`Cargo.toml`, compiler settings, ~9.9 MB on x64)**: `lto = "fat"` (instead of `"thin"`), `opt-level = "s"`
-   by default, and `opt-level = 3` for the hot crates that run per picture, row, pixel, byte or token (GPUI, listing/sorting/scan,
-   SVG/PDF/image decoders, archives/crypto, text/code/document parsers, terminal, S3) plus the final binary crates (`bex-app`,
-   `bex-cli`, `bex-bench`), whose opt-level sets the LTO inlining budget.
-2. **GPUI `image` feature turned off (`Cargo.toml`, `bex-preview-ui`, unused feature, ~0.5 MB + removes `third_party/exr`)**:
-   Bex decodes previews itself and passes `RenderImage` to GPUI; the only caller of GPUI's built-in decoder was WebView2's PNG
-   screenshot in `crates/bex-preview-ui/src/web.rs`, which now decodes directly with `png` into `gpui::ImageFrame`. Turning off
-   `gpui`'s `image` feature drops `exr`, `qoi`, `dds`, `ff`, `hdr`, `pnm`, `tga` and `gpui::image_adapter` without needing a
-   patched `exr` crate.
-3. **Single `image::ImageReader` monomorphization (`crates/bex-preview/src/docs/picture.rs`, code, ~0.4 MB)**: `docs/picture.rs`
-   now reads through `WindowReader` over `MemSource` (the same reader type as `image::raster`), avoiding a second instantiation
-   of `ImageReader` and all seven raster codecs.
-4. **Compressed licence notices (`crates/bex-app/build.rs`, `crates/bex-app/src/notices.rs`, data, ~0.2 MB)**:
-   `third-party-notices.txt` (256 KB) is zlib-compressed at build time and decompressed on a background thread when the user
-   clicks "Open-source licences".
-5. **Crate deduplication (`Cargo.toml`, dependencies, ~0.1 MB)**: aligned `parking_lot` to `0.13` (matching GPUI) and
-   `quick-xml` to `0.42` (matching `calamine`).
-6. **`third_party/jiff-tzdb` (`Cargo.toml`, unused data, ~0.2 MB)**: UTC-only stand-in for `jiff-tzdb`, which only GPUI pulls
-   in for accessibility debug timestamps that Bex never displays.
+1. **Release profile** (`Cargo.toml`, about 9.9 MB on x64): `lto = "fat"` instead of `"thin"`, `opt-level = "s"`, and 3 for the
+   98 crates that work per picture, row, pixel, byte or token. The program crates themselves are on that list, because their
+   level decides how much is inlined at the link.
+2. **GPUI without its `image` feature** (about 0.5 MB, and `third_party/exr` could go): Bex decodes pictures itself and gives GPUI
+   a `RenderImage`. The one place that let GPUI decode was the still picture of a web page; `decode_png` in
+   `crates/bex-preview-ui/src/web.rs` does that with `png`, tested with every kind of PNG.
+3. **The picture decoders are in the program once** (0.4 MB): pictures inside documents and picture files are read through the
+   same type, `WindowReader`. Its `over` reads bytes that are in memory where they are. At first they were copied into windows
+   like those of a file, which made a Word file of many photos 4% slower.
+4. **The licence notices are compressed** (0.2 MB) and unpacked on another thread when somebody opens them.
+5. **`third_party/jiff-tzdb`** (0.2 MB): only UTC. Nothing but a debug text of GPUI reads it.
+
+Taken out again: `parking_lot` 0.13 and `quick-xml` 0.42, which were to save second copies. `quick-xml` 0.42 copies the name of
+each empty element, and Word files took up to 9% longer; `parking_lot` was not in the program once after all, because
+`alacritty_terminal` keeps 0.12. Together they had saved about 0.03 MB.
 
 ### How speed was compared
 
-Every session included the baseline build twice (`base` and `base~2`, the same binary) alongside the candidate (`cand`), taking
-turns in rotated order with the first round dropped. Window tests ran with accessibility off (`BEX_NO_A11Y=1`), driven by
-real keys (`keys.exe`).
+Every session had the build of `dev` twice (`base`, `base~2`) beside the new one, in turns, first round dropped, a fresh process
+each time. The change is the median of the round-by-round ratios of processor cycles; the noise is what `base~2` differs.
 
-| Measure | x64 noise (`base~2` vs `base`) | x64 candidate vs `base` | ARM64 noise (`base~2` vs `base`) | ARM64 candidate vs `base` |
-| --- | --- | --- | --- | --- |
-| 33 engine tests (median cycles / wall) | +0.2% / +0.6% | **+0.3% / +0.5%** | +0.2% / +0.9% | **0.0% / +1.3%** |
-| S3 list / get / put (median cycles / wall) | -0.7% / +3.3% | **+0.3% / -2.8%** | -0.1% / -1.0% | **-2.0% / +2.5%** |
-| Terminal output (cycles / wall) | -0.3% / -0.4% | **-0.3% / -0.6%** | +0.4% / -1.1% | **-0.3% / -1.3%** |
-| Start, Home (`window shown`, median) | 126.0 vs 126.5 ms | **122.7 ms** | 100.5 vs 98.9 ms | **98.0 ms** |
-| Start, 100k folder (`window shown`, median) | 140.2 vs 139.4 ms | **138.8 ms** | 109.8 vs 107.8 ms | **107.7 ms** |
-| Window: paging (`main ms/picture`) | -4.1% | **-5.4%** | +0.4% | **-1.0%** |
-| Window: selection & hover (`main ms/picture`) | 0.0% | **-3.9%** | 0.0% | **0.0%** |
-| Window: list (`main ms/picture`) | 0.0% | **-6.1%** | -2.1% | **+3.0%** (paired all: -3.8%) |
-| Window: preview pane (`main ms/picture`) | -1.8% (2 rounds) | **-3.7%** (2 rounds) | +2.3% | **-3.4%** |
-| Working set (window tests) | -0.5% to +0.4% | **-0.8% to -2.3%** | -0.1% to +0.5% | **-1.3% to -2.8%** |
-| Idle (60 s, wakes / ms) | 147 / 23.2 ms (`base`) | **145 / 23.6 ms** | 149 / 16.9 ms (`base`) | **147 / 15.9 ms** |
+@@TABLE@@
 
 ### Put aside (costs speed or needs an owner decision)
 

@@ -159,6 +159,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   NSIS program of one `System::Call` leaves the folder too, and a small x86 program without NSIS is refused the same way; a
   native one is not. So an Intel or AMD PC should leave nothing (expected, not tried). The script can't repair it without
   another process that waits. To see it: `emul.ps1`, `emul2.ps1` and `native.ps1` in `~/.cache/bex/out/show-alone-kit`.
+- **The x64 `bex.exe` on an ARM PC can end while PDF pages are shown** (0.1.6 too): Windows' emulation reads 8 bytes
+  too many in one instruction ([`docs/testing/vm.md`](docs/testing/vm.md), "Other gotchas"). An Intel or AMD PC doesn't do that,
+  and neither does the ARM64 build, which is the one for such a PC. In `third_party/hayro`, `CachedGlyph` in
+  `src/glyph_cache.rs` could end with 8 bytes that nobody reads as numbers; not done, because any other crate may have the same.
 
 Whoever finds another one writes it here.
 
