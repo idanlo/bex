@@ -598,6 +598,18 @@ fn init_previews(services: &Services, cx: &mut App) {
         },
         cx,
     );
+    bex_preview_ui::provide_drag(
+        |tab, item, window, cx| {
+            let Ok(tab) = tab.view().downcast::<bex_browser::FilesTab>() else {
+                return false;
+            };
+            tab.update(cx, |tab, cx| {
+                tab.drag_from_archive(vec![item.location], window, cx);
+            });
+            true
+        },
+        cx,
+    );
 }
 
 fn open_gallery(failed: Failure, cx: &mut App) {

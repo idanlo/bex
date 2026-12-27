@@ -42,10 +42,12 @@ pub(crate) fn files(
         .collect()
 }
 
-/// Files from archives and from S3 are opened in a folder of ours, which is no place to come back to.
+/// Files from archives and from S3 are opened in a folder of ours, and dragged from the one beside it. Those are no places
+/// to come back to.
 fn is_for_opening(folder: &LocalPath) -> bool {
     // Not as paths of the standard library: from ours they start with `\\?\`, and the other one doesn't.
-    LocalPath::from_path(&opened_folder()).is_some_and(|ours| folder.is_inside(&ours))
+    let ours = LocalPath::from_path(&opened_folder()).and_then(|opened| opened.parent());
+    ours.is_some_and(|ours| folder.is_inside(&ours))
 }
 
 /// The folders in the section, from the top down: Bex's own, and below them those that Explorer lists.

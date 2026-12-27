@@ -202,17 +202,18 @@ impl<'a> Record<'a> {
 
     /// The name, if the record says how it is written. The other names need a guess.
     fn decided_name(&self) -> Option<Cow<'a, str>> {
-        if self.name.is_ascii() {
-            return Some(String::from_utf8_lossy(self.name));
-        }
-        // Unicode Path: UTF-8, valid only while the plain name is the one it was made for.
+        // Unicode Path: UTF-8, valid only while the plain name is the one it was made for. Also beside a name in ASCII, and
+        // whatever version it claims: the list in the preview does it that way (the `zip` crate), and an item that is opened
+        // or dragged there is found here by its name.
         let unicode = self.extras().find_map(|(id, field)| {
             let (head, name) = field.split_at_checked(5)?;
-            let right = id == 0x7075 && head[0] == 1;
-            (right && u32_at(head, 1) == crc32fast::hash(self.name)).then_some(name)
+            (id == 0x7075 && u32_at(head, 1) == crc32fast::hash(self.name)).then_some(name)
         });
         if let Some(name) = unicode.and_then(|name| std::str::from_utf8(name).ok()) {
             return Some(name.into());
+        }
+        if self.name.is_ascii() {
+            return Some(String::from_utf8_lossy(self.name));
         }
         (self.flags() & UTF_8 != 0).then(|| String::from_utf8_lossy(self.name))
     }
@@ -888,6 +889,28 @@ pub(crate) mod tests {
         assert_eq!(paths(&contents)[0], "çÖüàÉëÜ.txt");
         assert_eq!(paths(&contents)[2..], names[2..]);
         assert_eq!(contents.encoding, Some(Encoding::WESTERN_DOS));
+    }
+
+    /// The list in the preview has the second name, and opens and drags by it.
+    #[test]
+    fn names_are_the_ones_that_the_preview_shows() {
+        let mut raw = Raw::default();
+        for (plain, unicode, version) in [("a.txt", "b.txt", 1), ("b.txt", "a.txt", 2)] {
+            let mut extra = vec![0x75, 0x70, 5 + 5, 0, version];
+            extra.extend(crc32fast::hash(plain.as_bytes()).to_le_bytes());
+            extra.extend(unicode.as_bytes());
+            raw.add(RawEntry {
+                name: plain.as_bytes(),
+                extra: &extra,
+                ..Default::default()
+            });
+        }
+        let bytes = raw.finish();
+        let (_, contents) = list(bytes.clone(), None);
+        assert_eq!(paths(&contents), ["b.txt", "a.txt"]);
+        let other = zip::ZipArchive::new(io::Cursor::new(bytes)).unwrap();
+        let shown = (0..2).map(|at| other.by_index_data(at).unwrap().name_raw().to_vec());
+        assert_eq!(shown.collect::<Vec<_>>(), [b"b.txt", b"a.txt"]);
     }
 
     #[test]

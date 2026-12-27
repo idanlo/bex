@@ -248,6 +248,11 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 - Resting on a tab for 500 ms switches to it. Resting on a closed navigation pane item for 800 ms opens it. Folders in the list don't open by themselves.
 - Dropping a folder on itself or inside itself is not allowed. Dropping items where they already are does nothing, except with Ctrl, which makes copies.
 - Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. What comes from S3 can be dropped on every folder, tab and place in Bex, and on nothing outside it yet: other programs refuse it.
+- **Out of an archive** files are dragged from an archive that is open as a tab, and one at a time from the list of an archive in the preview pane and in Quick Look. Always a copy: the archive stays as it is, and Shift moves nothing. Folders are not dragged; of a selection only the files are.
+  - Bex extracts the files to a temporary folder first, and the drag starts when they are there. For a small file that is at once. After 300 ms the status bar says "Getting “report.pdf” ready to drag…", with several files "Getting 3 items ready to drag…", for as long as the button is held.
+  - Letting go before that, or Esc, gives it up: the unfinished copy is removed, nothing is clicked, selected or renamed.
+  - All files or none: if one can't be extracted, nothing is dragged, and a dialog says why: "Can't drag “report.pdf”".
+  - The copies stay until Bex closes, because the other program may still be reading them. One that is being read right then goes at the next start, and one that somebody has changed stays.
 
 ### Columns
 
@@ -501,7 +506,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | One file | The content. The Details button ("i") beside Open shows facts below it that the list doesn't have, and hides them again: only the content is there until somebody presses it. The choice holds for every file and window, and over a restart. The button is there for every single file, also one without such facts, and not for a folder or an archive |
 | One folder | The list of what is in it, folders first, and above it one line with the number of items and the size, counted while you wait: "12 files, 3 folders, 1.2 GB", with " so far" at the end until it is all counted. A click on a folder in the list expands or collapses it. A double-click on a row opens it: a file as Enter in the main list does, and a folder becomes the one that the tab shows, so that Back returns. In Quick Look too, which then closes. On a network drive and in S3 only what is directly inside is counted, and the size is left out if there are folders in it |
 | Several | In the middle: "3 items selected", total size, and the count of each type. It follows when one of the files gets another size. The size is left out if there is a folder among them that nobody has counted. The pane says the same while Quick Look shows one of them. Quick Look stays on its item when other files change or go; if its own one goes, it shows the next, or the one before. It follows when the focus moves. More than 5,000 items are only counted: no size and no types |
-| An archive | Its list of files, below the same line as for a folder. For a protected one it ends with ", protected with a password". Clicks do the same as in the list of a folder: a double-click on a folder goes into the archive at that folder. Nothing opens where the name in the archive is one that Windows refuses, or could mean two items |
+| An archive | Its list of files, below the same line as for a folder. For a protected one it ends with ", protected with a password". Clicks do the same as in the list of a folder: a double-click on a folder goes into the archive at that folder. A file can be dragged out of the list ([section 4](#drag-and-drop)); a folder can't. Nothing opens or is dragged where the name in the archive is one that Windows refuses, or could mean two items |
 | A `.tar.gz` (or `.tar.xz`, `.tar.bz2`, `.tar.zst`) that is large | Such a file has no list, so all before an entry has to be unpacked to find it. After 256 MB unpacked or 5 seconds it stops, and says "More than 1,234 files, 5 folders". On a network drive it stops after 16 MB read or 1 second (5 seconds if the file itself is no larger than 16 MB), in S3 after 16 MB read or 5 seconds. If nothing was found until then: "This file is too large to preview (4.20 GB)." with "Preview anyway", which goes on with the limits of this PC. A plain `.tar` has its headers read and the files skipped; on a network drive it stops after 16 MB read, too, and in S3 after 16 MB read or 5 seconds |
 | A single compressed file (`.log.gz`) | Its text, of a long one the first 4 MB up to the last whole line. Then "First 37,558 lines" is below, and the fact says "Lines: First 37,558". Where the last line is a long one, its first part stays, "Only the first part is shown." is below, and the fact says "Lines: More than 37,558" (nothing if there is only that line). If reading fails on the way, all that came before is shown, with "This file can't be read to the end." below. Zeros after the end of a `.gz` are no error. One that is no text is a list with its name, without a size if that isn't known |
 | A text of more than 16 MB, or any text on a network drive that is longer than 64 KB | Its first lines at once. Its lines are counted as far as somebody scrolls. Before that, the first 16 MB of a file on this PC are, and elsewhere as much as fills the view, up to 1 MB. Meanwhile the scroll bar is as long as the size of the file says, and the fact says "Lines: About 26,000,000", in two digits. If fewer than ten lines were found by then (a file with one very long line), there is no such fact yet, and the bar has room for 500 lines, so that one can go on to what comes after them. Scrolling, dragging the bar and End go anywhere. What lies between has to be read first: after 300 ms the line of progress at the top says that it goes on ("Loading the preview"). Scrolling back ends it. The bar then goes to where these lines are, and whoever went to the end stays at the end. Once all is counted, the fact is exact, and prose that is short enough is broken at the edge; until then it scrolls sideways. In S3 and inside an archive the bar goes about 4 MB beyond what was read, and further each time somebody gets there: End goes that far, and the next End further. Ctrl+A and Ctrl+C copy the whole text, up to 64 MB, counted or not |
@@ -705,7 +710,7 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 
 - Reads ZIP, 7z, TAR with gzip, bzip2, xz or zstd. Creates ZIP, 7z and TAR.
 - Until Bex reads RAR, CAB and ISO, they are files like any other: Enter hands them to Windows, which opens or mounts them, and there is no Extract.
-- **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder.
+- **Enter** opens an archive like a folder, read-only. Files can be previewed, copied and dragged out. Opening a file inside extracts a read-only copy to a temporary folder. Dragging one extracts an ordinary copy, with the date it has in the archive, and gives that to the target ([section 4](#drag-and-drop)).
 - **Extract here** puts the contents next to the archive, exactly as they are inside.
 - **Extract to “name\”** makes a folder with the archive's name without its extension, or without both for a packed TAR: “t70\” for t70.zip, t70.tar.gz and t70.tgz. The menu names the folder that is made. If the archive holds a single folder with that same name, there is no second level.
 - **Extract to…** asks for a folder, starting with the one the archive is in. It has "Show files when finished", on by default.
@@ -714,7 +719,7 @@ Undo and redo cover move, copy, rename, new folder or file, delete to the Recycl
 - Several archives: one operation each, all in one row of the flyout, "Extracting 4 archives".
 - **Compress to** starts at once, next to the items, named after the single item or the folder, and opens the name for editing. No dialog.
 - Files that are copied in an archive with Ctrl+C can be pasted in Bex, not in other programs. Pasting extracts them.
-- A protected archive asks for its password when it is opened like a folder, and again when a file in it is opened if that was cancelled. The answer holds for the list, the preview and everything opened from it. While the names are protected too, the list says "“payroll.7z” is protected." with the button "Enter password…".
+- A protected archive asks for its password when it is opened like a folder, and again when a file in it is opened if that was cancelled. The same question comes when a file is dragged and the password isn't known yet; that drag is over, and the next one works. The answer holds for the list, the preview and everything opened from it. While the names are protected too, the list says "“payroll.7z” is protected." with the button "Enter password…".
 - Progress, conflicts, problems and undo are the same as for copying, but for one starting choice: a newer file from an archive starts with "Keep both", because what it would replace is gone for good. Extraction goes to a hidden temporary name first, so a cancelled one leaves nothing half-written. That folder is always a new one: if Bex was ended by force and somebody has changed a file in the hidden folder that stayed, extracting again leaves it alone.
 - If Bex is ended by force (Task Manager, power), the next start of Bex on that PC removes the unfinished files it left, without a message. It removes only what it wrote down itself and nobody has changed since. When in doubt a file stays.
 
@@ -1118,6 +1123,7 @@ Left: counts. Right: operations, place, view buttons.
 | S3 | "1,000 objects, loading more…" |
 | Terminal | "Windows PowerShell" and "128 × 41" |
 | Storage | "403 GB in 1,284,906 files" |
+| Files are dragged out of an archive and not ready after 300 ms | "Getting “report.pdf” ready to drag…" |
 | Just finished | "Moved 12 items" and "Undo" for 8 seconds |
 | The network path can't be copied | "Nothing was copied: Windows doesn't say which network folder S: stands for." for 8 seconds |
 | "Not now" on the card of the first start | "You can open Bex with Win+E later: Settings, Startup." for 8 seconds |
@@ -1308,6 +1314,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Status bar** | | | |
 | `status` | "Status bar" | `Status` | StatusBar |
 | `status.count`, `status.selection` | The text | `Label` | Text |
+| `status.drag` | "Getting “report.pdf” ready to drag…" | `Label` | Text |
 | `status.space` | "71.4 GB free of 476 GB" | `Button` | Button |
 | `status.details`, `status.icons` | "Details", "Large icons" | `Button`, toggled | Button |
 | **Storage** | | | |

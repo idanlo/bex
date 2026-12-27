@@ -202,6 +202,15 @@ pub(crate) fn opened_copy(name: &str) -> SharedString {
     format!("Opened a read-only copy of “{name}”. Changes to it don't go to S3.").into()
 }
 
+/// What the status bar says while files are extracted for a drag.
+pub(crate) fn getting_ready(first: &str, count: usize) -> SharedString {
+    match count {
+        1 => format!("Getting “{first}” ready to drag\u{2026}"),
+        count => format!("Getting {} ready to drag\u{2026}", items(count as u64)),
+    }
+    .into()
+}
+
 /// The question before deleting, and its button.
 pub(crate) fn delete_question(
     first: &Entry,

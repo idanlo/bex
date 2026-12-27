@@ -412,6 +412,7 @@ impl FilesTab {
 
     /// The list hears it as well as [`follow`]: a tap on a touchpad is over before there is another frame.
     pub(crate) fn left_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_fetching(cx);
         if self.pointer.press.is_none() {
             return;
         }

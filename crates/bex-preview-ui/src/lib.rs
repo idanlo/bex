@@ -103,6 +103,16 @@ pub fn provide_open(
     previews::set_open_item(open, cx);
 }
 
+/// Says how to drag a file that is listed in the preview of an archive.
+///
+/// `drag(tab, item, window, cx)` is called while the left button is down. It returns whether the tab can do that.
+pub fn provide_drag(
+    drag: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    previews::set_drag_item(drag, cx);
+}
+
 /// Shows or hides the preview pane, in every window.
 pub fn toggle_pane(cx: &mut App) {
     ShellLayout::update(cx, |layout| layout.preview = !layout.preview);

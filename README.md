@@ -174,6 +174,10 @@ Press Enter on a ZIP, 7z or TAR file (also `.tar.gz`, `.tar.xz` and `.tar.zst`) 
 it first. Files inside have previews too. **Extract** unpacks it into a folder of its own, into this folder, or to a
 place you choose.
 
+To take out only one file, drag it: from the open archive, or straight from the list that the preview pane shows of an
+archive. Drop it on a folder in Bex, the desktop, File Explorer or another program. The file is unpacked while you hold
+the button; when that takes a while, the status bar says so. Folders can't be dragged out.
+
 ![A zip file opened as if it were a folder. The address bar ends in invoices-november.zip, the list shows the invoices inside, and the preview pane shows one of them.](docs/screenshots/archive-as-folder.png)
 *Inside a zip file. The invoice on the right was not unpacked first.*
 
@@ -374,7 +378,8 @@ Bex", turn them off under Settings, Startup first, or Win+E stops working and ot
 Then close Bex, and delete `bex.exe`, and `bex.exe.old` if there is one. Either way these stay until you delete them:
 
 - the folder `%LOCALAPPDATA%\Bex`
-- the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3
+- the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3, or dragged out of an
+  archive
 - if you added S3 locations: the entries that begin with `Bex/` in Windows' Credential Manager, under Windows
   Credentials
 
@@ -632,8 +637,8 @@ Bex is young. These parts do not exist yet:
   close to the original, not exact. Charts in Excel files are not drawn, and Bex says so under the sheet. Old `.xls`
   files show plain numbers without their format, and right-to-left sheets are right in `.xlsx` files only.
 - **RAR, CAB and ISO files** do not open in Bex; it hands them to Windows. New archives are always ZIP.
-- **Dragging files out of an open archive,** or pasting them into another program. Ctrl+C there and Ctrl+V in another
-  folder in Bex works.
+- **Pasting files from an open archive into another program.** Ctrl+C there and Ctrl+V in another folder in Bex works,
+  and so does dragging them out.
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.

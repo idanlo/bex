@@ -275,10 +275,12 @@ pub trait DragDrop: Send + Sync {
     /// Drags files out of the window. Returns at once, may be called inside an update, and calls `done` when the drag
     /// is over, outside of any update.
     ///
-    /// If the button has been released in the meantime, nothing happens and the result is empty.
+    /// If the button has been released in the meantime, nothing happens and the result is the error `Cancelled`: no program
+    /// has heard of the files.
     fn start_drag(&self, window: Owner, drag: Drag, done: DragDone) -> Result<()>;
 
-    /// Drags files out and returns when that is over, with what the target says it does: an empty set if it was given up.
+    /// Drags files out and returns when that is over, with what the target says it does: an empty set if it was given up,
+    /// and the error `Cancelled` if no button was down.
     ///
     /// Runs a modal loop until the button is released. **Never call it inside an entity update, nor from a task**
     /// (`cx.spawn`). GPUI runs no other task until the one it is running returns, so every load, timer and animation
