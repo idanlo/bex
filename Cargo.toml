@@ -209,10 +209,10 @@ panic = "unwind"
 opt-level = 3
 debug = false
 
-# bex.exe is as small as it can be without being slower; where the two are in doubt, speed wins (26 Dec 2026: 53.4 MB
-# before, 43.5 MB since). Most of the program runs once per click, and there nobody can tell `"s"` (small) from `3` (fast).
-# What runs for every picture, row, pixel, byte or token is listed below at 3. Where a comment has a number, that is what
-# it cost without the group.
+# bex.exe is as small as it can be without being slower; where the two are in doubt, speed wins (27 Dec 2026: 53.7 MB
+# before, 42.3 MB since on x64; 46.3 MB before, 36.1 MB since on ARM64). Most of the program runs once per click, and
+# there nobody can tell `"s"` (small) from `3` (fast). What runs for every picture, row, pixel, byte or token is listed
+# below at 3. Where a comment has a number, that is what it cost without the group.
 #
 # **A new crate is small unless it is listed.** If it does work per item, add it, and measure: `--config` on a cargo
 # command tries a setting without changing this file, `bex-cli` runs every engine without the window, and
