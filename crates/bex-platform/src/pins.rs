@@ -237,6 +237,7 @@ fn bookmarks(text: &[u8]) -> Result<(Vec<OutsidePin>, String)> {
         reader.shape.push_str(if known { id } else { "" });
         let name = name_of(root).unwrap_or_else(|| "Other bookmarks".into());
         let group = reader.group(name);
+        reader.roots += 1;
         reader.walk(root, Some(&group));
     }
     let shape = reader.shape();
@@ -247,7 +248,9 @@ fn bookmarks(text: &[u8]) -> Result<(Vec<OutsidePin>, String)> {
 #[derive(Default)]
 struct Reader {
     found: Vec<OutsidePin>,
+    /// Bookmark folders, and the roots other than the bar.
     folders: usize,
+    roots: usize,
     /// Bookmarks that are web pages.
     pages: usize,
     /// Other bookmarks that are no folder with a path, such as This PC.
@@ -330,7 +333,7 @@ impl Reader {
         if shape.len() < self.shape.len() {
             shape.push('\u{2026}');
         }
-        let (folders, pages, others) = (self.folders, self.pages, self.others);
+        let (folders, pages, others) = (self.folders - self.roots, self.pages, self.others);
         format!(
             "{shape} ({folders} bookmark folders; x: left out, {pages} web pages and {others} others)"
         )
@@ -504,7 +507,7 @@ mod tests {
         );
         assert_eq!(
             shape,
-            "bar 1 x1 [ 1 [ 1 ] ] 1; other 1; synced (4 bookmark folders; x: left out, 1 web pages and 0 others)"
+            "bar 1 x1 [ 1 [ 1 ] ] 1; other 1; synced (2 bookmark folders; x: left out, 1 web pages and 0 others)"
         );
         let with_mark = [b"\xEF\xBB\xBF", FILE.as_bytes()].concat();
         assert_eq!(bookmarks(&with_mark).unwrap().0, found);
@@ -544,7 +547,7 @@ mod tests {
         );
         assert_eq!(
             shape,
-            "bar [ [ 1 ] 1 ] 1 [no name: 1 x1 ] [ 1 ]; unknown (4 bookmark folders; x: left out, 0 web pages and 1 others)"
+            "bar [ [ 1 ] 1 ] 1 [no name: 1 x1 ] [ 1 ]; unknown (3 bookmark folders; x: left out, 0 web pages and 1 others)"
         );
         let many = folder("bar", vec![folder("a", vec![link("b")]); 200]);
         let file = serde_json::json!({"roots": {"bookmark_bar": many}});
