@@ -47,7 +47,6 @@ if (!calm.matches) {
 
 // 3. The steps for Edge are for the PC: a phone gets them folded.
 const keep = document.querySelector('#keep');
-const link = document.querySelector('a[href="#keep"]');
 const narrow = matchMedia('(max-width: 40em)');
 let more;
 const unfold = (open) => { more?.setAttribute('aria-expanded', open); keep.toggleAttribute('data-folded', !open); };
@@ -61,7 +60,7 @@ const fold = () => {
   how.append(...[...keep.childNodes].slice(1));
   more = document.createElement('button');
   more.className = 'more';
-  more.textContent = link.textContent;
+  more.textContent = 'If Edge holds the file back';
   more.setAttribute('aria-controls', how.id);
   more.addEventListener('click', () => unfold(keep.hasAttribute('data-folded')));
   keep.append(more, how);
@@ -71,7 +70,6 @@ fold();
 follow();
 narrow.addEventListener('change', fold);
 window.addEventListener('hashchange', follow);
-link.addEventListener('click', () => unfold(true));
 
 // Safari shows :active only on pages that listen for touches.
 document.addEventListener('touchstart', () => {}, { passive: true });

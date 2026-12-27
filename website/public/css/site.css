@@ -100,9 +100,8 @@ h1 img { width: .92em; }
 }
 .get { width: max-content; max-width: 100%; padding-bottom: 4px; }
 /* As wide as the button above it. */
-.get p { width: 0; min-width: 100%; margin-top: 2px; color: var(--ink-soft); font-size: .9375rem; line-height: 1.5; }
-.get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; text-wrap: balance; }
-.whole { white-space: nowrap; }
+.get p { width: 0; min-width: 100%; }
+.get .fast { margin-top: 16px; color: var(--ink); font-size: 1.0625rem; font-weight: 600; line-height: 1.5; text-wrap: balance; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 .links a:not(.button) { padding-block: 12px; }
 
@@ -207,7 +206,7 @@ h1 img { width: .92em; }
     position: absolute;
     bottom: calc(100% + 11px);
     right: 0;
-    max-width: calc(100% - 640px);
+    max-width: calc(100% - 616px);
     padding: 0;
     color: var(--ink);
     font-size: 1rem;
@@ -321,6 +320,11 @@ footer a { display: inline-block; padding-block: 10px; }
   .tab { min-width: 7.25rem; }
 }
 
+/* Just above a phone's width the longest caption needs a second line: room for two, so that the page does not move with the tab. */
+@media (min-width: 40.01em) and (max-width: 41em) {
+  .sheet figcaption { min-height: calc(2.8em + 20px); }
+}
+
 @media (max-width: 56.25em) {
   .speed-words, .speed-rest, .last > .front { grid-template-columns: minmax(0, 1fr); }
   .top { flex-direction: column; align-items: flex-start; }
@@ -394,7 +398,6 @@ footer a { display: inline-block; padding-block: 10px; }
   .button:active, .play:active { transform: scale(.97); transition-duration: .16s, 0s, 0s; }
   .play:active { background: var(--coral); color: var(--ink); }
   .more:active { opacity: .6; }
-  .get a.whole { display: inline-block; padding-block: 11px; margin-block: -11px; }
   .last-words p a { white-space: nowrap; padding-block: 10px; }
 }
 
