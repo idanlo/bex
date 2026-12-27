@@ -213,14 +213,14 @@ Before is `aafbce4f`, after is the end of `exe-size-check`. `tools/check-imports
 
 | Program | | Before | After | Saved |
 | --- | --- | --- | --- | --- |
-| `bex.exe` | x64 | 53,736,960 B | **42,272,768 B** (42.3 MB) | 11.5 MB (21.3%) |
-| `bex-cli.exe` | x64 | 30,868,992 B | **27,562,496 B** (27.6 MB) | 3.3 MB (10.7%) |
-| `bex.exe` | ARM64 | 46,280,704 B | **36,082,176 B** (36.1 MB) | 10.2 MB (22.0%) |
-| `bex-cli.exe` | ARM64 | 26,174,976 B | **23,197,184 B** (23.2 MB) | 3.0 MB (11.4%) |
+| `bex.exe` | x64 | 53,736,960 B | **42,279,936 B** (42.3 MB) | 11.5 MB (21.3%) |
+| `bex-cli.exe` | x64 | 30,868,992 B | **27,569,152 B** (27.6 MB) | 3.3 MB (10.7%) |
+| `bex.exe` | ARM64 | 46,280,704 B | **36,087,808 B** (36.1 MB) | 10.2 MB (22.0%) |
+| `bex-cli.exe` | ARM64 | 26,174,976 B | **23,202,816 B** (23.2 MB) | 3.0 MB (11.4%) |
 
-### What the remaining 42.26 MB (x86-64) are made of
+### What the remaining 42.3 MB (x86-64) are made of
 
-From the PE headers and linker map of the x86-64 `bex.exe`:
+From the PE headers and linker map of the x86-64 `bex.exe`, by the first engineer (24 KB smaller than the final one):
 
 - **`.text` (code): 31.34 MB (29.89 MiB, 74.2%)**. Largest crates: `gpui` (4.47 MB), `bex-preview` (1.80 MB), `zune-jpeg`
   (0.94 MB), `bex-workbench` (0.89 MB), `bex-s3` (0.86 MB), `bex-browser` (0.75 MB), `bex-platform` (0.64 MB),
@@ -239,7 +239,7 @@ From the PE headers and linker map of the x86-64 `bex.exe`:
 ### What was changed
 
 1. **Release profile** (`Cargo.toml`, about 9.9 MB on x64): `lto = "fat"` instead of `"thin"`, `opt-level = "s"`, and 3 for the
-   98 crates that work per picture, row, pixel, byte or token. The program crates themselves are on that list, because their
+   99 crates that work per picture, row, pixel, byte or token. The program crates themselves are on that list, because their
    level decides how much is inlined at the link.
 2. **GPUI without its `image` feature** (about 0.5 MB, and `third_party/exr` could go): Bex decodes pictures itself and gives GPUI
    a `RenderImage`. The one place that let GPUI decode was the still picture of a web page; `decode_png` in
@@ -259,7 +259,35 @@ each empty element, and Word files took up to 9% longer; `parking_lot` was not i
 Every session had the build of `dev` twice (`base`, `base~2`) beside the new one, in turns, first round dropped, a fresh process
 each time. The change is the median of the round-by-round ratios of processor cycles; the noise is what `base~2` differs.
 
-@@TABLE@@
+Change in processor cycles against `dev`, by the second engineer. The first report's numbers are used only where it says so.
+
+| Measure | x64 noise | x64 | ARM64 noise | ARM64 |
+| --- | --- | --- | --- | --- |
+| Word, 300 pages with photos (before the repair +3.7%) | +0.3% | **+0.1%** ±0.9 | +0.1% | **-0.4%** ±0.8 |
+| Word, a letter 60 times (before the repair +8.7%) | +0.8% | **-1.8%** ±2.7 | -1.6% | **-3.0%** ±4.0 |
+| PowerPoint, 60 photos | -0.1% | **+0.8%** ±1.3 | +0.5% | **+0.1%** ±1.1 |
+| Excel, 200,000 rows | -1.9% | **+0.1%** ±3.4 | -0.4% | **-0.6%** ±1.2 |
+| 33 engine tests, median | +0.8% | **+0.3%** | +0.3% | **+0.3%** |
+| 19 more: Hebrew names, sorts, storage map, big Markdown, 150 MB log, PDFs, AES zip; median | -0.2% | **-1.4%** | 0.0% | **+0.9%** |
+| Old text in Hebrew, Windows-1255 (before the repair +19 to +21%) | +3.0% | **-0.8%** ±4.3 (25 rounds) | +1.2% | **+0.4%** ±1.5 |
+| Old text in Japanese, Shift-JIS | +4.3% | **-2.2%** | -0.7% | **-4.2%** ±1.0 |
+| Terminal output | -1.2% | **-1.1%** ±1.6 | +0.4% | **-0.3%** (first report) |
+| Start until the window is there: Home | 128.5 of 128.2 ms | **128.6 ms** | 103.6 of 98.6 ms | **98.1 ms** |
+| the same, a folder of 100,000 | 143.2 of 142.3 ms | **141.7 ms** | 109.8 of 109.2 ms | **108.0 ms** |
+| the same, 30 saved tabs and 200 recent places | 136.1 of 134.2 ms | **134.2 ms** | 101.4 of 98.3 ms | **97.0 ms** |
+| Window, new tab, palette, paging, Ctrl+Tab: main thread | 0.0% | **-3.0%** | -2.9% | **-3.3%** |
+| Window, walking and holding through previews: main thread | +0.4% | **-2.8%** | +1.1% | **-2.5%** |
+| Window, scrolling previews of 8 kinds, per picture | -0.8% | **-4.3%** | 0.0% | **-5.1%** |
+| Window, Hebrew list of 100,000, paging held, per picture | -0.6% | **-3.0%** | 0.0% | **+0.9%** (6 rounds) |
+| Working set | +0.2% | **-1.1%** | +0.2% | **-1.6%** |
+| S3, list, get and put (first report) | -0.7% | **+0.3%** | -0.1% | **-2.0%** |
+| Idle for 60 s, wakes (first report) | 147 | **145** | 149 | **147** |
+
+What was looked at: 278 files (every kind of preview, odd and damaged ones) give the same text and the same pictures, byte for byte,
+in the old and the new `bex-cli`; on ARM64, 115 files in the preview pane and 35 in Quick Look look the same to the last pixel.
+
+Now and then a process runs in a slower state (9 MB more memory, 20% more time on the main thread), whatever the build. Two
+rounds say nothing, therefore: take four to six.
 
 ### Put aside (costs speed or needs an owner decision)
 
