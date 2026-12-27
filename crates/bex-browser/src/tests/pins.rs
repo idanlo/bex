@@ -1,7 +1,7 @@
 //! Folders that are pinned in File Explorer and bookmarked in Clover, among Bex's own.
 
 use bex_core::{Error, Location, path::LocalPath, testing::Op};
-use bex_platform::{OutsidePin, OutsidePins, OutsideRecents, PinSource};
+use bex_platform::{OutsidePin, OutsidePins, OutsideRecents, PinGroup, PinSource};
 use bex_workbench::{OpenIn, OverlayStack};
 
 use super::{
@@ -14,7 +14,14 @@ fn pin(folder: &str, name: Option<&str>, group: Option<&str>) -> OutsidePin {
     OutsidePin {
         folder: LocalPath::parse(folder).expect("a path"),
         name: name.map(str::to_owned),
-        group: group.map(str::to_owned),
+        group: group.map(|name| in_group(name, 1)),
+    }
+}
+
+fn in_group(name: &str, place: usize) -> PinGroup {
+    PinGroup {
+        name: name.into(),
+        place,
     }
 }
 
@@ -235,6 +242,45 @@ fn bookmark_folders_are_rows_that_open(cx: &mut TestAppContext) {
     assert!(!f.shows("nav.pinned:Acme"));
 }
 
+#[gpui::test]
+fn bookmark_folders_are_in_the_order_of_clover(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let old = "Work \u{203A} Old";
+    let entries = [
+        ("zulu", None),
+        ("yankee", Some((old, 2))), // Clover's menu "Work" starts with its folder "Old"
+        ("alpha", Some(("Work", 1))),
+        ("lima", None),
+        ("echo", Some(("Work", 3))), // another folder of the same name
+        ("delta", Some(("Archive", 4))),
+        ("lima", Some(("Archive", 4))),
+    ];
+    let entries = entries.map(|(name, group)| OutsidePin {
+        group: group.map(|(name, place)| in_group(name, place)),
+        ..pin(&format!(r"\\files03\{name}"), None, None)
+    });
+    say(&drives, PinSource::Explorer, Ok(vec![]));
+    say(&drives, PinSource::Clover, Ok(entries.into()));
+    f.look();
+    let top = |f: &mut Fixture, id: &'static str| f.cx.debug_bounds(id).expect(id).top();
+    let ids = [
+        "nav.pinned:work",
+        "nav.pinned:zulu",
+        "nav.pinned.group:Work",
+        "nav.pinned.group:Work \u{203A} Old",
+        "nav.pinned:lima",
+        "nav.pinned.group:Work#3",
+        "nav.pinned.group:Archive",
+    ];
+    let tops = ids.map(|id| top(&mut f, id));
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+    // Each of the two opens for itself.
+    f.press("nav.pinned.group:Work#3", MouseButton::Left);
+    assert!(f.shows("nav.pinned:echo") && !f.shows("nav.pinned:alpha"));
+    f.press("nav.pinned.group:Work", MouseButton::Left);
+    assert!(top(&mut f, "nav.pinned:alpha") < top(&mut f, "nav.pinned.group:Work \u{203A} Old"));
+}
+
 /// "My bookmarks are missing" has to be explained by the log and by what "Copy diagnostic info" copies.
 #[gpui::test]
 fn diagnostics_say_why_there_are_no_pins(cx: &mut TestAppContext) {
@@ -246,8 +292,8 @@ fn diagnostics_say_why_there_are_no_pins(cx: &mut TestAppContext) {
     assert_eq!(
         text(&mut f),
         "Pins of Bex: 1, and 1 hidden\n\
-         Pins of Explorer: 4, as a test says\n\
-         Pins of Clover: 4, as a test says\n"
+         Pins of Explorer: 4, 1 also Bex's own, as a test says\n\
+         Pins of Clover: 4, 1 earlier in Explorer's list, 1 hidden, 1 no folders, as a test says\n"
     );
     let not_there = Error::new(ErrorKind::NotFound).with_text("it isn't there");
     say(&drives, PinSource::Clover, Err(not_there));
@@ -256,7 +302,7 @@ fn diagnostics_say_why_there_are_no_pins(cx: &mut TestAppContext) {
     assert_eq!(
         text(&mut f),
         "Pins of Bex: 1, and 0 hidden\n\
-         Pins of Explorer: 4, can't be read, Other: in use\n\
+         Pins of Explorer: 4, 1 also Bex's own, can't be read, Other: in use\n\
          Pins of Clover: 0, it isn't there\n"
     );
 }

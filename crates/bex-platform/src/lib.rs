@@ -84,7 +84,7 @@ pub use fallback::{MemoryClipboard, MemorySecrets, StdDisk, StdFileOps};
 pub use fast_ops::{AdminTask, FastOps, PARTIAL_SUFFIX, partial_name};
 pub use format::Format;
 pub use images::{IconOf, Icons, Image, ThumbnailRequest, Thumbnails};
-pub use pins::{OutsidePin, OutsidePins, OutsideRecents, PinSource, PinsVersion};
+pub use pins::{OutsidePin, OutsidePins, OutsideRecents, PinGroup, PinSource, PinsVersion};
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
 pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
