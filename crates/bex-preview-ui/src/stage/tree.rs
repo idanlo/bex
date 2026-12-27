@@ -252,9 +252,8 @@ pub(super) fn render(
                 .flex_1()
                 .min_h_0()
                 .relative()
-                .on_mouse_move(cx.listener(|stage, event, _, cx| moved(stage, event, cx)))
                 .child(list)
-                .children(follow(stage, cx))
+                .child(follow(cx))
                 .child(Scrollbar::for_list(stage.id("scroll"), &stage.tree.scroll)),
         )
         .into_any_element()
@@ -324,9 +323,8 @@ fn row(
         .hover(|style| style.bg(theme.colors.subtle_fill_color_secondary))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |stage, event: &MouseDownEvent, _, cx| {
+            cx.listener(move |stage, event: &MouseDownEvent, _, _| {
                 stage.tree.press(id, event.position);
-                cx.notify(); // the pointer is followed outside of the list too
             }),
         )
         .on_click(cx.listener(move |stage, event: &ClickEvent, _, cx| {
@@ -359,9 +357,9 @@ fn moved(stage: &mut Stage, event: &MouseMoveEvent, cx: &mut Context<Stage>) {
     }
 }
 
-/// Follows a press outside of the list: a quick drag leaves it with a single move.
-fn follow(stage: &Stage, cx: &Context<Stage>) -> Option<impl IntoElement + use<>> {
-    stage.tree.pressed.as_ref()?;
+/// Follows the pointer outside of the list too. It is there before a press, not from the next frame on: a quick drag
+/// is out of the window with a single move before that.
+fn follow(cx: &Context<Stage>) -> impl IntoElement + use<> {
     let stage = cx.weak_entity();
     let listen = move |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -370,7 +368,7 @@ fn follow(stage: &Stage, cx: &Context<Stage>) -> Option<impl IntoElement + use<>
             }
         });
     };
-    Some(canvas(|_, _, _| {}, listen).absolute().size_0())
+    canvas(|_, _, _| {}, listen).absolute().size_0()
 }
 
 fn open(stage: &Stage, item: Option<SelectedItem>, cx: &mut Context<Stage>) {

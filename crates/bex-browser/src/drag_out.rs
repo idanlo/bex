@@ -118,8 +118,10 @@ impl Copies {
     }
 
     pub fn in_folder(base: PathBuf) -> Self {
+        // In the form that an extraction names its files in, or `close` doesn't know them again.
+        let same = LocalPath::from_path(&base).map(|base| base.to_path_buf());
         Self {
-            base,
+            base: same.unwrap_or(base),
             run: Arc::default(),
         }
     }

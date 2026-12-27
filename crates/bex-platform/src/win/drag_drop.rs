@@ -30,7 +30,7 @@ use windows::{
                 CF_HDROP, DROPEFFECT, IDropSource, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
                 RevokeDragDrop,
             },
-            SystemServices::{MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS},
+            SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS},
             Threading::GetCurrentThreadId,
         },
         UI::{
@@ -190,6 +190,19 @@ impl WindowsDragDrop {
                 log::warn!("dragging without a picture: {}", error(e));
             }
             let allowed = DROPEFFECT(drag.allowed.bits());
+            // Windows looks for a target only when the pointer moves. Somebody who waited over one, until the file was
+            // extracted, would drop it for nothing.
+            let mut at = POINT::default();
+            if GetCursorPos(&mut at).is_ok() && ScreenToClient(window(owner), &mut at).as_bool() {
+                let at = (at.y as u32) << 16 | (at.x as u32 & 0xffff);
+                let held = if drag.right_button {
+                    MK_RBUTTON
+                } else {
+                    MK_LBUTTON
+                };
+                let (held, at) = (WPARAM(held.0 as usize), LPARAM(at as i32 as isize));
+                PostMessageW(Some(window(owner)), WM_MOUSEMOVE, held, at).ok();
+            }
             // Without a source of our own, the shell's is used. It shows the picture and the tag, and knows both buttons.
             let effect = SHDoDragDrop(Some(window(owner)), &data, None::<&IDropSource>, allowed);
             clean_up(window(owner), drag.right_button);
