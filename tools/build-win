@@ -38,9 +38,10 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$UPDATES" ]; then
   [ -r "$UPDATES" ] || { echo "build-win: can't read $UPDATES" >&2; exit 2; }
-  case "$(cd "$(dirname "$UPDATES")" && pwd -P)/" in
-    "$(cd "$ROOT" && pwd -P)"/*) echo "build-win: $UPDATES is inside the repository. An address must never get in there." >&2; exit 2 ;;
-  esac
+  # Any repository: another checkout of this one is as public.
+  if git -C "$(dirname "$UPDATES")" rev-parse --git-dir > /dev/null 2>&1; then
+    echo "build-win: $UPDATES is inside a git repository. An address must never get in there." >&2; exit 2
+  fi
   BEX_UPDATE_ADDRESS="$(sed -n 's/^address=//p' "$UPDATES")"
   BEX_UPDATE_KEY="$(sed -n 's/^key=//p' "$UPDATES")"
   if [ -z "$BEX_UPDATE_ADDRESS" ] || [ -z "$BEX_UPDATE_KEY" ]; then

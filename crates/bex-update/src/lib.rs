@@ -183,11 +183,20 @@ impl Look<'_> {
         if place.holds(&new) {
             return State::Ready(version);
         }
+        // Or the person has put a newer one there. `newer_than` only knows this process, which can be days old by now, and an
+        // old file on the server, whoever put it there, must not bring an older `bex.exe` back.
+        if let Some(there) = place.version().filter(|there| *there >= version) {
+            return State::Ready(there);
+        }
         tell(State::Fetching(version));
         let mut file = match place.new_file() {
             Ok(file) => file,
             Err(error) => return failed("the file for the new version", &error),
         };
+        // A full disk is noticed here and not after most of it was fetched, and nobody else can take the room meanwhile.
+        if let Err(error) = file.set_len(new.size) {
+            return failed("room for the new version", &error);
+        }
         match server.exe(&new, &mut file) {
             Ok(()) => {}
             Err(Problem::Wrong(why)) => {

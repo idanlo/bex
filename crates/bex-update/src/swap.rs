@@ -28,7 +28,10 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use crate::{fetch::hex, offer::NewExe};
+use crate::{
+    fetch::hex,
+    offer::{NewExe, Version},
+};
 
 /// Nobody keeps a Bex running over so many updates.
 const MOST_OLD: usize = 9;
@@ -75,6 +78,11 @@ impl Place {
             }
         };
         is_it().unwrap_or(false)
+    }
+
+    /// The version of the `bex.exe` that is there now, which needn't be the one that runs. `None` when it can't be read.
+    pub fn version(&self) -> Option<Version> {
+        version_in(&fs::read(&self.exe).ok()?)
     }
 
     /// An empty file for the new one.
@@ -169,6 +177,31 @@ fn old_names(exe: &Path) -> impl Iterator<Item = PathBuf> {
         1 => beside(exe, ".old"),
         number => beside(exe, &format!(".old{number}")),
     })
+}
+
+/// `FileVersion` in the version information of a program: the name, a zero, padding, the version, a zero, all in UTF-16. As
+/// `tools/sign-update` reads it. Starting the file to ask it wouldn't do: a Bex from before this crate opens a window.
+fn version_in(exe: &[u8]) -> Option<Version> {
+    const NAME: &str = "FileVersion";
+    let name: Vec<u8> = (NAME.encode_utf16().chain([0]))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let letters = |bytes: &[u8]| -> String {
+        let units = bytes.as_chunks::<2>().0.iter();
+        units
+            .map(|unit| u16::from_le_bytes(*unit))
+            .skip_while(|unit| *unit == 0)
+            .take_while(|unit| *unit != 0)
+            .map(|unit| char::from_u32(unit.into()).unwrap_or('?'))
+            .collect()
+    };
+    exe.windows(name.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == name)
+        .find_map(|(at, _)| {
+            let rest = &exe[at + name.len()..];
+            letters(&rest[..rest.len().min(100)]).parse().ok()
+        })
 }
 
 /// It is good when there was nothing.
@@ -287,8 +320,8 @@ pub fn ask_version(exe: &Path) -> Option<String> {
         command.creation_flags(CREATE_NO_WINDOW.0);
     }
     let until = Instant::now() + PATIENCE;
-    let mut child = command
-        .spawn()
+    // Patiently, for whoever doesn't start isn't tried again by itself, and a scanner may have the new file open right now.
+    let mut child = patiently(|| command.spawn())
         .inspect_err(|error| log::warn!("update: the new bex.exe can't be started: {error}"))
         .ok()?;
     let status = loop {

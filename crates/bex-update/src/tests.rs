@@ -246,6 +246,36 @@ fn a_new_version_takes_the_place() {
     assert_eq!(fs::read(&pc.exe).unwrap(), signed::EXE);
 }
 
+/// The version information of a program, as Windows' resource compiler writes it.
+fn exe_of(version: &str) -> Vec<u8> {
+    let text = format!("FileVersion\0\0{version}\0\0ProductVersion\0");
+    let info = text.encode_utf16().flat_map(u16::to_le_bytes);
+    // The name can also stand elsewhere, and nothing says that it begins at an even place.
+    let before = "FileVersion\0nonsense\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes);
+    b"MZ.".iter().copied().chain(before).chain(info).collect()
+}
+
+#[test]
+fn a_newer_bex_that_is_there_already_is_not_replaced_by_an_older_one() {
+    // This process is 0.1.7 and the server has 9.0.10.
+    for (there, is_kept) in [("9.0.11", true), ("9.0.10", true), ("9.0.9", false)] {
+        let (pc, web) = (Pc::new(), Web::with(signed::OFFER, signed::EXE));
+        fs::write(&pc.exe, exe_of(there)).unwrap();
+        let state = pc.look(&web);
+        if is_kept {
+            assert_eq!(state, State::Ready(version(there)));
+            assert_eq!(pc.names(), ["bex.exe"]);
+            assert_eq!(fs::read(&pc.exe).unwrap(), exe_of(there));
+            assert_eq!(web.asked().len(), 1, "nothing is fetched for it");
+        } else {
+            assert_eq!(state, State::Ready(version("9.0.10")));
+            assert_eq!(fs::read(&pc.exe).unwrap(), signed::EXE);
+        }
+    }
+}
+
 #[test]
 fn only_bex_and_its_processor_are_told() {
     let (pc, web) = (Pc::new(), Web::with(signed::OFFER, signed::EXE));
@@ -408,6 +438,14 @@ fn only_github_leads_somewhere() {
         (github, "https://githubusercontent.com.example.com/a"),
         (github, "https://evilgithubusercontent.com/a"),
         (github, "/a"),
+        (github, "https://github.com@updates.example/a"),
+        (github, "https://updates.example/github.com"),
+        (github, "https://updates.example/https://github.com/a"),
+        (github, "https://updates.example:443/a"),
+        (github, "https://140.82.121.3/a"),
+        (github, "https://githubusercontent.com/a"),
+        (github, "https://github.com:443/a"),
+        ("https://github.com.example.com/a", files),
         (files, files),
         ("https://updates.example/bex/a", files),
         ("https://updates.example/bex/a", "https://updates.example/b"),
