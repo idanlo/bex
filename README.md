@@ -15,8 +15,11 @@ network is under [No internet](#no-internet), and how to remove it completely is
 new and has faults: read [Known problems](#known-problems) before you use it for real work.
 
 **[Download bex.exe](https://github.com/idanlo/bex/releases/latest/download/bex.exe)** for Windows 10 and 11 on Intel
-and AMD PCs. The [latest release](https://github.com/idanlo/bex/releases/latest) also has a zip with a README and
-checksums, and there is a short [website](https://idanlo.github.io/bex/).
+and AMD PCs. Whoever prefers one can take the installer,
+[BexSetup.exe](https://github.com/idanlo/bex/releases/latest/download/BexSetup.exe): it holds the same program, puts it
+into Start and "Installed apps", and can make Bex open with Win+E and for folders that other apps open. The
+[latest release](https://github.com/idanlo/bex/releases/latest) also has a zip with a README and checksums, and there is
+a short [website](https://idanlo.github.io/bex/).
 
 1. Download `bex.exe` and copy it to any folder on the PC. If Edge holds the download back, see
    [Getting it](#getting-it).
@@ -99,6 +102,18 @@ with Win+E" or "Not now". It is for you only, and you can undo it on the card or
 company PC, ask IT first: security software may report the change. If Bex runs from a zip, a network drive or a USB
 stick, the card asks you to copy `bex.exe` to a folder on the PC first. If the copy of Bex that Win+E opens is gone, the
 card says so.
+
+Folders that other apps open can open in Bex too: "Show in folder" in a browser's downloads, with the file selected, and
+a folder that another program opens. The switch is under Settings, Startup, "Open folders from other apps in Bex", and
+it is off until you turn it on there or in the installer. Like Win+E it is for you only, needs no administrator rights,
+and turning it off puts back exactly what was there. Folders that you double-click on the desktop or inside File
+Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with File Explorer. **Turn it off before you
+delete a `bex.exe` that you use without the installer:** otherwise other apps can't open folders until a copy of Bex is
+started again.
+
+Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
+frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
+knows as recent. Bex only reads File Explorer's lists.
 
 The rest is where File Explorer has it: the address bar with its path, the search box, Home, pinned folders and drives
 on the left, and Windows' own menu behind "Show more options".
@@ -225,13 +240,22 @@ Bex runs on Windows 10 (version 1809 or later) and Windows 11. All of our own te
 at on a Windows 10 PC is in [`docs/testing/windows-10.md`](docs/testing/windows-10.md).
 
 The [latest release](https://github.com/idanlo/bex/releases/latest) has `bex.exe` for PCs with an Intel or AMD
-processor (**x86-64**), the same file in a zip with a README, and `SHA256SUMS.txt` to check the download against. That
+processor (**x86-64**), the same file in a zip with a README, the installer `BexSetup.exe`, and `SHA256SUMS.txt` to
+check the downloads against. That
 file also runs on a PC with an ARM processor, where Windows translates it and it is slower; an **ARM64** build can be
 made from the source ([For developers](#for-developers)). If a PC has a Bex older than 0.1.2, replace it: the older ones
 could delete every file of a shared folder (the release notes say how).
 
 Everything Bex needs is inside `bex.exe` or already part of Windows, and it writes nothing next to itself. It also
 starts from a network share or from a folder where you have no write permission.
+
+**The installer** is for those who want Bex in Start and in "Installed apps", or who want to hand it to many PCs.
+`BexSetup.exe` installs for you only, into `%LOCALAPPDATA%\Programs\Bex`, without administrator rights and without
+internet, in a few seconds. Its one page has two boxes, both ticked: "Open Bex with Win+E" and "Open folders from other
+apps in Bex"; untick what you do not want. A newer `BexSetup.exe` updates the installed Bex and leaves the two switches
+as they are. Without a window: `BexSetup.exe /S`, with `/WIN-E` and `/FOLDERS` to turn the switches on; it ends with 0
+when done, 2 when nothing was changed, and 3 when Bex is installed but Windows refused a switch. The installer is not
+signed either, so Windows asks about it as it does about `bex.exe`.
 
 Keep `bex.exe` in a folder with a short path, such as `C:\Tools`. From a path of 260 characters or more Bex mostly can't
 open its window. It then says so in a message. There is a message with the reason, too, when something else is in the
@@ -323,9 +347,11 @@ measurement of the waits are in
 
 **Where it keeps things.** Settings, open tabs, pinned folders and the log are in `%LOCALAPPDATA%\Bex`.
 
-**Removing it.** If you turned on "Open Bex with Win+E", on the card at the first start or in Settings, Startup, turn it
-off there first, or Win+E stops working.
-Then close Bex, and delete `bex.exe` and these:
+**Removing it.** If you used the installer, uninstall Bex from "Installed apps" in Windows' Settings: it gives Win+E
+and folders back to what opened them before, and only then removes the program. If Windows refuses that, it removes
+nothing and says so. Without the installer: if you turned on "Open Bex with Win+E" or "Open folders from other apps in
+Bex", turn them off under Settings, Startup first, or Win+E stops working and other apps can't open folders.
+Then close Bex, and delete `bex.exe`. Either way these stay until you delete them:
 
 - the folder `%LOCALAPPDATA%\Bex`
 - the folder `%TEMP%\Bex`, with copies of files you opened from inside an archive or from S3
@@ -578,7 +604,7 @@ Bex is young. These parts do not exist yet:
   folder in Bex works.
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
-- **A signature** on `bex.exe`, so that Windows does not ask, and **an installer** for those who want one.
+- **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
 - **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.6 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
