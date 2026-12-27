@@ -159,6 +159,12 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   and neither does the ARM64 build, which is the one for such a PC. In `third_party/hayro`, `CachedGlyph` in
   `src/glyph_cache.rs` could end with 8 bytes that nobody reads as numbers; not done, because any other crate may have the same.
 
+- **`bex-browser`: dragging with the right button never asks** (in 0.1.7 too, from the code). `ux-spec.md` section 4 promises "Copy
+  here", "Move here", "Create shortcuts here" and "Cancel". Files dragged with the right button from File Explorer onto a list in
+  Bex are moved at once, without a question (seen on 27 Dec 2026), and in Bex's own list such a drag only opens the context menu of
+  the file it began on. `bex-platform` can do both: `drops.rs` doesn't read `right_button` of the `DragState` at a drop, and says
+  `right_button: false` in every `Drag` it starts. How the question is asked is in `win/drag_window.rs`, its test window.
+
 Whoever finds another one writes it here.
 
 ## Commands
