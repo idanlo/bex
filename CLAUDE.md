@@ -169,6 +169,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   too many in one instruction ([`docs/testing/vm.md`](docs/testing/vm.md), "Other gotchas"). An Intel or AMD PC doesn't do that,
   and neither does the ARM64 build, which is the one for such a PC. In `third_party/hayro`, `CachedGlyph` in
   `src/glyph_cache.rs` could end with 8 bytes that nobody reads as numbers; not done, because any other crate may have the same.
+- **`tools/build-win`, two at once**: one of them can end after compiling with "failed to symlink clang-cl ... File exists"
+  (cargo-xwin sets up its links at every call). Seen once on 27 Dec 2026, with an x64 and an ARM64 build. Run it again.
+- **`tools/vm/lane acquire` with two `--not`** heeds only the last: `--not 1 --not 3` gave lane 1. Ask with `--lane <n>` instead.
 
 Whoever finds another one writes it here.
 
