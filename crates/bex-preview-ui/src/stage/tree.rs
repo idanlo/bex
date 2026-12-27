@@ -13,9 +13,10 @@ use bex_ui::{
 };
 use bex_workbench::SelectedItem;
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, accesskit,
-    div, prelude::FluentBuilder as _, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, accesskit,
+    canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use super::{Stage, card};
@@ -23,6 +24,9 @@ use crate::{
     previews::{Place, Previews},
     words,
 };
+
+/// How far the pointer moves before a press becomes a drag: Windows' own distance.
+const DRAG_DISTANCE: Pixels = px(4.);
 
 #[derive(Default)]
 pub(super) struct TreeView {
@@ -38,6 +42,10 @@ pub(super) struct TreeView {
     /// What was clicked last, if it can be opened, and `top` at that time. Not its id, which is another item's once the
     /// list was made anew.
     clicked: Option<(SelectedItem, Option<Location>)>,
+    /// Where the left button went down on a file of an archive, and that file: the start of a drag, if the pointer moves.
+    pressed: Option<(Point<Pixels>, SelectedItem)>,
+    /// The press has become a drag, and its end is no click.
+    dragged: bool,
 }
 
 impl TreeView {
@@ -62,6 +70,27 @@ impl TreeView {
             }
             _ => None,
         }
+    }
+
+    /// The left button goes down on a row.
+    fn press(&mut self, id: u32, at: Point<Pixels>) {
+        self.dragged = false;
+        self.pressed = self.item(id).map(|item| (at, item)).filter(|(_, item)| {
+            matches!(item.location, Location::Archive { .. }) && !item.entry.kind.is_container()
+        });
+    }
+
+    /// The pointer moves. Returns what is dragged from now on.
+    fn moved(&mut self, at: Point<Pixels>, is_down: bool) -> Option<SelectedItem> {
+        let (from, _) = self.pressed.as_ref()?;
+        let distance = at - *from;
+        if is_down && distance.x.abs().max(distance.y.abs()) < DRAG_DISTANCE {
+            return None;
+        }
+        // Up again without a word: it came up outside of the window.
+        let (_, item) = self.pressed.take().filter(|_| is_down)?;
+        (self.dragged, self.clicked) = (true, None);
+        Some(item)
     }
 
     /// The item of a row. `None` where its place can't be told for certain.
@@ -223,7 +252,9 @@ pub(super) fn render(
                 .flex_1()
                 .min_h_0()
                 .relative()
+                .on_mouse_move(cx.listener(|stage, event, _, cx| moved(stage, event, cx)))
                 .child(list)
+                .children(follow(stage, cx))
                 .child(Scrollbar::for_list(stage.id("scroll"), &stage.tree.scroll)),
         )
         .into_any_element()
@@ -291,7 +322,18 @@ fn row(
         }))
         .control(stage.id(&format!("entry:{at}")), Role::ListItem, name)
         .hover(|style| style.bg(theme.colors.subtle_fill_color_secondary))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |stage, event: &MouseDownEvent, _, cx| {
+                stage.tree.press(id, event.position);
+                cx.notify(); // the pointer is followed outside of the list too
+            }),
+        )
         .on_click(cx.listener(move |stage, event: &ClickEvent, _, cx| {
+            stage.tree.pressed = None;
+            if std::mem::take(&mut stage.tree.dragged) {
+                return;
+            }
             let item = stage.tree.click(id, can_expand, event.click_count());
             open(stage, item, cx);
             cx.notify();
@@ -305,6 +347,30 @@ fn row(
             })
         })
         .into_any_element()
+}
+
+fn moved(stage: &mut Stage, event: &MouseMoveEvent, cx: &mut Context<Stage>) {
+    let is_down = event.pressed_button == Some(MouseButton::Left);
+    if let Some(item) = stage.tree.moved(event.position, is_down) {
+        stage
+            .previews
+            .update(cx, |previews, cx| previews.drag(item, cx));
+        cx.notify();
+    }
+}
+
+/// Follows a press outside of the list: a quick drag leaves it with a single move.
+fn follow(stage: &Stage, cx: &Context<Stage>) -> Option<impl IntoElement + use<>> {
+    stage.tree.pressed.as_ref()?;
+    let stage = cx.weak_entity();
+    let listen = move |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                stage.update(cx, |stage, cx| moved(stage, event, cx)).ok();
+            }
+        });
+    };
+    Some(canvas(|_, _, _| {}, listen).absolute().size_0())
 }
 
 fn open(stage: &Stage, item: Option<SelectedItem>, cx: &mut Context<Stage>) {
@@ -419,6 +485,41 @@ mod tests {
         assert_eq!(disk.item(0).unwrap().entry.name.display(), "end ");
         assert_eq!(place(&disk, 2).unwrap(), r"C:\work\a");
         assert_eq!(place(&disk, 3), None);
+    }
+
+    #[test]
+    fn a_press_that_moves_drags_the_file_it_was_on() {
+        let zip = at(r"C:\work\x.zip").enter_archive();
+        let mut view = view(zip, &ROWS);
+        let spot = |x: f32| gpui::point(px(x), px(10.));
+        view.click(4, false, 1);
+        view.press(4, spot(10.));
+        assert!(
+            view.moved(spot(13.), true).is_none(),
+            "a hand that trembles"
+        );
+        let item = view.moved(spot(14.), true).unwrap();
+        let Location::Archive { inner, .. } = item.location else {
+            panic!("not in the archive");
+        };
+        assert_eq!(&*inner, "a/c/דוח שנתי.txt");
+        assert!(view.dragged && view.clicked.is_none());
+        assert!(view.moved(spot(40.), true).is_none(), "once");
+
+        // The next press is a new one. Its button came up outside.
+        view.press(6, spot(10.));
+        assert!(!view.dragged);
+        assert!(view.moved(spot(40.), false).is_none());
+        assert!(view.moved(spot(80.), true).is_none() && !view.dragged);
+
+        view.press(1, spot(10.));
+        assert!(view.moved(spot(40.), true).is_none(), "a folder");
+        view.top = None;
+        view.press(6, spot(10.));
+        assert!(view.moved(spot(40.), true).is_none(), "nobody knows which");
+        view.top = Some(at(r"C:\work"));
+        view.press(6, spot(10.));
+        assert!(view.moved(spot(40.), true).is_none(), "not in an archive");
     }
 
     #[test]

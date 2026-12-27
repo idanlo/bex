@@ -5,7 +5,10 @@ use std::{fs, path::Path};
 use bex_archive::Resolution;
 use bex_core::{Location, path::LocalPath};
 use bex_ops::{Answer, Ask, Job, Outcome, Phase};
-use bex_platform::{OpenAs, Secret};
+use bex_platform::{
+    Drag, DragDone, DragDrop, DropEffects, DropHandler, OpenAs, Owner, Registration, Secret,
+};
+use parking_lot::Mutex;
 
 use super::*;
 use crate::{
@@ -25,13 +28,23 @@ fn local(path: &Path) -> Location {
 impl Fixture {
     /// A tab in a real folder with this archive.
     fn with_archive(cx: &mut TestAppContext, folder: &Path, name: &str, bytes: &[u8]) -> Self {
+        Self::with_archive_and(cx, folder, name, bytes, Services::fallback())
+    }
+
+    fn with_archive_and(
+        cx: &mut TestAppContext,
+        folder: &Path,
+        name: &str,
+        bytes: &[u8],
+        platform: Services,
+    ) -> Self {
         let file = local(&folder.join(name));
         // The list reads the disk in memory, and what reads an archive the real one.
         fs::write(folder.join(name), bytes).expect("the archive");
-        let mut f = Self::new(cx, r"C:\work", |disk| {
-            small(disk);
-            disk.add_file(&file, bytes.to_vec());
-        });
+        let disk = MemBackend::new();
+        small(&disk);
+        disk.add_file(&file, bytes.to_vec());
+        let mut f = Self::on(cx, r"C:\work", disk, platform, false);
         f.go(local(folder));
         f
     }
@@ -294,4 +307,233 @@ fn a_locked_list_says_what_it_needs(cx: &mut TestAppContext) {
     assert_eq!(said.answers, [Button::EnterPassword]);
     assert!(f.says().is_none());
     let _ = Secret::new("");
+}
+
+/// Windows, as far as dragging goes: every drag ends as `released` says, and is written down.
+#[derive(Default)]
+struct Drags {
+    seen: Mutex<Vec<Drag>>,
+    /// The button is up already.
+    released: bool,
+}
+
+impl DragDrop for Drags {
+    fn accept_drops(&self, _: Owner, _: DropHandler) -> bex_core::error::Result<Registration> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    fn start_drag(&self, _: Owner, drag: Drag, done: DragDone) -> bex_core::error::Result<()> {
+        self.seen.lock().push(drag);
+        done(match self.released {
+            true => Err(bex_core::Error::cancelled()),
+            false => Ok(DropEffects::COPY),
+        });
+        Ok(())
+    }
+
+    fn drag(&self, _: Owner, _: &Drag) -> bex_core::error::Result<DropEffects> {
+        unreachable!("it would hold up the main thread")
+    }
+}
+
+/// A tab inside an archive, whose copies go to a folder of the test.
+fn inside(
+    cx: &mut TestAppContext,
+    folder: &Path,
+    name: &str,
+    bytes: &[u8],
+    drags: &Arc<Drags>,
+) -> Fixture {
+    let mut platform = Services::fallback();
+    platform.drag_drop = drags.clone();
+    let mut f = Fixture::with_archive_and(cx, folder, name, bytes, platform);
+    let copies = crate::drag_out::Copies::in_folder(folder.join("dragged"));
+    f.cx.update(|_, cx| cx.global_mut::<crate::shared::Shared>().copies = copies);
+    f.go(local(&folder.join(name)).enter_archive());
+    f
+}
+
+impl Fixture {
+    /// Presses a row and moves away from it. The button stays down.
+    fn pull(&mut self, row: usize) -> Point<Pixels> {
+        let at = self.row(row);
+        let none = Modifiers::none();
+        self.cx.simulate_mouse_down(at, MouseButton::Left, none);
+        self.settle();
+        let to = at + point(px(9.), px(3.));
+        self.cx.simulate_mouse_move(to, MouseButton::Left, none);
+        to
+    }
+
+    fn fetched(&mut self) {
+        self.until("the files are there", |tab| tab.fetching.is_none());
+    }
+
+    /// Everything in the folders of the drags, once the threads are done.
+    fn copies(&mut self, folder: &Path) -> usize {
+        self.settle();
+        let runs = fs::read_dir(folder.join("dragged")).into_iter().flatten();
+        let all = runs.flatten().flat_map(|run| fs::read_dir(run.path()));
+        let is_drag = |entry: &fs::DirEntry| entry.path().is_dir();
+        all.flatten().flatten().filter(is_drag).count()
+    }
+}
+
+#[gpui::test]
+fn selected_files_are_dragged_out_of_an_archive(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let drags = Arc::new(Drags::default());
+    let mut f = inside(cx, real.path(), "november.zip", NOVEMBER, &drags);
+    assert_eq!(f.names(), ["readme.txt", "summary.csv"]);
+    let to = f.pull(1);
+    f.fetched();
+    let up = Modifiers::none();
+    f.cx.simulate_mouse_up(to, MouseButton::Left, up);
+    f.click(0, Modifiers::none());
+    f.keys("ctrl-a");
+    f.pull(0);
+    f.fetched();
+    let seen = std::mem::take(&mut *drags.seen.lock());
+    let names = |drag: &Drag| -> Vec<String> {
+        let paths = drag.items.iter().map(|item| &item.path);
+        paths
+            .map(|path| path.name_or_root().display().into_owned())
+            .collect()
+    };
+    assert_eq!(seen.len(), 2);
+    assert_eq!(names(&seen[0]), ["summary.csv"], "only this one");
+    assert_eq!(names(&seen[1]), ["readme.txt", "summary.csv"]);
+    for drag in &seen {
+        assert_eq!(drag.allowed, DropEffects::COPY, "nobody takes them away");
+        for item in &drag.items {
+            let about = fs::metadata(item.path.to_path_buf()).expect("it is still there");
+            assert!(!about.permissions().readonly() && about.len() == item.size);
+            let modified = bex_core::Time::from(about.modified().expect("a date"));
+            assert_eq!(modified, item.modified);
+        }
+    }
+    assert_eq!(f.copies(real.path()), 2);
+    let copies =
+        f.cx.update(|_, cx| crate::shared::Shared::of(cx).copies.clone());
+    copies.close();
+    let left = fs::read_dir(real.path().join("dragged")).expect("the folder");
+    assert_eq!(left.count(), 0);
+}
+
+#[gpui::test]
+fn letting_go_early_leaves_nothing(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let drags = Arc::new(Drags::default());
+    let mut f = inside(cx, real.path(), "november.zip", NOVEMBER, &drags);
+    f.click(1, Modifiers::none());
+    let at = f.row(1);
+    let none = Modifiers::none();
+    f.cx.simulate_mouse_down(at, MouseButton::Left, none);
+    f.settle();
+    // The button comes up before a thread has had the time to do anything.
+    f.cx.update(|window, cx| {
+        let position = at + point(px(9.), px(3.));
+        let moved = gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: none,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        let up = gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: none,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    f.settle();
+    assert!(f.tab.read_with(&f.cx, |tab, _| tab.fetching.is_none()));
+    assert_eq!((drags.seen.lock().len(), f.copies(real.path())), (0, 0));
+    assert_eq!(f.selected(), ["summary.csv"]);
+    assert!(f.tab.read_with(&f.cx, |tab, _| tab.renaming.is_none()));
+
+    // It came up while Windows was being told.
+    let drags = Arc::new(Drags {
+        released: true,
+        ..Drags::default()
+    });
+    let mut f = inside(cx, real.path(), "november.zip", NOVEMBER, &drags);
+    f.pull(1);
+    f.fetched();
+    assert_eq!((drags.seen.lock().len(), f.copies(real.path())), (1, 0));
+}
+
+/// While it takes long: the button comes up beside the list, or outside of the window without a word, or Esc.
+#[gpui::test]
+fn a_slow_drag_is_given_up_wherever_the_pointer_is(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, r"C:\work", small);
+    let none = Modifiers::none();
+    let beside = point(px(1190.), px(790.));
+    for way in 0..3 {
+        f.tab.update(&mut f.cx, |tab, cx| {
+            tab.fetching = Some(crate::drag_out::Fetching::without_end(cx));
+            cx.notify();
+        });
+        f.settle();
+        let left = MouseButton::Left;
+        f.cx.simulate_mouse_move(beside, left, none);
+        assert!(f.tab.read_with(&f.cx, |tab, _| tab.fetching.is_some()));
+        match way {
+            0 => f.cx.simulate_mouse_up(beside, left, none),
+            1 => f.cx.simulate_mouse_move(beside, None, none),
+            _ => f.keys("escape"),
+        }
+        let is_over = f.tab.read_with(&f.cx, |tab, _| tab.fetching.is_none());
+        assert!(is_over, "{way}");
+    }
+}
+
+#[gpui::test]
+fn the_status_bar_says_what_a_slow_drag_waits_for(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let mut f = Fixture::with_archive(cx, real.path(), "november.zip", NOVEMBER);
+    f.act(|tab, window, cx| {
+        let file = |name: &str| at(r"C:\none.zip").enter_archive().child(name, Kind::File);
+        tab.drag_from_archive(file("a.txt").into_iter().collect(), window, cx);
+        // As if it took long.
+        let fetching = tab.fetching.as_mut().expect("a drag");
+        assert_eq!(fetching.status(), None);
+        fetching.slow = true;
+        let said = tab.status(cx).pop().expect("it says so");
+        assert_eq!(said.text, "Getting “a.txt” ready to drag\u{2026}");
+        tab.stop_fetching(cx);
+        assert!(tab.status(cx).iter().all(|text| text.id != "drag"));
+    });
+    assert_eq!(
+        crate::words::getting_ready("a", 1200),
+        "Getting 1,200 items ready to drag\u{2026}"
+    );
+}
+
+#[gpui::test]
+fn a_protected_archive_asks_and_the_next_drag_works(cx: &mut TestAppContext) {
+    let real = tempfile::tempdir().expect("a folder");
+    let drags = Arc::new(Drags::default());
+    let mut f = inside(cx, real.path(), "locked.zip", LOCKED, &drags);
+    f.keys("escape");
+    f.pull(0);
+    f.fetched();
+    assert!(f.is_shown("dialog.password"));
+    assert_eq!((drags.seen.lock().len(), f.copies(real.path())), (0, 0));
+    f.keys("b e x enter");
+    let file = local(&real.path().join("locked.zip"));
+    let archives =
+        f.cx.update(|_, cx| crate::shared::Shared::of(cx).services.archives.clone());
+    for _ in 0..500 {
+        f.settle();
+        if !archives.is_locked(&file) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    f.loaded();
+    f.pull(0);
+    f.fetched();
+    assert_eq!(drags.seen.lock().len(), 1);
 }

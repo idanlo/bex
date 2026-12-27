@@ -57,6 +57,7 @@ pub struct Environment {
 
 type ItemAt = Rc<dyn Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem>>;
 
+/// Opens or drags an item with a tab.
 type OpenItem = Rc<dyn Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool>;
 
 struct Setup {
@@ -65,6 +66,7 @@ struct Setup {
     pipeline: Env,
     item_at: Option<ItemAt>,
     open_item: Option<OpenItem>,
+    drag_item: Option<OpenItem>,
     by_workbench: HashMap<EntityId, Entity<Previews>>,
 }
 
@@ -78,6 +80,7 @@ pub(crate) fn set_up(environment: Environment, cx: &mut App) {
         pipeline,
         item_at: None,
         open_item: None,
+        drag_item: None,
         by_workbench: HashMap::new(),
     });
 }
@@ -94,6 +97,13 @@ pub(crate) fn set_open_item(
     cx: &mut App,
 ) {
     cx.global_mut::<Setup>().open_item = Some(Rc::new(open));
+}
+
+pub(crate) fn set_drag_item(
+    drag: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Setup>().drag_item = Some(Rc::new(drag));
 }
 
 /// What "Preview Office files" is about.
@@ -730,6 +740,25 @@ impl Previews {
                 }
             });
             if let Err(error) = opened {
+                log::debug!("the window is gone: {error}");
+            }
+        });
+    }
+
+    /// Has the tab drag a file that is in the shown archive. The button is down.
+    pub(crate) fn drag(&self, item: SelectedItem, cx: &mut Context<Self>) {
+        let Some(drag) = cx.global::<Setup>().drag_item.clone() else {
+            return;
+        };
+        let (window, workbench) = (self.window, self.workbench.clone());
+        cx.defer(move |cx| {
+            let dragged = window.update(cx, |_, window, cx| {
+                let workbench = workbench.upgrade();
+                let tab =
+                    workbench.and_then(|w| w.read(cx).active_tab().map(TabHandle::boxed_clone));
+                tab.is_some_and(|tab| drag(&*tab, item, window, cx))
+            });
+            if let Err(error) = dragged {
                 log::debug!("the window is gone: {error}");
             }
         });

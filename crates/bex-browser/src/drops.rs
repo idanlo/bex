@@ -14,7 +14,7 @@ use bex_platform::{
 };
 use bex_ui::ActiveTheme as _;
 use bex_workbench::{
-    DropPart, DropTarget, PathTaker, Workbench, path_taker, register_drop_targets,
+    DropPart, DropTarget, PathTaker, TabItem as _, Workbench, path_taker, register_drop_targets,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId,
@@ -421,6 +421,13 @@ impl FilesTab {
         if !ours.is_empty() {
             return drag_ours(ours, window, cx);
         }
+        if let Location::Archive { .. } = self.place() {
+            // Not the folders: they would need a report of what is missing from them.
+            let files = self.selection(cx).items().into_iter();
+            let files = files.filter(|item| !item.entry.kind.is_container());
+            let files = files.map(|item| item.location).collect();
+            return self.drag_from_archive(files, window, cx);
+        }
         let Some(listing) = self.ready() else {
             return;
         };
@@ -447,9 +454,7 @@ impl FilesTab {
             right_button: false,
         };
         let done = Box::new(|result| {
-            if let Err(error) = result {
-                log::warn!("the drag did not work: {error}");
-            }
+            did_not_work(result);
         });
         let service = Shared::of(cx).services.platform.drag_drop.clone();
         if let Err(error) = service.start_drag(owner_of(window), drag, done) {
@@ -461,6 +466,15 @@ impl FilesTab {
 #[cfg(test)]
 pub(crate) fn set_outgoing(ours: Vec<Location>, cx: &App) {
     *cx.global::<Outgoing>().0.borrow_mut() = ours.into();
+}
+
+/// Notes why a drag failed. That the button came up before it started is no failure.
+fn did_not_work(result: bex_core::error::Result<DropEffects>) {
+    if let Err(error) = result
+        && !error.is_cancelled()
+    {
+        log::warn!("the drag did not work: {error}");
+    }
 }
 
 /// Drags things of S3. Other programs see that there is a drag, and nothing in it they could take.
@@ -476,9 +490,7 @@ fn drag_ours(ours: Vec<Location>, window: &Window, cx: &App) {
     let dragged = outgoing.clone();
     let done = Box::new(move |result| {
         *dragged.borrow_mut() = Rc::default();
-        if let Err(error) = result {
-            log::warn!("the drag did not work: {error}");
-        }
+        did_not_work(result);
     });
     let service = Shared::of(cx).services.platform.drag_drop.clone();
     if let Err(error) = service.start_drag(owner_of(window), drag, done) {

@@ -92,10 +92,10 @@ impl FilesTab {
     }
 
     /// Asks for the password of the archive on the screen, or of the one that `file` is in. Then the list is read again,
-    /// or that file opens.
+    /// or that file opens. Without an `OpenAs` it was about to be dragged, and there is nothing to do.
     pub(crate) fn ask_password(
         &mut self,
-        file: Option<(Location, OpenAs)>,
+        file: Option<(Location, Option<OpenAs>)>,
         wrong: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -127,7 +127,7 @@ impl FilesTab {
         &mut self,
         archive: Location,
         secret: Secret,
-        file: Option<(Location, OpenAs)>,
+        file: Option<(Location, Option<OpenAs>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -154,7 +154,7 @@ impl FilesTab {
                                 // Also for the preview, which could not read the selected file before.
                                 tab.try_again(cx);
                             }
-                            if let Some((file, how)) = file {
+                            if let Some((file, Some(how))) = file {
                                 tab.open_from_archive(file, how, window, cx);
                             }
                         }

@@ -697,6 +697,18 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.could_not("open", at, error, window, cx);
+    }
+
+    /// Says why a file can't be opened, or dragged, which begins with opening it.
+    pub(crate) fn could_not(
+        &mut self,
+        act: &str,
+        at: &Location,
+        error: &bex_core::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use bex_core::error::{ErrorKind, Reason};
         let name = at.title();
         let text = match error.kind() {
@@ -706,14 +718,14 @@ impl FilesTab {
             }
             ErrorKind::AccessDenied => format!("You don't have permission to open “{name}”."),
             ErrorKind::Auth => {
-                format!("“{name}” is in a protected archive. Extract the archive to open it.")
+                format!("“{name}” is in a protected archive. Extract the archive to {act} it.")
             }
             _ => match crate::words::system(error) {
                 Some(text) => format!("Windows says: {text}"),
                 None => "Windows doesn't say why.".into(),
             },
         };
-        let dialog = Dialog::new("open", format!("Can't open “{name}”"), "Close")
+        let dialog = Dialog::new("open", format!("Can't {act} “{name}”"), "Close")
             .message(text)
             .without_cancel()
             .for_tab(cx.entity_id());

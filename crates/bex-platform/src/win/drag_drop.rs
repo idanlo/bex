@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use bex_core::error::Result;
+use bex_core::error::{Error, Result};
 use parking_lot::Mutex;
 use windows::{
     Win32::{
@@ -167,7 +167,7 @@ impl WindowsDragDrop {
         };
         // SAFETY: only asks. Released already: OLE would take that for a drop, right where the drag started.
         if unsafe { GetKeyState(button.0 as i32) } >= 0 {
-            return Ok(DropEffects::empty());
+            return Err(Error::cancelled());
         }
         // SAFETY: OLE is there on the main thread. The object lives until everybody has let go of it.
         unsafe {

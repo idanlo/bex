@@ -1,6 +1,7 @@
 //! Archives in the list: extracting, compressing, and opening a file that is inside one.
 
 use std::{
+    fs::Metadata,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -119,11 +120,11 @@ pub(crate) fn resolution(answer: &Answer) -> Resolution {
     }
 }
 
-/// For a file that is only opened: nobody is asked in the middle of it.
+/// For a file that is only opened or dragged: nobody is asked in the middle of it.
 #[derive(Default)]
-struct Opens {
+pub(crate) struct Opens {
     /// The archive needs a password, and there is none or a wrong one.
-    locked: AtomicBool,
+    pub locked: AtomicBool,
 }
 
 impl Ask for Opens {
@@ -476,7 +477,7 @@ impl FilesTab {
                     this.update(cx, |tab, cx| match extracted {
                         Ok(path) => tab.open_file(Location::Local(path), how, window, cx),
                         Err(error) if is_locked(&at, &error) => {
-                            tab.ask_password(Some((at, how)), false, window, cx);
+                            tab.ask_password(Some((at, Some(how))), false, window, cx);
                         }
                         Err(error) => tab.could_not_open(&at, &error, window, cx),
                     })
@@ -503,7 +504,7 @@ pub(crate) fn opened_folder() -> PathBuf {
 }
 
 /// A folder name that no other one has: two files with the same name can be open at once.
-fn unique() -> String {
+pub(crate) fn unique() -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
@@ -515,7 +516,7 @@ pub(crate) fn make_read_only(file: &Path) -> Result<(), Error> {
     set_read_only(file, true).map_err(Error::from)
 }
 
-fn set_read_only(file: &Path, on: bool) -> std::io::Result<()> {
+pub(crate) fn set_read_only(file: &Path, on: bool) -> std::io::Result<()> {
     let mut permissions = std::fs::metadata(file)?.permissions();
     permissions.set_readonly(on);
     std::fs::set_permissions(file, permissions)
@@ -538,32 +539,34 @@ fn forget_opened_in(opened: &Path, keep: Duration) {
         let old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > keep));
         // The time it was made is asked for because the other one changes with every file that comes or goes.
         if old && let Ok(made) = about.created() {
-            forget_copies(&folder.path(), made);
+            // A copy is read-only, and has the date of its original.
+            forget_copies(&folder.path(), &|_, about| {
+                about.permissions().readonly() && about.modified().is_ok_and(|at| at <= made)
+            });
         }
     }
 }
 
 /// Deletes the copies in a folder that was made for them, and the folder if nothing else is in it.
 ///
-/// A copy is read-only, and has the date of its original. One that hasn't was changed by somebody all the same, or saved
-/// beside the copy, because that is the folder their program offered. It is their work, and there may be no other copy
-/// of it.
-fn forget_copies(folder: &Path, made: SystemTime) {
+/// `is_untouched` tells our copies from what somebody has changed all the same, or saved beside the copy, because that is
+/// the folder their program offered. It is their work, and there may be no other copy of it.
+pub(crate) fn forget_copies(folder: &Path, is_untouched: &dyn Fn(&Path, &Metadata) -> bool) {
     for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let (path, Ok(about)) = (file.path(), file.metadata()) else {
             continue;
         };
         if about.is_dir() {
-            forget_copies(&path, made);
+            forget_copies(&path, is_untouched);
             continue;
         }
         let unfinished = file.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX);
-        let untouched =
-            about.permissions().readonly() && about.modified().is_ok_and(|at| at <= made);
+        let untouched = is_untouched(&path, &about);
+        let read_only = about.permissions().readonly();
         if untouched || unfinished {
             // Windows doesn't delete read-only files. One that a program has open stays what it was.
             let deleted = set_read_only(&path, false).and_then(|()| std::fs::remove_file(&path));
-            if deleted.is_err() && untouched {
+            if deleted.is_err() && untouched && read_only {
                 set_read_only(&path, true).ok();
             }
         }

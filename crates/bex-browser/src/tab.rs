@@ -20,13 +20,16 @@ use bex_workbench::{
     TabItem, TabRequest, TabSelection, Workbench,
 };
 use gpui::{
-    AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Point, Render, SharedString, Task, WeakEntity, Window, px,
+    AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Task, WeakEntity, Window,
+    div, px,
 };
 use serde_json::{Value, json};
 
 use crate::{
-    commands, elsewhere, header, home,
+    commands,
+    drag_out::Fetching,
+    elsewhere, header, home,
     icons::IconHandle,
     kept::Shelf,
     keys::TypeAhead,
@@ -171,6 +174,8 @@ pub struct FilesTab {
     pub(crate) looks_new: Option<Instant>,
     /// What the status bar says about the copy that was opened last, until something else is selected.
     pub(crate) opened_copy: Option<SharedString>,
+    /// Files of an archive that are being extracted for a drag.
+    pub(crate) fetching: Option<Fetching>,
     pub(crate) renaming: Option<Renaming>,
     /// Waits to see whether a second click becomes a double click.
     pub(crate) second_click: Option<Task<()>>,
@@ -271,6 +276,7 @@ impl FilesTab {
             late_delete: None,
             looks_new: None,
             opened_copy: None,
+            fetching: None,
             renaming: None,
             second_click: None,
             double_click,
@@ -1279,8 +1285,13 @@ impl TabItem for FilesTab {
     }
 
     fn status(&self, cx: &App) -> Vec<StatusText> {
+        let drag = self.fetching.as_ref().and_then(Fetching::status);
+        let drag = drag.map(|text| StatusText {
+            id: "drag".into(),
+            text,
+        });
         if self.listing.is_none() {
-            return self.page_status(cx);
+            return self.page_status(cx).into_iter().chain(drag).collect();
         }
         let texts = match self.ready() {
             Some(listing) => {
@@ -1302,6 +1313,7 @@ impl TabItem for FilesTab {
                 id: id.into(),
                 text,
             })
+            .chain(drag)
             .collect()
     }
 
@@ -1359,6 +1371,7 @@ impl TabItem for FilesTab {
             self.drop_old(cx);
             self.hide_tip(cx);
             self.pointer = mouse::Pointer::default();
+            self.stop_fetching(cx);
             self.drop_look_ahead(cx);
         }
     }
@@ -1382,10 +1395,14 @@ impl Render for FilesTab {
         if let Some(mark) = self.to_mark.take() {
             window.on_next_frame(move |_, _| perf::mark(mark));
         }
-        match self.old.as_ref().or(self.listing.as_ref()) {
+        let content = match self.old.as_ref().or(self.listing.as_ref()) {
             Some(_) => self.render_folder(window, cx).into_any_element(),
             None => home::render(self, window, cx).into_any_element(),
-        }
+        };
+        div()
+            .size_full()
+            .child(content)
+            .children(self.follow_fetching(cx))
     }
 }
 

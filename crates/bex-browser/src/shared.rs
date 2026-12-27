@@ -9,7 +9,10 @@ use bex_settings::{FolderViews, Settings, State, Store};
 use bex_workbench::{AppSettings, MenuEntry, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
-use crate::{clipboard::OnClipboard, icons::Icons, places::Places, tab::FilesTab, work::Work};
+use crate::{
+    clipboard::OnClipboard, drag_out::Copies, icons::Icons, places::Places, tab::FilesTab,
+    work::Work,
+};
 
 /// What the Files tab needs from the rest of Bex. One set for the whole process.
 #[derive(Clone)]
@@ -45,6 +48,8 @@ pub(crate) struct Shared {
     pub places: Entity<Places>,
     pub work: Entity<Work>,
     pub clipboard: Entity<OnClipboard>,
+    /// What was extracted to be dragged.
+    pub copies: Copies,
     pub quick_look: Option<QuickLook>,
     pub elsewhere: Option<Rc<dyn crate::elsewhere::Elsewhere>>,
     pub place_menu: Option<PlaceMenu>,
@@ -86,6 +91,7 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
         places,
         work,
         clipboard,
+        copies: Copies::new(),
         quick_look: None,
         elsewhere: None,
         place_menu: None,
@@ -93,6 +99,17 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
         tabs: Vec::new(),
     });
     cx.observe_global::<AppSettings>(settings_changed).detach();
+    cx.on_app_quit(|cx| {
+        let copies = Shared::of(cx).copies.clone();
+        let closed =
+            (!copies.is_empty()).then(|| cx.background_spawn(async move { copies.close() }));
+        async move {
+            if let Some(closed) = closed {
+                closed.await;
+            }
+        }
+    })
+    .detach();
     let (changed, mut changes) = futures::channel::mpsc::unbounded();
     let on_change = Arc::new(move || _ = changed.unbounded_send(()));
     let shell = Shared::of(cx).services.platform.shell.clone();
@@ -129,8 +146,12 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
         cx.background_executor().timer(AFTER_START).await;
         let (reply, items) = futures::channel::oneshot::channel();
         cx.update(|cx| {
-            cx.background_spawn(async { crate::extract::forget_opened() })
-                .detach();
+            let copies = Shared::of(cx).copies.clone();
+            cx.background_spawn(async move {
+                crate::extract::forget_opened();
+                copies.forget_left();
+            })
+            .detach();
             let shell = &Shared::of(cx).services.platform.shell;
             shell.new_items(Box::new(move |items| _ = reply.send(items)));
         });

@@ -33,6 +33,7 @@ mod ahead;
 mod clipboard;
 mod commands;
 mod context_menu;
+mod drag_out;
 mod drops;
 mod elsewhere;
 mod extract;
