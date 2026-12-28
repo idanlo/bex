@@ -112,6 +112,10 @@ Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with 
 delete a `bex.exe` that you use without the installer:** otherwise other apps can't open folders until a copy of Bex is
 started again.
 
+Pinned starts with the folders you pinned in File Explorer, in File Explorer's order. Folders that you pin only in Bex
+come after them, and then the bookmarks of Clover, if you use it. Bex only reads the other two: unpinning one of theirs
+hides it in Bex and leaves it where it is.
+
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
 knows as recent. Bex only reads File Explorer's lists.
@@ -463,7 +467,7 @@ The full list is in [the UX spec, section 2](docs/design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.7, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.8, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -597,6 +601,13 @@ These are only in the way:
   with test programs, not with Chrome and not on Windows 10, where folders that you double-click on the desktop may
   open in Bex too.
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
+- **Dragging with the right mouse button** never shows the menu "Copy here / Move here". Inside Bex it opens the menu of
+  the file, and files dragged that way from File Explorer onto a list in Bex are moved at once, without a question.
+- **Rows under Pinned can't be dragged** to another place, and a folder dropped on that section is not pinned. Use "Pin to
+  navigation pane".
+- **A file of your own called `bex.exe.old` or `bex-new.exe`** beside `bex.exe` is deleted at some point by a Bex that
+  updates itself: those two names are its own. On a FAT disk and on some network shares there is a short moment during
+  an update in which no `bex.exe` is there.
 - **On a PC with an ARM processor,** where Windows translates `bex.exe`, Bex can end while it shows PDF pages (once in
   five walks through a folder of mixed files in one of our tests; 0.1.6 does it too). It comes from Windows' translation, so
   we expect none of it on an Intel or AMD PC.
@@ -642,7 +653,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.7 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.8 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
