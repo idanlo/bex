@@ -1,4 +1,4 @@
-//! The pinned folders: Bex's own, then those that are pinned in File Explorer, then the bookmarks of Clover.
+//! The pinned folders: those that are pinned in File Explorer, then Bex's own, then the bookmarks of Clover.
 //!
 //! What the other two keep is only read. Unpinning one of theirs hides it in Bex and leaves it where it is.
 
@@ -121,7 +121,7 @@ pub(crate) struct Line {
     pub group: Option<PinGroup>,
 }
 
-/// Why something that another program keeps isn't listed for it.
+/// Why something that another program keeps isn't listed as its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Had {
     ByBex,
@@ -132,36 +132,49 @@ pub(crate) enum Had {
     NoFolder,
 }
 
-/// Puts the lists behind one another. The same folder is only in it once, and what is `hidden` only if it is Bex's own. What
-/// was left out for that comes second.
+/// Puts the lists behind one another: Explorer's first, so that they stand as they do there, then Bex's own, then the others.
+/// The same folder is only in it once, and what is `hidden` only if it is Bex's own. One that Bex and Explorer both have is
+/// Bex's, at Explorer's place. What isn't listed as the other program's comes second.
 pub(crate) fn one_list<'a>(
     own: Vec<Location>,
     outside: impl IntoIterator<Item = &'a Outside>,
     hidden: &[Place],
 ) -> (Vec<Line>, Vec<(PinSource, Had)>) {
-    let mut seen: HashMap<String, Had> = HashMap::new();
-    let mut left_out = Vec::new();
-    let mut lines: Vec<Line> = own
+    let hidden = hidden.iter().map(|place| place.0.folder_key());
+    let mut seen: HashMap<String, Had> = hidden.map(|key| (key, Had::Hidden)).collect();
+    // As Bex writes them. What is left when Explorer's are through comes after them.
+    let mut own: Vec<(String, Location)> = own
         .into_iter()
-        .filter(|location| seen.insert(location.folder_key(), Had::ByBex).is_none())
-        .map(|location| Line {
-            location,
-            name: None,
-            source: None,
-            group: None,
-        })
+        .map(|location| (location.folder_key(), location))
+        .filter(|(key, _)| seen.insert(key.clone(), Had::ByBex) != Some(Had::ByBex))
         .collect();
-    for place in hidden {
-        seen.entry(place.0.folder_key()).or_insert(Had::Hidden);
-    }
-    for program in outside {
+    let own_line = |(_, location)| Line {
+        location,
+        name: None,
+        source: None,
+        group: None,
+    };
+    let (mut lines, mut left_out) = (Vec::new(), Vec::new());
+    let (explorer, others): (Vec<_>, Vec<_>) = outside
+        .into_iter()
+        .partition(|program| program.of == PinSource::Explorer);
+    let programs = explorer.into_iter().map(Some).chain([None]);
+    for program in programs.chain(others.into_iter().map(Some)) {
+        let Some(program) = program else {
+            lines.extend(own.drain(..).map(own_line));
+            continue;
+        };
         for pin in &program.pins {
             let location = Location::Local(pin.folder.clone());
-            if let Some(had) = seen.get(&location.folder_key()) {
+            let key = location.folder_key();
+            if let Some(had) = seen.get(&key) {
                 left_out.push((program.of, *had));
+                if let Some(at) = own.iter().position(|(of, _)| *of == key) {
+                    lines.push(own_line(own.remove(at)));
+                }
                 continue;
             }
-            seen.insert(location.folder_key(), Had::By(program.of));
+            seen.insert(key, Had::By(program.of));
             lines.push(Line {
                 location,
                 name: pin.name.clone(),

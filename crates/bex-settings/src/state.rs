@@ -36,6 +36,10 @@ pub struct State {
     /// Folders pinned in File Explorer or in Clover that Bex doesn't show, because they were unpinned here.
     #[serde(deserialize_with = "skip_bad")]
     pub hidden_pins: Vec<Place>,
+    /// What was pinned in File Explorer when Bex last asked, in its order. Explorer is asked after the first frame: with this
+    /// the rows are in their places before.
+    #[serde(deserialize_with = "skip_bad")]
+    pub explorer_pins: Vec<Place>,
     /// Places that were open, the latest first. Add with [`visited`](Self::visited).
     #[serde(deserialize_with = "skip_bad")]
     pub recent_locations: Vec<Place>,

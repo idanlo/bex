@@ -10,10 +10,10 @@ use bex_core::{
     path::LocalPath,
 };
 use bex_platform::{
-    Drive, DriveKind, IconOf, KnownFolder, OutsidePins, OutsideRecents, PinSource, Registration,
-    VolumeInfo, VolumeProbe,
+    Drive, DriveKind, IconOf, KnownFolder, OutsidePin, OutsidePins, OutsideRecents, PinSource,
+    Registration, VolumeInfo, VolumeProbe,
 };
-use bex_settings::perf;
+use bex_settings::{Place, perf};
 use bex_ui::{IconName, IconSource};
 use bex_workbench::settings_rows_changed;
 use futures::{
@@ -167,6 +167,18 @@ impl Places {
             }
         })
         .detach();
+        let mut outside = [PinSource::Explorer, PinSource::Clover].map(Outside::new);
+        // Until Explorer has answered, which is after the first frame.
+        let last_time = services.state.get();
+        let last_time = last_time.explorer_pins.iter();
+        outside[0].pins = last_time
+            .filter_map(|place| place.0.local())
+            .map(|folder| OutsidePin {
+                folder: folder.clone(),
+                name: None,
+                group: None,
+            })
+            .collect();
         let mut places = Self {
             services: services.clone(),
             probe: VolumeProbe::new(services.platform.places.clone()),
@@ -177,7 +189,7 @@ impl Places {
             gone: Vec::new(),
             pinned: Vec::new(),
             recent: Vec::new(),
-            outside: [PinSource::Explorer, PinSource::Clover].map(Outside::new),
+            outside,
             wrong: HashMap::new(),
             looking: None,
             is_drawn: false,
@@ -565,6 +577,15 @@ impl Places {
         }
         (outside.is_there, outside.pins) = (is_there, pins);
         (outside.version, outside.trouble, outside.note) = (version, trouble, note);
+        if of == PinSource::Explorer && outside.trouble.is_none() {
+            let folders = outside.pins.iter().map(|pin| pin.folder.clone());
+            let now: Vec<Place> = folders.map(|at| Location::Local(at).into()).collect();
+            if self.services.state.get().explorer_pins != now {
+                self.services
+                    .state
+                    .update(|state| state.explorer_pins = now);
+            }
+        }
         let used = recents != known;
         outside.recents = recents;
         if changed {
@@ -803,7 +824,13 @@ impl Places {
                 };
                 let is_missing = |path: &LocalPath| !path.is_unc() && self.is_missing(&path.root());
                 let unavailable = wrong.is_some() || location.local().is_some_and(is_missing);
-                let (icon, icon_large) = self.pin_icons(&location, unavailable, cx);
+                // Before Explorer has answered, only the order is of use: the icons of the first folder come first.
+                let is_early = line.source == Some(PinSource::Explorer)
+                    && self
+                        .outside
+                        .iter()
+                        .any(|o| line.source == Some(o.of) && !o.is_there);
+                let (icon, icon_large) = self.pin_icons(&location, unavailable || is_early, cx);
                 Some(Pinned {
                     id,
                     name,
