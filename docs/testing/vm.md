@@ -2,8 +2,8 @@
 
 Bex is **built on the Mac** (`tools/build-win`, see [`../architecture.md`](../architecture.md) section 9) and run in
 Windows 11 ARM64 VMs (24H2, build 26100) under VMPal, driven through the `mcp__vmpal__*` tools. There are four
-VMs, called lanes: lane 1 is the person's own VM, and lanes 3, 5 and 6 are copies of it for testing (lanes 2 and 4 were
-deleted on 2026-12-25 to give the Mac its disk back, and `tools/vm/lane status` lists the lanes that exist).
+VMs, called lanes: lane 1 is the person's own VM, and lanes 3 and 5 are copies of it for testing (lanes 2 and 4 were
+deleted on 2026-12-25 and lane 6 on 2026-12-28 to give the Mac its disk back, and `tools/vm/lane status` lists the lanes that exist).
 Take lane 1 only when no other is free, and change none of its settings. Work that makes a share, a firewall
 rule, a registry key or a certificate must not run there at all: ask with `tools/vm/lane acquire --not 1`, and
 lane 1 is never handed out. Take one with `tools/vm/lane acquire`, which prints its id, and give it back with
@@ -101,7 +101,7 @@ The exe cannot be relinked while it runs, so kill it before building.
 
 ## Clipboard and locks
 
-- **The copies (lanes 3, 5 and 6) do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
+- **The copies (lanes 3 and 5) do not share their clipboard with the Mac, and that stays so**: leave the setting off, it is not
   something to clean up. With it on, a copy in one VM reaches the Mac, where somebody works, and from there the other
   VMs. Lane 1 is the person's own VM and does share its clipboard: run tests that copy, cut or read the clipboard on
   a copy (`tools/vm/lane acquire --lane <n>`), and do not change lane 1's settings.
