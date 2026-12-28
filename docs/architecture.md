@@ -403,7 +403,7 @@ still waiting when the last window closes is written then.
 | File | Holds |
 | --- | --- |
 | `settings.json` | What the Settings page shows: theme, tab position, row height, show extensions, shell, ... |
-| `state.json` | Windows, tabs, pane widths, pins, closed sections of the navigation pane, recent places and files, the folders that were worked in, and those that were removed from "Recent" |
+| `state.json` | Windows, tabs, pane widths, pins, what was pinned in File Explorer last, closed sections of the navigation pane, recent places and files, the folders that were worked in, and those that were removed from "Recent" |
 | `folders.json` | View, sort and column widths per folder, capped at 2,000 entries |
 | `connections.json` | S3 connections without secrets. Secrets go to Credential Manager |
 | `journal/` | Undo journal for file operations |

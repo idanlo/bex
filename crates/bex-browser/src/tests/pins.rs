@@ -3,6 +3,7 @@
 use bex_core::{Error, Location, path::LocalPath, testing::Op};
 use bex_platform::{OutsidePin, OutsidePins, OutsideRecents, PinGroup, PinSource};
 use bex_workbench::{OpenIn, OverlayStack};
+use gpui::AppContext as _;
 
 use super::{
     places::{Drives, world},
@@ -134,6 +135,95 @@ fn one_list_without_doubles(cx: &mut TestAppContext) {
     f.cx.update(|_, cx| AppSettings::update(cx, |settings| settings.clover_bookmarks = false));
     f.look();
     assert_eq!(f.pins(), all[..1]);
+}
+
+#[gpui::test]
+fn explorers_pins_stand_as_in_explorer(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let explorer = |pins: &[&str]| {
+        let pins = pins.iter().map(|at| pin(at, None, None)).collect();
+        say(&drives, PinSource::Explorer, Ok(pins));
+    };
+    say(
+        &drives,
+        PinSource::Clover,
+        Ok(vec![pin("C:/work", None, None)]),
+    );
+    explorer(&[r"N:\team", r"C:\work", r"N:\team\", r"C:\work\plans"]);
+    f.look();
+    let all = [
+        r"team N:\team Explorer",
+        r"work C:\work Bex",
+        r"plans C:\work\plans Explorer",
+    ];
+    assert_eq!(f.pins(), all);
+
+    // Pinning one here for the first time moves no other row.
+    f.set_pinned(r"N:\mine", true);
+    assert_eq!(f.pins()[..3], all);
+    assert_eq!(f.pins()[3..], [r"mine N:\mine Bex"]);
+    // Pinned in Explorer too, it goes to its place there.
+    explorer(&[r"N:\mine", r"N:\team", r"C:\work", r"C:\work\plans"]);
+    f.look();
+    assert_eq!(f.pins()[0], r"mine N:\mine Bex");
+    assert_eq!(f.pins()[1..], all);
+    // Hidden and brought back, it is where it was.
+    f.set_pinned(r"N:\team", false);
+    assert_eq!(f.pins()[1..], all[1..]);
+    f.set_pinned(r"N:\team", true);
+    assert_eq!(f.pins()[1], r"team N:\team Bex");
+
+    // Without Explorer's, Bex's own are in the order in which they were pinned.
+    f.cx.update(|_, cx| AppSettings::update(cx, |settings| settings.explorer_pins = false));
+    f.look();
+    assert_eq!(
+        f.pins(),
+        [
+            r"work C:\work Bex",
+            r"mine N:\mine Bex",
+            r"team N:\team Bex"
+        ]
+    );
+}
+
+/// Explorer is asked after the first frame, and no row may change its place then.
+#[gpui::test]
+fn the_next_start_begins_with_the_order_of_explorer(cx: &mut TestAppContext) {
+    let (mut f, drives) = some_pins(cx);
+    let order = [r"N:\team", r"C:\work", r"C:\work\plans"];
+    say(
+        &drives,
+        PinSource::Explorer,
+        Ok(order.map(|at| pin(at, None, None)).into()),
+    );
+    say(&drives, PinSource::Clover, Ok(vec![]));
+    f.look();
+    let now = f.pins();
+    assert!(now[0].starts_with("team") && now[1].starts_with("work"));
+    // What the next process does before its window has drawn. It hears nothing from Explorer.
+    say(
+        &drives,
+        PinSource::Explorer,
+        Err(Error::other("nobody asks")),
+    );
+    let next = f.cx.update(|_, cx| {
+        let shared = Shared::of(cx);
+        let (services, icons) = (shared.services.clone(), shared.icons.clone());
+        cx.new(|cx| crate::places::Places::new(&services, icons, None, cx))
+    });
+    let mut pins = Vec::new();
+    for _ in 0..1000 {
+        f.settle();
+        pins = next.read_with(&f.cx, |places, _| {
+            let pins = places.pinned().iter();
+            pins.map(|pin| pin.location.to_string()).collect()
+        });
+        if !pins.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(pins, order);
 }
 
 #[gpui::test]
