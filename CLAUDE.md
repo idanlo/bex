@@ -139,6 +139,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `an_undo_while_names_are_compared_is_seen` in `bex-browser`'s `tests/search.rs` failed once together on 26 Dec 2026
   (`until_shown`, line 519), while a Windows build ran beside them. Not again in six runs of `tests::search`, and not in
   two runs of the whole crate.
+  `a_name_that_nobody_would_find_stays_until_the_next_letter` in the same file failed once at the same line on 28 Dec 2026, together
+  with `half_a_million_files`, under a load of about 40; both passed in the next run of the crate.
   `half_a_million_files` in `bex-browser`'s `tests.rs` gave up waiting ("never happens: all are there", after 11.7 s
   where it takes 6) once the same evening in `tools/check`, with two Windows builds beside it and a load of 15; passed
   three times alone under a load of 12, and with the whole workspace right after.
@@ -174,6 +176,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   Bex are moved at once, without a question (seen on 27 Dec 2026), and in Bex's own list such a drag only opens the context menu of
   the file it began on. `bex-platform` can do both: `drops.rs` doesn't read `right_button` of the `DragState` at a drop, and says
   `right_button: false` in every `Drag` it starts. How the question is asked is in `win/drag_window.rs`, its test window.
+
+- **`bex-browser`: rows under Pinned can't be dragged, and a folder dropped into the section isn't pinned.** `ux-spec.md` section 8
+  promises both. A drag of a row does nothing (seen on 28 Dec 2026), and files dropped on a row go into that folder (from the
+  code). Since File Explorer's pins stand in its own order, only Bex's own pins that Explorer lacks could be moved.
 
 Whoever finds another one writes it here.
 
