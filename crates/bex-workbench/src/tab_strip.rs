@@ -922,11 +922,15 @@ impl TabStrip {
         }))
     }
 
-    fn render_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_top(
+        &mut self,
+        now: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let looks = self.looks(window, cx);
         let fit = self.top_fit(looks.len(), window);
-        let now = cx.background_executor().now();
         let room = window.viewport_size().width;
         self.follow_tabs(&looks, Some(fit.tab), false, now, cx);
         let width = self.motion.width(fit.tab, room, self.animates(cx), now);
@@ -1033,6 +1037,7 @@ impl TabStrip {
     fn render_side(
         &mut self,
         collapsed: bool,
+        now: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1041,9 +1046,9 @@ impl TabStrip {
             width: None,
             collapsed,
             pops: true,
-            now: cx.background_executor().now(),
+            now,
         };
-        self.follow_tabs(&looks, None, collapsed, layout.now, cx);
+        self.follow_tabs(&looks, None, collapsed, now, cx);
         self.motion.forget_width();
         self.keep_current_in_sight((window.viewport_size().height, Pixels::ZERO), &looks);
         let tabs: Vec<_> = looks
@@ -1165,12 +1170,14 @@ impl Render for TabStrip {
         // The Tab key lands on the current tab, wherever the keyboard was in the strip the last time.
         self.roving.rest_on(&tab_id(active), window);
 
+        // One reading for all of it. If the motion ended between two, this frame would show it unfinished and be the last.
+        let now = cx.background_executor().now();
         let strip = if layout.side_tabs {
-            self.render_side(layout.tabs_collapsed, window, cx)
+            self.render_side(layout.tabs_collapsed, now, window, cx)
         } else {
-            self.render_top(window, cx)
+            self.render_top(now, window, cx)
         };
-        self.is_moving = self.motion.is_moving(cx.background_executor().now());
+        self.is_moving = self.motion.is_moving(now);
         if self.is_moving {
             window.request_animation_frame();
         }
