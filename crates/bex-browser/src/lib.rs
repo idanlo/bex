@@ -20,6 +20,7 @@
 //! | The operations flyout and its dialogs | [`set_operations_ui`]. Without it this crate asks and reports with plain dialogs |
 //! | More entries for the folders and drives of the navigation pane | [`set_place_menu`] |
 //! | What only the owner of S3 places knows | [`set_elsewhere`] |
+//! | The rows of a folder in the preview | [`FilesTab::behind`]: a list that nobody sees, for the item that was pressed |
 //! | Settings and state | `AppSettings` and `AppState` of the workbench. Open folders follow them by themselves |
 //!
 //! # Threads
@@ -40,6 +41,7 @@ mod extract;
 mod header;
 mod home;
 mod icons;
+mod in_preview;
 mod kept;
 mod keys;
 mod list;

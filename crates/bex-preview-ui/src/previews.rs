@@ -25,7 +25,7 @@ use gpui::{
 };
 
 use crate::{
-    stage::{Kind, Stage, kind_of_preview},
+    stage::{Kind, RowTabs, Stage, kind_of_preview},
     web::{Said, WebHost},
     words,
 };
@@ -67,6 +67,7 @@ struct Setup {
     item_at: Option<ItemAt>,
     open_item: Option<OpenItem>,
     drag_item: Option<OpenItem>,
+    row_tabs: Option<Rc<dyn RowTabs>>,
     by_workbench: HashMap<EntityId, Entity<Previews>>,
 }
 
@@ -81,6 +82,7 @@ pub(crate) fn set_up(environment: Environment, cx: &mut App) {
         item_at: None,
         open_item: None,
         drag_item: None,
+        row_tabs: None,
         by_workbench: HashMap::new(),
     });
 }
@@ -104,6 +106,10 @@ pub(crate) fn set_drag_item(
     cx: &mut App,
 ) {
     cx.global_mut::<Setup>().drag_item = Some(Rc::new(drag));
+}
+
+pub(crate) fn set_row_tabs(tabs: impl RowTabs + 'static, cx: &mut App) {
+    cx.global_mut::<Setup>().row_tabs = Some(Rc::new(tabs));
 }
 
 /// What the person has set about previews.
@@ -297,6 +303,9 @@ pub struct Previews {
     /// Counts the items shown, so that a view knows when to start from the top again.
     generation: u64,
     before: Option<Location>,
+    /// Folders in which something was changed from the preview, and how often. Their own date doesn't tell when that was
+    /// further down, and never does in S3, so the session would take the list it has for the current one.
+    changed: HashMap<Location, u64>,
     pane: bool,
     stages: HashMap<Place, WeakEntity<Stage>>,
     quick_look: bool,
@@ -389,6 +398,7 @@ impl Previews {
             subject: Subject::Nothing,
             generation: 0,
             before: None,
+            changed: HashMap::new(),
             pane: false,
             stages: HashMap::new(),
             quick_look: false,
@@ -416,7 +426,22 @@ impl Previews {
         &cx.global::<Setup>().environment
     }
 
+    pub(crate) fn row_tabs(cx: &App) -> Option<Rc<dyn RowTabs>> {
+        cx.global::<Setup>().row_tabs.clone()
+    }
+
+    pub(crate) fn workbench(&self) -> WeakEntity<Workbench> {
+        self.workbench.clone()
+    }
+
     // --- Who looks ---
+
+    pub(crate) fn is_visible(&self, place: Place) -> bool {
+        match place {
+            Place::Pane => self.pane,
+            Place::QuickLook => self.quick_look,
+        }
+    }
 
     /// Tells whether the pane or Quick Look is on the screen. Nothing is loaded while neither is.
     pub(crate) fn set_visible(&mut self, place: Place, visible: bool, cx: &mut Context<Self>) {
@@ -569,6 +594,27 @@ impl Previews {
         self.show(near, cx);
     }
 
+    /// Something in the shown folder is another one now. Its list stays until the new one is there.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        let folder = self.item().filter(|item| item.entry.kind.is_container());
+        if let Some(folder) = folder.map(|item| item.location.clone()) {
+            *self.changed.entry(folder).or_default() += 1;
+            self.follow(cx);
+        }
+    }
+
+    fn to_item(&self, item: SelectedItem) -> Item {
+        let mut entry = item.entry;
+        if let Some(times) = self.changed.get(&item.location) {
+            // A folder has no size of its own, and the session reads it again when this is another one.
+            entry.size = entry.size.wrapping_add(*times);
+        }
+        Item {
+            location: item.location,
+            entry,
+        }
+    }
+
     /// Goes to another of several selected items. Returns whether there are several.
     pub(crate) fn step_item(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let Subject::Several(several) = &mut self.subject else {
@@ -626,10 +672,11 @@ impl Previews {
         }
         match item {
             Some(item) => {
-                let near = near.into_iter().map(to_item).collect();
+                let near = near.into_iter().map(|item| self.to_item(item)).collect();
+                let item = self.to_item(item);
                 self.start_session(cx);
                 if let Some(session) = &mut self.session {
-                    session.show(to_item(item), near);
+                    session.show(item, near);
                 }
                 self.take_in(cx);
             }
@@ -707,6 +754,11 @@ impl Previews {
             return;
         };
         let (window, workbench) = (self.window, self.workbench.clone());
+        // A row of the pane that a file was opened from stays selected, as in a list.
+        let stays = !self.quick_look
+            && !item.entry.kind.is_container()
+            && !words::is_archive(&item.entry)
+            && Self::row_tabs(cx).is_some();
         cx.defer(move |cx| {
             let opened = window.update(cx, |_, window, cx| {
                 let Some(workbench) = workbench.upgrade() else {
@@ -714,6 +766,9 @@ impl Previews {
                 };
                 let tab = workbench.read(cx).active_tab().map(TabHandle::boxed_clone);
                 if tab.is_some_and(|tab| open(&*tab, item, window, cx)) {
+                    if stays {
+                        return;
+                    }
                     crate::close_quick_look(window, cx);
                     workbench.update(cx, |workbench, cx| {
                         workbench.focus_pane(Pane::Content, window, cx);
@@ -962,13 +1017,6 @@ impl Previews {
             }),
         );
         None
-    }
-}
-
-fn to_item(item: SelectedItem) -> Item {
-    Item {
-        location: item.location,
-        entry: item.entry,
     }
 }
 

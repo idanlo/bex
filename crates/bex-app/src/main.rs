@@ -37,6 +37,7 @@ mod look;
 mod no_window;
 mod notices;
 mod place;
+mod previewed;
 mod services;
 mod switches;
 mod tabs;
@@ -610,6 +611,7 @@ fn init_previews(services: &Services, cx: &mut App) {
         },
         cx,
     );
+    bex_preview_ui::provide_row_tabs(previewed::Lists, cx);
 }
 
 fn open_gallery(failed: Failure, cx: &mut App) {

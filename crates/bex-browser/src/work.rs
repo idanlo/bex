@@ -644,11 +644,14 @@ impl FilesTab {
                 return; // not yet
             }
         };
-        let edit = expected.edit;
+        // The preview shows one selected row, and has none for something new yet.
+        let behind = self.behind.is_some();
+        let edit = expected.edit && !behind;
         self.expected = None;
         let Some(&first) = rows.first() else {
             return;
         };
+        let rows = if behind { vec![first] } else { rows };
         self.change_selection(cx, |selection, snapshot| {
             selection.select(snapshot, first);
             for &row in &rows[1..] {

@@ -4,6 +4,7 @@ mod blocks;
 mod both_ways;
 mod card;
 mod pages;
+mod picked;
 mod picture;
 mod scroll;
 mod strip;
@@ -32,6 +33,7 @@ use gpui::{
 };
 
 pub(crate) use card::item_icon;
+pub use picked::RowTabs;
 
 use crate::{
     previews::{Pic, Place, Previews, Subject},
@@ -151,12 +153,17 @@ pub(crate) struct Stage {
     table: table::TableView,
     tree: tree::TreeView,
     card: card::CardView,
+    /// The tab of a row that isn't selected any more, while a name is saved in it.
+    resting: Option<picked::Behind>,
     _follow: Subscription,
 }
 
 impl Stage {
     pub fn new(place: Place, previews: Entity<Previews>, cx: &mut Context<Self>) -> Self {
-        let follow = cx.observe(&previews, |_, _, cx| cx.notify());
+        let follow = cx.observe(&previews, |stage: &mut Self, _, cx| {
+            stage.forget_picked_if_hidden(cx);
+            cx.notify();
+        });
         let this = cx.entity();
         previews.update(cx, |previews, _| previews.add_stage(place, &this));
         Self {
@@ -172,6 +179,7 @@ impl Stage {
             table: Default::default(),
             tree: Default::default(),
             card: Default::default(),
+            resting: None,
             _follow: follow,
         }
     }
@@ -480,6 +488,7 @@ impl Render for Stage {
             self.text = Default::default();
             self.blocks.reset(cx);
             self.table = Default::default();
+            self.rest(window, cx);
             self.tree = Default::default();
             self.card = Default::default();
         }

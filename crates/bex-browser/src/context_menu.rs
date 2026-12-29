@@ -107,7 +107,12 @@ impl FilesTab {
         self.open_menu(true, window, cx);
     }
 
-    fn open_menu(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_menu(
+        &mut self,
+        by_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tab = cx.weak_entity();
         // The commands ask the tab whether they are possible, so this can't happen while it is being changed.
         window.defer(cx, move |window, cx| {
@@ -117,7 +122,10 @@ impl FilesTab {
             let Some(workbench) = tab.read(cx).workbench.upgrade() else {
                 return;
             };
-            let scope = workbench.read(cx).command_scope(window, cx);
+            let mut scope = workbench.read(cx).command_scope(window, cx);
+            if tab.read(cx).behind.is_some() {
+                scope.tab = Some(Box::new(tab.clone()));
+            }
             let on_page = tab.read(cx).listing.is_none();
             let entries = tab.update(cx, |tab, cx| tab.menu_items(cx));
             let entries = match entries {
@@ -478,7 +486,7 @@ fn item_menu(
                 let run = ["files.run_as_administrator"];
                 entries.extend(command_entries(&run, scope, cx));
             }
-            if Shared::of(cx).quick_look.is_some() {
+            if Shared::of(cx).quick_look.is_some() && tab.read(cx).behind.is_none() {
                 entries.extend(command_entries(&["files.quick_look"], scope, cx));
             }
             if !in_archive && !in_s3 {

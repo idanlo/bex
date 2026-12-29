@@ -112,7 +112,8 @@ pub(crate) fn has_selection(scope: &CommandScope, cx: &App) -> Availability {
 
 /// The tab shows a folder, not Home.
 fn in_folder(scope: &CommandScope, cx: &App) -> Availability {
-    if tab_of(scope).is_some_and(|tab| tab.read(cx).listing.is_some()) {
+    let shows_it = |tab: &FilesTab| tab.listing.is_some() && tab.behind.is_none();
+    if tab_of(scope).is_some_and(|tab| shows_it(tab.read(cx))) {
         Availability::Enabled
     } else {
         Availability::Disabled
@@ -329,8 +330,9 @@ fn file_commands() -> Vec<Command> {
 }
 
 pub(crate) fn register(cx: &mut App) {
-    let is_files = |scope: &CommandScope, _: &App| {
-        if tab_of(scope).is_some() {
+    let is_files = |scope: &CommandScope, cx: &App| {
+        // Quick Look shows what is selected in the current tab.
+        if tab_of(scope).is_some_and(|tab| tab.read(cx).behind.is_none()) {
             Availability::Enabled
         } else {
             Availability::Disabled
@@ -423,10 +425,20 @@ pub(crate) fn or_the_one_before(command: Command, cx: &App) -> Command {
 impl FilesTab {
     /// Answers the commands of the list on its element.
     pub(crate) fn actions<E: InteractiveElement>(&self, element: E, cx: &Context<Self>) -> E {
-        let element = crate::rename::actions(self.file_actions(element, cx), cx);
-        element
+        self.item_actions(element, cx)
             .on_action(cx.listener(Self::menu_key))
             .on_action(cx.listener(Self::move_in_list))
+            .on_action(cx.listener(|tab, _: &SelectAll, _, cx| tab.select_all(cx)))
+            .on_action(cx.listener(|tab, _: &InvertSelection, _, cx| tab.invert_selection(cx)))
+            .on_action(cx.listener(|tab, _: &ToggleFocused, _, cx| tab.toggle_focused(cx)))
+            .on_action(cx.listener(|tab, _: &StopLoading, window, cx| tab.cancel(window, cx)))
+            .on_action(cx.listener(Self::quick_look))
+    }
+
+    /// The commands that are about what is selected, wherever its row is drawn.
+    pub(crate) fn item_actions<E: InteractiveElement>(&self, element: E, cx: &Context<Self>) -> E {
+        let element = crate::rename::actions(self.file_actions(element, cx), cx);
+        element
             .on_action(cx.listener(|tab, _: &Open, window, cx| {
                 tab.open_selected(OpenIn::Here, window, cx);
             }))
@@ -436,12 +448,7 @@ impl FilesTab {
             .on_action(cx.listener(|tab, _: &OpenInNewWindow, window, cx| {
                 tab.open_selected(OpenIn::NewWindow, window, cx);
             }))
-            .on_action(cx.listener(|tab, _: &SelectAll, _, cx| tab.select_all(cx)))
             .on_action(cx.listener(|tab, _: &SelectNone, _, cx| tab.select_none(cx)))
-            .on_action(cx.listener(|tab, _: &InvertSelection, _, cx| tab.invert_selection(cx)))
-            .on_action(cx.listener(|tab, _: &ToggleFocused, _, cx| tab.toggle_focused(cx)))
-            .on_action(cx.listener(|tab, _: &StopLoading, window, cx| tab.cancel(window, cx)))
-            .on_action(cx.listener(Self::quick_look))
             .on_action(cx.listener(|_, _: &ToggleHidden, _, cx| {
                 AppSettings::update(cx, |settings| settings.show_hidden = !settings.show_hidden);
             }))
@@ -581,6 +588,16 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.behind.is_some()
+            && open_in == OpenIn::Here
+            && let Some(tab) = self.in_front(cx)
+        {
+            // It has the way back, and the line that says how far a copy out of an archive or S3 is.
+            window.defer(cx, move |window, cx| {
+                tab.update(cx, |tab, cx| tab.open_items(items, open_in, window, cx));
+            });
+            return;
+        }
         let mut folders = Vec::new();
         let mut files = Vec::new();
         for item in items {
@@ -927,6 +944,11 @@ pub(crate) fn command_entries(ids: &[&str], scope: &CommandScope, cx: &App) -> V
 pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
     let Some(tab) = tab_of(scope) else {
         return Vec::new();
+    };
+    // The preview has one order. The button is above the current tab, and sorts that.
+    let tab = match tab.read(cx).behind {
+        Some(_) => tab.read(cx).in_front(cx).unwrap_or(tab),
+        None => tab,
     };
     let (sort, can) = {
         let tab = tab.read(cx);

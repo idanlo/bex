@@ -7,7 +7,8 @@ use bex_ui::{
     TooltipPlacement, TypeExt as _, metrics,
 };
 use bex_workbench::{
-    AppSettings, Pane, PreviewView, ShellLayout, TabEvent, Workbench, WorkbenchEvent,
+    AppSettings, Pane, PreviewView, ShellLayout, TabEvent, TabHandle, Workbench, WorkbenchEvent,
+    actions::ListStep,
 };
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -80,7 +81,7 @@ impl PreviewPane {
         let Some(workbench) = self.workbench.upgrade() else {
             return;
         };
-        let shown = workbench.read(cx).command_scope(window, cx).preview_shown;
+        let shown = workbench.read(cx).is_preview_shown(window, cx);
         self.previews.update(cx, |previews, cx| {
             previews.set_visible(Place::Pane, shown, cx)
         });
@@ -92,6 +93,21 @@ impl PreviewPane {
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         cx.listener(move |this: &mut Self, _: &A, _, cx| {
             this.stage.update(cx, |stage, cx| change(stage, cx));
+        })
+    }
+
+    /// A key that goes through the rows of a folder, and scrolls everything else.
+    fn on_rows<A>(
+        step: ListStep,
+        change: impl Fn(&mut Stage, &mut Context<Stage>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |this: &mut Self, _: &A, window, cx| {
+            this.stage.update(cx, |stage, cx| {
+                if !stage.step_row(step, window, cx) {
+                    change(stage, cx);
+                }
+            });
         })
     }
 
@@ -297,6 +313,10 @@ impl Focusable for PreviewPane {
 }
 
 impl PreviewView for PreviewPane {
+    fn tab(&self, cx: &App) -> Option<Box<dyn TabHandle>> {
+        self.stage.read(cx).picked_tab()
+    }
+
     fn name(&self, cx: &App) -> SharedString {
         match self.previews.read(cx).item_in(Place::Pane) {
             Some(item) => format!("Preview of {}", item.entry.name.display()).into(),
@@ -377,11 +397,13 @@ impl Render for PreviewPane {
             .relative()
             .flex()
             .flex_col()
-            .on_action(Self::on_stage::<actions::PageUp>(
+            .on_action(Self::on_rows::<actions::PageUp>(
+                ListStep::PageUp,
                 |stage, cx| stage.turn_page(-1, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::PageDown>(
+            .on_action(Self::on_rows::<actions::PageDown>(
+                ListStep::PageDown,
                 |stage, cx| stage.turn_page(1, cx),
                 cx,
             ))
@@ -393,19 +415,23 @@ impl Render for PreviewPane {
                 |stage, cx| stage.turn_page(1, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::First>(
+            .on_action(Self::on_rows::<actions::First>(
+                ListStep::First,
                 |stage, cx| stage.go_to_end(false, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::Last>(
+            .on_action(Self::on_rows::<actions::Last>(
+                ListStep::Last,
                 |stage, cx| stage.go_to_end(true, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::LineUp>(
+            .on_action(Self::on_rows::<actions::LineUp>(
+                ListStep::Up,
                 |stage, cx| stage.lines(-2., cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::LineDown>(
+            .on_action(Self::on_rows::<actions::LineDown>(
+                ListStep::Down,
                 |stage, cx| stage.lines(2., cx),
                 cx,
             ))

@@ -64,6 +64,7 @@ mod words;
 pub use actions::ToggleQuickLook;
 pub use previews::{Environment, Previews};
 pub use quick_look::{close_quick_look, is_quick_look_open, open_quick_look, toggle_quick_look};
+pub use stage::RowTabs;
 
 use bex_workbench::{
     SelectedItem, ShellLayout, TabHandle, Workbench, register_action, register_preview,
@@ -111,6 +112,14 @@ pub fn provide_drag(
     cx: &mut App,
 ) {
     previews::set_drag_item(drag, cx);
+}
+
+/// Lets the rows in the preview of a folder or an archive act like those of a list: a press selects one, and the menu, the
+/// commands and the keys are those of the tab that `tabs` makes for it. Without this a click only opens and closes folders.
+///
+/// In Quick Look the list behind it keeps the keyboard, and rows are not selected.
+pub fn provide_row_tabs(tabs: impl RowTabs + 'static, cx: &mut App) {
+    previews::set_row_tabs(tabs, cx);
 }
 
 /// Shows or hides the preview pane, in every window.

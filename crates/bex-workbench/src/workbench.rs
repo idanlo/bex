@@ -319,10 +319,15 @@ impl Workbench {
         window.defer(cx, move |window, cx| {
             let target = {
                 let workbench = workbench.read(cx);
-                let focused = window
-                    .focused(cx)
-                    .filter(|_| workbench.content_focus.contains_focused(window, cx));
-                focused.or_else(|| workbench.active_tab().map(|tab| tab.focus_handle(cx)))
+                let in_preview = workbench.tab_in_preview(window, cx);
+                let focused = window.focused(cx).filter(|_| {
+                    workbench.content_focus.contains_focused(window, cx)
+                        || in_preview.is_some()
+                            && workbench.preview_focus.contains_focused(window, cx)
+                });
+                focused
+                    .or_else(|| in_preview.map(|tab| tab.focus_handle(cx)))
+                    .or_else(|| workbench.active_tab().map(|tab| tab.focus_handle(cx)))
             };
             match target {
                 Some(handle) => handle.dispatch_action(&*action, window, cx),
@@ -351,9 +356,26 @@ impl Workbench {
     /// What commands look at to say whether they are possible.
     pub fn command_scope(&self, window: &Window, cx: &App) -> CommandScope {
         CommandScope {
-            tab: self.active_tab().map(TabHandle::boxed_clone),
-            preview_shown: self.fit(window, cx).preview.is_some(),
+            tab: self
+                .tab_in_preview(window, cx)
+                .or_else(|| self.active_tab().map(TabHandle::boxed_clone)),
+            preview_shown: self.is_preview_shown(window, cx),
         }
+    }
+
+    /// Whether the preview pane is on the screen: switched on, and the window is wide enough for it. The preview itself
+    /// asks this, as [`Self::command_scope`] would ask it back while it is being updated.
+    pub fn is_preview_shown(&self, window: &Window, cx: &App) -> bool {
+        self.fit(window, cx).preview.is_some()
+    }
+
+    /// The tab behind an item in the preview, if commands are about that one now. Never while the keyboard is in the
+    /// current tab.
+    fn tab_in_preview(&self, window: &Window, cx: &App) -> Option<Box<dyn TabHandle>> {
+        let tab = (self.preview.as_ref()?.tab)(cx)?;
+        let elsewhere =
+            self.content_focus.contains_focused(window, cx) || !self.is_preview_shown(window, cx);
+        (!elsewhere).then_some(tab)
     }
 
     /// The text on every tab. Tabs with the same title add what contains them: "logs (site-a)", "logs (site-b)".
