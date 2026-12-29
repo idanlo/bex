@@ -14,8 +14,8 @@ mod backend;
 mod quiet;
 mod window;
 
-pub(crate) use backend::identity;
 pub use backend::{BlockCache, BlockSource, FolderSource, SpoolSource, open};
+pub(crate) use backend::{identity, root};
 pub use window::WindowReader;
 
 use std::{
@@ -24,7 +24,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64,
+            Ordering::{Relaxed, SeqCst},
+            fence,
+        },
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -169,6 +173,47 @@ pub struct FileSource {
 struct OpenFile {
     slot: RwLock<Slot>,
     last_read: LastRead,
+    let_go: LetGo,
+}
+
+/// That a file is to be closed, for whoever is reading it. Waiting for the end of that read would be waiting for the
+/// server, and a server that doesn't answer keeps a read for a minute.
+#[derive(Default)]
+struct LetGo(AtomicBool);
+
+impl LetGo {
+    /// Before trying the lock.
+    fn ask(&self) {
+        self.0.store(true, SeqCst);
+        // With the one in `asked`: either the lock is free by now, or the reader that had it sees this.
+        fence(SeqCst);
+    }
+
+    /// After letting go of the lock.
+    fn asked(&self) -> bool {
+        fence(SeqCst);
+        self.0.load(SeqCst)
+    }
+
+    /// With the lock.
+    fn done(&self) {
+        self.0.store(false, SeqCst);
+    }
+}
+
+impl OpenFile {
+    /// Closes the file if somebody asked for that and nobody is reading. Whoever still reads comes here after it.
+    fn close_if_asked(&self) {
+        while self.let_go.asked() {
+            let Some(mut slot) = self.slot.try_write() else {
+                return;
+            };
+            self.let_go.done();
+            let file = slot.file.take();
+            drop(slot);
+            drop(file); // after the lock: closing a file on a share can take a while
+        }
+    }
 }
 
 struct Slot {
@@ -276,6 +321,7 @@ impl FileSource {
                 watched: true,
             }),
             last_read: LastRead::now(),
+            let_go: LetGo::default(),
         });
         register(&file);
         watch(&file);
@@ -326,11 +372,15 @@ impl ByteSource for FileSource {
             return Err(interrupted());
         }
         loop {
-            if let Some(file) = &self.file.slot.read().file {
+            let slot = self.file.slot.read();
+            if let Some(file) = &slot.file {
                 let read = read_file_at(file, offset, buf);
                 self.file.last_read.touch();
+                drop(slot);
+                self.file.close_if_asked();
                 return read;
             }
+            drop(slot);
             self.reopen()?;
         }
     }
@@ -340,8 +390,8 @@ impl ByteSource for FileSource {
     }
 
     fn release(&self) {
-        let file = self.file.slot.write().file.take();
-        drop(file); // after the lock: closing a file on a share can take a while
+        self.file.let_go.ask();
+        self.file.close_if_asked();
     }
 
     fn is_outdated(&self) -> bool {
@@ -482,6 +532,33 @@ mod tests {
         std::fs::write(&path, b"other").unwrap();
         assert!(source.read_up_to(0, 2, &cancel).is_err());
         assert!(source.is_outdated());
+    }
+
+    /// A read on a server that doesn't answer takes as long as Windows waits for it.
+    #[test]
+    fn letting_go_does_not_wait_for_a_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = Arc::new(FileSource::open(&path, Reach::Local).unwrap());
+        let is_open = || source.file.slot.read().file.is_some();
+        let reading = source.file.slot.read();
+        let (done, is_done) = std::sync::mpsc::channel();
+        let its = source.clone();
+        std::thread::spawn(move || {
+            its.release();
+            let _ = done.send(());
+        });
+        assert!(is_done.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(reading.file.is_some());
+        drop(reading);
+        // Whoever was reading closes it.
+        let read = || source.read_up_to(0, 6, &Cancel::new()).unwrap();
+        assert_eq!(read(), b"abcdef");
+        assert!(!is_open());
+        // That was for once.
+        assert_eq!(read(), b"abcdef");
+        assert!(is_open());
     }
 
     #[test]

@@ -46,7 +46,8 @@ pub struct Rules {
     pub spinner: Duration,
     /// How long a decoder may take to react to being cancelled before its thread is given up.
     pub stuck: Duration,
-    /// How many given-up threads there may be at once. When there are more, files are reported as taking too long.
+    /// How many given-up threads there may be at once for one drive or share. When there are more, its files are reported
+    /// as taking too long.
     pub most_stuck: usize,
     /// Threads end, and the cache shrinks, this long after the last selection.
     pub idle: Duration,

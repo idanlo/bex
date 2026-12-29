@@ -16,7 +16,15 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use crossbeam_utils::atomic::AtomicCell;
 
+use bex_core::Location;
+
 use crate::api::Cancel;
+
+/// Threads that hang, for all places together. Those of a server that doesn't answer do nothing and end after a minute.
+const MOST_GIVEN_UP: usize = 16;
+
+/// So that one file that can't be closed doesn't keep the others open.
+const TIDY_THREADS: usize = 2;
 
 /// Decoders recurse, and hostile files make them recurse deeply.
 const STACK: usize = 8 << 20;
@@ -36,6 +44,8 @@ type Run = Box<dyn FnOnce() + Send>;
 
 pub(super) struct Job {
     pub cancel: Cancel,
+    /// The drive or share that it reads from. See [`Pool::check`].
+    pub place: Option<Location>,
     pub run: Run,
 }
 
@@ -57,12 +67,15 @@ pub(super) struct Counts {
 /// The main thread's side.
 pub(super) struct Pool {
     shared: Arc<Shared>,
+    /// Whoever does the chores. Closing a file on a server that doesn't answer can take a minute, and that must keep
+    /// nobody from the next preview. `None` in the one that is that.
+    tidy: Option<Box<Pool>>,
     chores: Sender<Run>,
     /// Threads at the same time, without the ones given up.
     size: usize,
     threads: Vec<Thread>,
-    /// Those that hang, until their job ends after all.
-    given_up: Vec<Thread>,
+    /// Those that hang, until their job ends after all, and what they hang at.
+    given_up: Vec<(Option<Location>, Thread)>,
     /// Jobs that have not ended, as far as was noticed.
     posted: Vec<Posted>,
     last_id: u64,
@@ -71,7 +84,7 @@ pub(super) struct Pool {
 
 /// What the main thread and the workers both see. Nobody ever waits for anything in here.
 struct Shared {
-    name: &'static str,
+    name: String,
     /// Behind everything else on the machine.
     low: bool,
     idle: Duration,
@@ -95,6 +108,8 @@ const ENDED: u64 = u64::MAX;
 
 /// A job as the main thread remembers it.
 struct Posted {
+    lane: Lane,
+    place: Option<Location>,
     cancel: Cancel,
     progress: Arc<AtomicU64>,
     /// When it was first seen to be cancelled but running.
@@ -143,13 +158,20 @@ impl Thread {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Health {
     Good,
-    /// As many threads hang as are allowed to.
+    /// As many threads hang as are allowed to, at the place that is waited for.
     Stuck,
 }
 
 impl Pool {
     /// No thread starts before there is work.
-    pub fn new(name: &'static str, size: usize, low: bool, idle: Duration) -> Self {
+    pub fn new(name: &str, size: usize, low: bool, idle: Duration) -> Self {
+        let tidy = Self::alone(format!("{name}-tidy"), TIDY_THREADS, low, idle);
+        let mut pool = Self::alone(name.to_owned(), size, low, idle);
+        pool.tidy = Some(Box::new(tidy));
+        pool
+    }
+
+    fn alone(name: String, size: usize, low: bool, idle: Duration) -> Self {
         let (sender, chores) = unbounded();
         Self {
             shared: Arc::new(Shared {
@@ -162,6 +184,7 @@ impl Pool {
                 started: AtomicU64::new(0),
                 cancelled: AtomicU64::new(0),
             }),
+            tidy: None,
             chores: sender,
             size,
             threads: Vec::new(),
@@ -177,6 +200,8 @@ impl Pool {
         let progress = Arc::new(AtomicU64::new(WAITING));
         self.posted.retain(|p| p.progress.load(SeqCst) != ENDED);
         self.posted.push(Posted {
+            lane,
+            place: job.place.clone(),
             cancel: job.cancel.clone(),
             progress: progress.clone(),
             cancelled: None,
@@ -184,7 +209,7 @@ impl Pool {
         let letter = Box::new(Letter { job, progress });
         let old = self.shared.lanes[lane as usize].swap(Some(letter));
         self.discard(old);
-        self.counts.most_waiting = self.counts.most_waiting.max(self.waiting());
+        self.counts.most_waiting = self.counts.most_waiting.max(self.waiting().count());
         self.need_thread();
     }
 
@@ -206,8 +231,11 @@ impl Pool {
         }
     }
 
-    /// Does something small when a worker has time.
+    /// Does something small on a thread that no preview waits for.
     pub fn chore(&mut self, chore: impl FnOnce() + Send + 'static) {
+        if let Some(tidy) = &mut self.tidy {
+            return tidy.chore(chore);
+        }
         let _ = self.chores.send(Box::new(chore));
         self.need_thread();
     }
@@ -219,6 +247,10 @@ impl Pool {
     }
 
     /// Replaces threads that hang in a cancelled job for longer than `patience` while there is work waiting.
+    ///
+    /// At most `most` may hang at the place that this work is for. With one limit for all, a few files on a server that
+    /// doesn't answer would keep the files of this PC from being shown, for the minute that Windows waits for the server.
+    /// Nothing gets a thread out of there: `CancelSynchronousIo` itself waited 60 s when it was tried on a share.
     pub fn check(&mut self, now: Instant, patience: Duration, most: usize) -> Health {
         let Some(first) = self.blocked_since(now) else {
             return Health::Good;
@@ -226,8 +258,10 @@ impl Pool {
         if now < first + patience {
             return Health::Good;
         }
-        self.given_up.retain(|t| !t.is(GONE));
-        if self.given_up.len() >= most {
+        self.given_up.retain(|(_, t)| !t.is(GONE));
+        let waits = self.waiting().last().map(|p| &p.place);
+        let there = self.given_up.iter().filter(|(at, _)| Some(at) == waits);
+        if there.count() >= most || self.given_up.len() >= MOST_GIVEN_UP {
             return Health::Stuck;
         }
         for hung in self.posted.extract_if(.., |p| p.cancelled == Some(first)) {
@@ -235,7 +269,7 @@ impl Pool {
             for thread in self.threads.extract_if(.., |t| t.id == on) {
                 // It ends by itself when its job does, if ever.
                 thread.seat.given_up.store(true, SeqCst);
-                self.given_up.push(thread);
+                self.given_up.push((hung.place.clone(), thread));
                 self.counts.given_up += 1;
             }
         }
@@ -258,15 +292,20 @@ impl Pool {
             }
         }
         let busy = self.threads.iter().filter(|t| t.is(BUSY)).count();
-        if self.waiting() == 0 || busy < self.size {
+        if self.waiting().next().is_none() || busy < self.size {
             return None;
         }
         self.posted.iter().filter_map(|p| p.cancelled).min()
     }
 
-    fn waiting(&self) -> usize {
-        let waits = |p: &&Posted| p.progress.load(SeqCst) == WAITING;
-        self.posted.iter().filter(waits).count()
+    /// Jobs in the mailboxes. Of each, only the last one posted can be there: one before it that says so has just been taken
+    /// out by a worker, which will write its number in a moment.
+    fn waiting(&self) -> impl Iterator<Item = &Posted> {
+        let is_last = |i: usize, lane| self.posted[i + 1..].iter().all(|p| p.lane != lane);
+        let posted = self.posted.iter().enumerate();
+        posted
+            .filter(move |(i, p)| p.progress.load(SeqCst) == WAITING && is_last(*i, p.lane))
+            .map(|(_, p)| p)
     }
 
     pub fn counts(&self) -> Counts {
@@ -280,15 +319,18 @@ impl Pool {
     /// Threads that exist now, with the ones given up.
     #[cfg(test)]
     pub fn threads(&self) -> usize {
-        let all = self.threads.iter().chain(&self.given_up);
-        all.filter(|t| !t.is(GONE)).count()
+        let all = self.threads.iter();
+        let all = all.chain(self.given_up.iter().map(|(_, thread)| thread));
+        let tidy = self.tidy.as_ref().map_or(0, |tidy| tidy.threads());
+        all.filter(|t| !t.is(GONE)).count() + tidy
     }
 
     /// Whether nothing runs and nothing waits.
     pub fn is_idle(&self) -> bool {
-        self.waiting() == 0
+        self.waiting().next().is_none()
             && self.shared.chores.is_empty()
             && !self.threads.iter().any(|t| t.is(BUSY))
+            && self.tidy.as_ref().is_none_or(|tidy| tidy.is_idle())
     }
 
     /// Wakes a worker, or starts one if all are busy.
@@ -305,7 +347,7 @@ impl Pool {
         let name = if self.size > 1 {
             format!("{}-{number}", self.shared.name)
         } else {
-            self.shared.name.to_owned()
+            self.shared.name.clone()
         };
         self.last_id += 1;
         let id = self.last_id;
@@ -432,6 +474,7 @@ mod tests {
     fn job(run: impl FnOnce(&Cancel) + Send + 'static) -> Job {
         let cancel = Cancel::new();
         Job {
+            place: None,
             cancel: cancel.clone(),
             run: Box::new(move || run(&cancel)),
         }
@@ -471,6 +514,19 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_a_worker_has_just_taken_does_not_wait() {
+        let mut pool = Pool::new("bex-test-taken", 1, false, WAIT);
+        let (first, began, end) = deaf();
+        pool.put(Lane::Open, first);
+        began.recv_timeout(WAIT).unwrap();
+        // As it is between the mailbox and the first line of `run_job`.
+        pool.posted[0].progress.store(WAITING, SeqCst);
+        pool.put(Lane::Open, job(|_| ()));
+        assert_eq!((pool.waiting().count(), pool.counts().most_waiting), (1, 1));
+        end.send(()).unwrap();
+    }
+
+    #[test]
     fn deaf_threads_are_replaced() {
         let mut pool = Pool::new("bex-test-deaf", 1, false, WAIT);
         let start = Instant::now();
@@ -492,7 +548,7 @@ mod tests {
             if round == 0 {
                 assert_eq!(pool.check(start + patience, patience, 1), Health::Good);
                 assert_eq!(rx.recv_timeout(WAIT).unwrap(), 0);
-                assert_eq!(pool.threads(), 2);
+                assert_eq!((pool.threads.len(), pool.given_up.len()), (1, 1));
             } else {
                 assert_eq!(pool.check(start + patience, patience, 1), Health::Stuck);
             }
@@ -501,7 +557,35 @@ mod tests {
             end.send(()).unwrap();
         }
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), 1);
-        while pool.threads() > 1 {
+        while pool.given_up.iter().any(|(_, t)| !t.is(GONE)) {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Closing a file on a server that doesn't answer takes as long as Windows waits for it.
+    #[test]
+    fn chores_that_hang_keep_no_job_waiting() {
+        let mut pool = Pool::new("bex-test-chores", 2, false, WAIT);
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            let (end, may_end) = channel::<()>();
+            ends.push(end);
+            pool.chore(move || {
+                let _ = may_end.recv();
+            });
+        }
+        thread::sleep(Duration::from_millis(50));
+        let (tx, rx) = channel();
+        for i in 0..3 {
+            let tx = tx.clone();
+            pool.put(Lane::Open, job(move |_| tx.send(i).unwrap()));
+            assert_eq!(rx.recv_timeout(WAIT), Ok(i));
+        }
+        assert!(!pool.is_idle());
+        drop(ends);
+        let end = Instant::now() + WAIT;
+        while !pool.is_idle() {
+            assert!(Instant::now() < end);
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -549,7 +633,7 @@ mod tests {
                 }
             }
             assert_eq!(pool.counts().replaced, 0);
-            assert!(pool.threads() <= 2);
+            assert!(pool.threads() <= 2 + TIDY_THREADS);
         }
     }
 

@@ -781,6 +781,68 @@ fn hanging_decoders_are_given_up() {
     assert_eq!(stage.picture(), Some((300, 300)));
 }
 
+/// As the files of this PC are after a few on a share whose server doesn't answer.
+#[test]
+fn files_that_hang_keep_no_other_place_waiting() {
+    let store = MemBackend::new();
+    let backend: Arc<dyn Backend> = Arc::new(store.clone());
+    let mut stage = Stage::with(move |env| {
+        env.backends
+            .register(Scheme::S3, move |_, _| Ok(backend.clone()));
+    });
+    let elsewhere = |name: &str| {
+        let at = at(&format!("s3://bucket/{name}"));
+        store.add_dir(&at.parent().unwrap());
+        store.add_file(&at, name.repeat(10));
+        Item {
+            entry: store.stat(&at).unwrap(),
+            location: at,
+        }
+    };
+    let mut ends = Vec::new();
+    // Two that are given up, and two in the threads that replace those.
+    for i in 0..4 {
+        let name = format!("hang-{i}.bak");
+        let (begun, end) = stage.actor.gate(&name);
+        ends.push(end);
+        stage.show(&name);
+        stage.pass(ms(0));
+        if i == 2 {
+            stage.pass(ms(2000));
+        }
+        begun.recv_timeout(WAIT).unwrap();
+        stage.pass(ms(1000));
+    }
+    assert_eq!(stage.session.counters().given_up, 2);
+    // Others there would hang as well.
+    stage.show("b.bak");
+    stage.pass(ms(0));
+    stage.pass(ms(2000));
+    assert_eq!(stage.reason(), Some(CardReason::TookTooLong));
+    // Not so what is on another drive.
+    for name in ["a.txt", "b.txt"] {
+        stage
+            .session
+            .show_at(stage.now, elsewhere(name), Vec::new());
+        stage.pass(ms(0));
+        stage.pass(ms(2000));
+        let start = Instant::now();
+        while stage.state() != State::Ready {
+            assert!(start.elapsed() < WAIT, "{:?}", stage.state());
+            std::thread::sleep(ms(5));
+            stage.pass(ms(0));
+        }
+        assert!(matches!(
+            stage.session.view().preview,
+            Some(Preview::Text(_))
+        ));
+    }
+    for end in ends {
+        end.send(()).unwrap();
+    }
+    stage.settle();
+}
+
 #[test]
 fn another_size() {
     let mut stage = Stage::new();

@@ -741,6 +741,7 @@ impl<P: Clone> Session<P> {
             lane,
             Job {
                 cancel: task.cancel.clone(),
+                place: source::root(&task.item.location),
                 run: Box::new(run),
             },
         );
@@ -1059,6 +1060,7 @@ impl<P: Clone> Session<P> {
             Lane::View,
             Job {
                 cancel: cancel.clone(),
+                place: source::root(&current.task.item.location),
                 run: Box::new(move || load::view(&task, &doc, &wanted, ticket, &flag, &out)),
             },
         );
