@@ -126,15 +126,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   session, and 80 to 82 against 62 to 65 MB a minute after walking a folder of large mixed files with the preview pane
   open (three rounds, `memab.ps1` in `~/.cache/bex/out/rc-previews-kit/`). The difference is there 1.5 s after the first
   file is shown, so a neighbour that is read ahead is likely.
-- **Two tests fail now and then when the whole workspace is tested**, each once in `tools/check` on 26 Dec 2026, on a
-  branch that had touched neither crate; all of the workspace passed twice the same evening. Both run threads against
-  real time. `a_held_key_loads_only_where_it_stops` in `bex-preview`'s `pipeline/session/tests.rs`: two previews were
-  waiting where it allows one (`most_waiting: 2`); not again in six runs of the crate and six of the test alone. Once
-  more the same way later that evening, in `tools/check` with other builds beside it and a load of 25 to 41.
-  `another_server_is_another_press` in `bex-s3`'s `tests/issuers.rs`: three certificates were fetched where it expects
-  one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the file. Once more the same way on
-  27 Dec 2026, in `tools/check` right after three merges, and not in six runs of the file nor in the whole check after them. Not found out whether the
-  tests are too strict or the code does more than it should now and then.
+- **A test fails now and then when the whole workspace is tested**, first on 26 Dec 2026 on a branch that had not touched its
+  crate. It runs threads against real time: `another_server_is_another_press` in `bex-s3`'s `tests/issuers.rs`: three
+  certificates were fetched where it expects one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the
+  file. Once more the same way on 27 Dec 2026, in `tools/check` right after three merges, and not in six runs of the file nor
+  in the whole check after them. Not found out whether the test is too strict or the code does more than it should now and then.
 - **`whom_a_button_names_is_asked_when_it_is_pressed` in `bex-s3-ui`'s `fetch_tests.rs` fails now and then**: at line 250 the
   issuer's server was asked twice before anybody pressed the button. On 29 Dec 2026 in 2 of 8 runs of the test alone on `3139c716`, and
   about as often on a branch after it. Not looked into: perhaps another test that uses port 47816, in this checkout or another one, asks it.
@@ -195,6 +191,14 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   rustyfiles and Atlas report the same (from their issue pages, no word from Microsoft). On 24H2 (26100.4349, lane 5) the same
   0.1.8 takes Win+E by `--win-e=on`, by the switch and after `BexSetup.exe`. The others now catch the key with a keyboard
   hook in a process that stays running; not built, and not decided. The switch and its sentence still promise Win+E there.
+
+- **`bex-platform`, the watcher of a folder on a server that doesn't answer may hold up the window** (read in the code on 29 Dec
+  2026, not tried): `Control::cancel` in `win/watcher.rs` holds the lock `orders` while it calls `CancelSynchronousIo`, and
+  `Watcher::check` takes that lock. On a share whose answers were held back, that call itself came back only after 60 s, for a
+  thread in `GetFileInformationByHandle` (measured in lane 5: `cancel.ps1` in `~/.cache/bex/out/preview-stuck-kit`).
+- **`bex-preview`: after a file on a server that doesn't answer, the next file elsewhere can take up to 2 s to show**, which is
+  how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
+  open: only two threads close files, and closing waits for the server too.
 
 Whoever finds another one writes it here.
 

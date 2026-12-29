@@ -17,7 +17,7 @@ use bex_platform::give_way::{GivesWay, register};
 use parking_lot::Mutex;
 
 use super::{
-    FileSource, LastRead, for_read, interrupted,
+    FileSource, LastRead, LetGo, for_read, interrupted,
     quiet::{QUIET, Rests, watch},
 };
 use crate::api::{ByteSource, Cancel, Fail, Identity, Reach};
@@ -60,6 +60,7 @@ pub fn open(
                 state: Mutex::default(),
                 held: AtomicUsize::new(0),
                 last_read: LastRead::now(),
+                let_go: LetGo::default(),
             });
             register(&kept);
             Arc::new(SpoolSource {
@@ -207,7 +208,7 @@ impl BlockCache {
 }
 
 /// The drive or share that a place is on.
-fn root(at: &Location) -> Option<Location> {
+pub(crate) fn root(at: &Location) -> Option<Location> {
     match at {
         Location::Local(path) => Some(Location::Local(path.root())),
         Location::Archive { file, .. } => root(file),
@@ -358,9 +359,21 @@ struct Spooled {
     /// Bytes in `state`, for whoever can't wait until a read is done.
     held: AtomicUsize,
     last_read: LastRead,
+    let_go: LetGo,
 }
 
 impl Spooled {
+    /// Closes the archive if somebody asked for that and nobody is reading. Whoever still reads comes here after it.
+    fn close_if_asked(&self) {
+        while self.let_go.asked() {
+            let Some(mut state) = self.state.try_lock() else {
+                return;
+            };
+            self.let_go.done();
+            self.release(&mut state);
+        }
+    }
+
     fn release(&self, state: &mut Spool) -> bool {
         let Some(reader) = state.reader.take() else {
             return false;
@@ -431,6 +444,38 @@ impl ByteSource for SpoolSource {
             let error = bex_core::Error::other("too far into a packed file for a preview");
             return Err(error.into());
         }
+        let read = self.read_kept(offset, end, buf, cancel);
+        self.kept.close_if_asked();
+        read
+    }
+
+    fn reach(&self) -> Reach {
+        self.reach
+    }
+
+    fn release(&self) {
+        self.kept.let_go.ask();
+        self.kept.close_if_asked();
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.kept.held.load(Relaxed)
+    }
+
+    fn keeps_what_it_reads(&self) -> bool {
+        true
+    }
+}
+
+impl SpoolSource {
+    /// Reads on until `end` is there.
+    fn read_kept(
+        &self,
+        offset: u64,
+        end: u64,
+        buf: &mut [u8],
+        cancel: &Cancel,
+    ) -> io::Result<usize> {
         let mut state = self.kept.state.lock();
         let Spool {
             reader,
@@ -471,23 +516,6 @@ impl ByteSource for SpoolSource {
         let count = (bytes.len() - from).min(buf.len());
         buf[..count].copy_from_slice(&bytes[from..from + count]);
         Ok(count)
-    }
-
-    fn reach(&self) -> Reach {
-        self.reach
-    }
-
-    fn release(&self) {
-        let mut state = self.kept.state.lock();
-        self.kept.release(&mut state);
-    }
-
-    fn held_bytes(&self) -> usize {
-        self.kept.held.load(Relaxed)
-    }
-
-    fn keeps_what_it_reads(&self) -> bool {
-        true
     }
 }
 
@@ -646,6 +674,7 @@ mod tests {
             state: Mutex::default(),
             held: AtomicUsize::new(0),
             last_read: LastRead::now(),
+            let_go: LetGo::default(),
         });
         let source = SpoolSource {
             backend: Arc::new(store.clone()),
@@ -663,6 +692,41 @@ mod tests {
             assert!(kept.rest(Instant::now() + QUIET).is_none());
             assert!(kept.state.lock().reader.is_none());
         }
+    }
+
+    /// Unpacking goes on for as long as the server lets it wait.
+    #[test]
+    fn letting_go_of_an_archive_does_not_wait_for_a_read() {
+        let at = place(r"C:\a.zip\inner.bin");
+        let content = bytes(500_000);
+        let (store, _) = remote(&at, &content);
+        let kept = Arc::new(Spooled {
+            state: Mutex::default(),
+            held: AtomicUsize::new(0),
+            last_read: LastRead::now(),
+            let_go: LetGo::default(),
+        });
+        let source = Arc::new(SpoolSource {
+            backend: Arc::new(store),
+            at,
+            len: content.len() as u64,
+            reach: Reach::Remote,
+            kept: kept.clone(),
+        });
+        let reading = kept.state.lock();
+        let (done, is_done) = std::sync::mpsc::channel();
+        let its = source.clone();
+        std::thread::spawn(move || {
+            its.release();
+            let _ = done.send(());
+        });
+        assert!(is_done.recv_timeout(QUIET * 2).is_ok());
+        drop(reading);
+        let read = || source.read_up_to(100, 10, &Cancel::new()).unwrap();
+        assert_eq!(read(), content[100..110]);
+        assert!(kept.state.lock().reader.is_none());
+        assert_eq!(read(), content[100..110]);
+        assert!(kept.state.lock().reader.is_some());
     }
 
     #[test]

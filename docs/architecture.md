@@ -377,7 +377,8 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | `bex-watchdog` | Platform: replaces a thread of the line above, or gives up a menu, that a call holds too long | While something is asked |
 | `bex-menu`, `bex-open` | Platform: one per native menu, and per file opened or shown in Properties | For the request |
 | `bex-fileop-*` | Copies, moves, deletes and archives: a few workers per operation (up to 8 for small files and 2 for large ones on a disk of this PC, 16 and 1 on a network drive, where each gets files from another folder and at most 5 add files to the same one: `turns.rs`), `-read` and `-write` beside a large file, `-shell` for the Recycle Bin | For the operation |
-| Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one | End 30 s after the last preview |
+| Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one. One that hangs for 2 s in a request nobody wants any more is replaced, up to two for each drive or share and 16 in all, so a server that doesn't answer holds up its own files only | End 30 s after the last preview |
+| Up to two `bex-preview-tidy` and `bex-prefetch-tidy` | Close files and free memory for the line above. Closing a file on a server that is gone can take a minute, and no preview waits for that | End 30 s after the last one |
 | Up to four `bex-pictures`, two while a file is loaded ahead | Decode the pictures of a Word document. What they take together is limited to 256 MB, and what they keep to 64 MB | End with the load of that document |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
