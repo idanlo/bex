@@ -55,9 +55,9 @@ pub struct Settings {
     pub preview_details: bool,
     /// Larger files are not previewed.
     pub preview_limit: PreviewLimit,
-    /// Preview Office files.
-    pub preview_office: bool,
 
+    /// Show S3 in the navigation pane, and offer it for new tabs. The saved locations stay when it is off.
+    pub show_s3: bool,
     /// What happens when Windows refuses the certificate of an S3 server that Bex doesn't know yet.
     pub unknown_certificate: UnknownCertificate,
     /// Fetch the certificate of an issuer that an S3 server leaves out, from the address in the server's own one.
@@ -96,7 +96,7 @@ impl Default for Settings {
             preview_pane_opened_once: true,
             preview_details: false,
             preview_limit: PreviewLimit::Mb128,
-            preview_office: true,
+            show_s3: true,
             unknown_certificate: UnknownCertificate::Remember,
             fetch_certificates: true,
             updates: true,
@@ -371,6 +371,28 @@ mod tests {
         // What no Bex has ever written costs only itself.
         std::fs::write(&file, as_0_1_5.replace("mb100", "mb7")).unwrap();
         assert_eq!(*data.store::<Settings>().get(), expected);
+    }
+
+    /// Up to 0.1.8 there was a switch for previews of Office files.
+    #[test]
+    fn a_setting_that_is_gone_disturbs_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.json");
+        for old in ["false", "true"] {
+            let text = format!(r#"{{ "theme": "dark", "preview_office": {old} }}"#);
+            std::fs::write(&file, text).unwrap();
+            let store = DataFolder::at(folder.path()).store::<Settings>();
+            assert_eq!(store.get().theme, Theme::Dark);
+            assert!(store.get().show_s3, "it is newer than this file");
+            assert!(!folder.path().join("settings.corrupt.json").exists());
+            store.update(|settings| settings.show_hidden = true);
+            store.flush();
+            assert!(
+                !std::fs::read_to_string(&file)
+                    .unwrap()
+                    .contains("preview_office")
+            );
+        }
     }
 
     #[test]

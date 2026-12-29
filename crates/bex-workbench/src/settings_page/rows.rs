@@ -9,7 +9,7 @@ use gpui::{App, ClipboardItem, ClipboardKind, Global, SharedString, Window};
 
 use crate::{AppSettings, AppState, Workbench, registry::Registry};
 
-/// A part of the settings page, in the order of the page.
+/// A page of the settings, in the order of the list beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     /// "Appearance".
@@ -481,11 +481,6 @@ pub(super) fn rows_of(section: SettingsSection, cx: &App) -> Vec<SettingRow> {
                 &PREVIEW_LIMITS,
                 settings.preview_limit,
                 |to, value| to.preview_limit = value,
-            ),
-            switch(
-                row("previewoffice", "Preview Office files"),
-                settings.preview_office,
-                |to| &mut to.preview_office,
             ),
         ],
         SettingsSection::Terminal if has_kind("terminal") => {

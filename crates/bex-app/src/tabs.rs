@@ -197,7 +197,7 @@ const CERTIFICATES: [(UnknownCertificate, &str); 3] = [
     (UnknownCertificate::Refuse, "Refuse"),
 ];
 
-/// What is decided for every location, which has to be in sight however many there are. Then the saved ones, each with
+/// Whether S3 is shown, and what is decided for every location, which has to be in sight however many there are. Then the saved ones, each with
 /// "Edit" and "Remove", and "Add S3 location" below them.
 fn s3_rows(cx: &App) -> Vec<SettingRow> {
     let settings = AppSettings::get(cx);
@@ -205,6 +205,17 @@ fn s3_rows(cx: &App) -> Vec<SettingRow> {
         .iter()
         .position(|(choice, _)| *choice == settings.unknown_certificate);
     let mut rows = Vec::with_capacity(16);
+    rows.push(
+        SettingRow::new("s3.show", "Show S3 in the navigation pane")
+            .explanation(if settings.show_s3 {
+                "Off also takes it out of the menu for new tabs and the command palette. Saved locations and open tabs stay."
+            } else {
+                "This switch is the only way to bring S3 back. Saved locations and open tabs stay."
+            })
+            .switch(settings.show_s3, |on, _, cx| {
+                AppSettings::update(cx, |to| to.show_s3 = on);
+            }),
+    );
     rows.push(
         SettingRow::new(
             "s3.certificates",

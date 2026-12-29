@@ -12,7 +12,7 @@ use bex_core::{
 use bex_s3::{Action, Problem};
 use bex_ui::IconName;
 use bex_workbench::{
-    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
+    AppSettings, AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
 };
 use gpui::{App, Context, Entity, SharedString, Subscription, Task, Window};
 
@@ -26,6 +26,7 @@ use crate::{
 const HEADER: &str = "nav.s3";
 const ADD: &str = "nav.s3.add";
 const UNREAD: &str = "nav.s3.unread";
+const HIDDEN: &str = "S3 is hidden. Settings, S3 locations, shows it again.";
 /// A folder with more folders than this is no help in a tree.
 const MOST_FOLDERS: usize = 500;
 /// Folders come mixed with objects, 1,000 to a request. Looking for more of them ends here.
@@ -83,6 +84,8 @@ impl S3Section {
         });
         // Not every change of a state is an event: "Connecting…" shows up when it has taken a while.
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<AppSettings>(|_, cx| cx.notify())
+            .detach();
         Self {
             places,
             branches: HashMap::new(),
@@ -318,6 +321,12 @@ fn set_open(open: bool, cx: &mut App) {
     });
 }
 
+/// Takes the section away, and says where it can be brought back: nothing on the screen does any more.
+fn hide(cx: &mut App) {
+    AppSettings::update(cx, |settings| settings.show_s3 = false);
+    commands::note(HIDDEN, cx);
+}
+
 /// "releases/2026/ in the bucket build-artifacts at s3.company.local:9000", for the tooltip.
 fn describe(connection: &bex_settings::Connection) -> SharedString {
     let host = connection
@@ -362,6 +371,9 @@ fn folders(backends: &Backends, parent: &Folder, cancel: &Cancel) -> Result<Vec<
 
 impl NavSection for S3Section {
     fn nodes(&self, cx: &App) -> Vec<NavNode> {
+        if !AppSettings::get(cx).show_s3 {
+            return Vec::new();
+        }
         let mut rows: Vec<NavNode> = self
             .locations(cx)
             .iter()
@@ -433,7 +445,7 @@ impl NavSection for S3Section {
             .locations(cx)
             .iter()
             .any(|folder| keys.contains(&nav_key(&folder.location)));
-        if mine {
+        if mine && AppSettings::get(cx).show_s3 {
             set_open(true, cx);
             self.revealing = keys.to_vec();
             self.continue_reveal(cx);
@@ -453,6 +465,10 @@ impl NavSection for S3Section {
                 MenuItem::new("adds3location", "Add S3 location\u{2026}")
                     .icon(IconName::Add)
                     .on_choose(add_location)
+                    .into(),
+                MenuEntry::Separator,
+                MenuItem::new("hides3", "Hide S3")
+                    .on_choose(|_, cx| hide(cx))
                     .into(),
             ];
         }
@@ -544,15 +560,15 @@ mod tests {
     use bex_core::backend::Backends;
     use bex_platform::Services;
     use bex_settings::{Connections, Store};
+    use bex_workbench::{Command, CommandScope};
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
     use crate::state::{Setup, places};
 
-    #[gpui::test]
-    fn a_closed_section_stays_closed(cx: &mut TestAppContext) {
+    fn start(cx: &mut TestAppContext, connections: Connections) {
         let services = Services::fallback();
-        let store = Store::in_memory(Connections::default());
+        let store = Store::in_memory(connections);
         let setup = Setup {
             s3: bex_s3::S3::new(store.clone(), services.secrets.clone()),
             store,
@@ -564,6 +580,11 @@ mod tests {
             bex_workbench::init(cx);
             crate::init(setup, cx);
         });
+    }
+
+    #[gpui::test]
+    fn a_closed_section_stays_closed(cx: &mut TestAppContext) {
+        start(cx, Connections::default());
         let is_open = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 // A new one, as after the next start.
@@ -580,5 +601,24 @@ mod tests {
             });
         });
         assert_eq!(is_open(cx), Some(false));
+    }
+
+    #[gpui::test]
+    fn who_does_not_want_s3_hides_it(cx: &mut TestAppContext) {
+        start(cx, Connections::default());
+        let section = cx.update(|cx| cx.new(|cx| S3Section::new(places(cx), cx)));
+        let rows = |cx: &mut TestAppContext| cx.update(|cx| section.read(cx).nodes(cx).len());
+        let can_add = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let command = Command::find("s3.add_location", cx).expect("the command");
+                let scope = CommandScope::default();
+                command.availability(&scope, cx).is_enabled()
+            })
+        };
+        assert_eq!((rows(cx), can_add(cx)), (1, true));
+        cx.update(hide);
+        assert_eq!((rows(cx), can_add(cx)), (0, false));
+        cx.update(|cx| AppSettings::update(cx, |settings| settings.show_s3 = true));
+        assert_eq!((rows(cx), can_add(cx)), (1, true));
     }
 }

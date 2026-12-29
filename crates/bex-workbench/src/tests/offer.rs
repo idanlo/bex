@@ -366,6 +366,7 @@ fn the_card_and_the_switch_in_settings_agree(cx: &mut TestAppContext) {
     fixture.keys("ctrl-1");
     assert!(fixture.shown("offer"));
     fixture.keys("ctrl-2");
+    fixture.click("settings.nav:startup");
     fixture.click("settings.wine");
     assert_eq!(opens().unwrap(), Opens::ThisBex);
     assert_eq!(fixture.mark(), WinEOffer::Answered);

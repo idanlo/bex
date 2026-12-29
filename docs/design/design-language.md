@@ -126,7 +126,7 @@ The smallest window is 640 x 400. Panes give way in this order, and come back in
 | Under 960 | The preview pane hides. Its button stays, and pressing it opens Quick Look instead. The setting is not changed |
 | Under 860 | Command labels hide, icons stay. Then commands move into See more, from the right |
 | Under 760 | The search box becomes a 32 px button that expands over the address bar |
-| Under 720 | The navigation pane hides. A button before Back opens it over the list |
+| Under 720 | The navigation pane hides. A button before Back opens it over the list. In Settings, the list of the sections shrinks to its icons, 48 wide |
 
 The breadcrumb always keeps the last folder. Earlier folders collapse, from the left, into a `«` button that lists them.
 
@@ -687,7 +687,7 @@ fills until hover, which is `subtle-fill-color-secondary`. Recent is the normal 
 
 ### Settings
 
-One page, at most 760 wide, 24 px padding. Section names in body strong. Each group is `card-background-fill-color-default` with a 1 px `card-stroke-color-default` edge and radius 4. Rows are at least 52 high, 16 px side padding, control on the right. Explanations are 12 / 16
+One page for each section, at most 760 wide, 24 px padding. Section names in body strong. Each group is `card-background-fill-color-default` with a 1 px `card-stroke-color-default` edge and radius 4. Rows are at least 52 high, 16 px side padding, control on the right. Explanations are 12 / 16
 in `text-fill-color-secondary`, and only where the name isn't enough.
 
 ## 9. Density and scale
@@ -783,7 +783,7 @@ What the products say about themselves was read on their sites on 2026-12-23. Li
 | | Notes and to-dos in folders | Not planned. It isn't a file manager's job | No |
 | Directory Opus | Copies wait in a queue | Operations on the same drive wait for each other, with "Start now" | v1 |
 | | Prints and exports folder listings | "Copy as path" on a selection. Export to CSV | v1, later |
-| | Everything can be configured* | A warning, not an idea. Bex has one page of settings | |
+| | Everything can be configured* | A warning, not an idea. Bex has a few short pages of settings | |
 | Finder Quick Look | Space opens, Space closes. Arrows move to the next file while it stays open | The same, and the list behind stays live | v1 |
 | | Full screen | Full screen button and F11 | v1 |
 | | Slideshow | | Later |

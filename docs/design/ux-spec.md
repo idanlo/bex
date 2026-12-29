@@ -381,7 +381,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Pinned | What Explorer calls Quick access. The folders pinned in File Explorer, in its order, then those pinned in Bex, then Clover's bookmarks: see [below](#pins-of-file-explorer-and-clover) |
 | Recent | At most five folders that the person worked in, and below them what File Explorer lists: see [below](#recent). Not there while it would be empty |
 | This PC | Drives, with free space and a meter. Network drives and removable drives too |
-| S3 | Saved locations, then "Add S3 location…", which is always last |
+| S3 | Saved locations, then "Add S3 location…", which is always last. Not there when it is [hidden](#hiding-s3) |
 | Network | Computers, looked up only when opened |
 
 - A click opens in the current tab. The chevron only expands. Children are read when a node opens.
@@ -400,10 +400,18 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
 | This PC header | Map network drive… · Hide drive usage |
 | S3 location | Open in new tab — Copy S3 URI — Edit… · Remove… · Properties |
-| S3 header | Add S3 location… |
+| S3 header, and "Add S3 location…" | Add S3 location… — Hide S3 |
 | Network computer | Open in new tab · Copy as path |
 
 Removing an S3 location asks: "Remove “backups-prod” from Bex? The bucket and its files stay as they are." with "Remove" and "Cancel".
+
+### Hiding S3
+
+"Hide S3" in the menu of its header, or the switch "Show S3 in the navigation pane" in Settings, S3 locations. It applies at once, in every window, and for the next start.
+
+- The section is gone from the navigation pane, the saved locations from the menu beside "New tab", and "Add S3 location" from the palette.
+- After "Hide S3" the status bar says for 8 seconds: "S3 is hidden. Settings, S3 locations, shows it again." That switch is the only way back.
+- Nothing is deleted or closed: saved locations, their keys and open S3 tabs stay. An address that starts with `s3://` still opens, a pinned or recent folder in S3 too, and the page S3 locations in Settings keeps all its rows.
 
 ### Recent
 
@@ -521,7 +529,6 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 | An Excel sheet with charts or pictures on it | Its cells, and "Charts are not shown.", "Pictures are not shown." or "Charts and pictures are not shown." below. A chart that has a sheet of its own is said below every sheet |
 | A web page, on a PC without Microsoft Edge WebView2 (Windows 11 has it, Windows 10 not always) | Its source, and "The source of the page. Showing the page needs Microsoft Edge WebView2, which this PC doesn't have." below. If there is one that fails: "The source of the page. Microsoft Edge WebView2 didn't start or is too old to show the page." |
 | A file it can't show | Large icon, and "No preview for .bak files." |
-| A Word, Excel or PowerPoint file, with "Preview Office files" off | "Office previews are turned off in Settings." |
 | A file over the limit | "This file is too large to preview (4.20 GB)." with "Preview anyway" |
 | What the limit is about ("Largest file to preview" in Settings) | What has to be read before there is something to see, not always the size of the file. There is one limit for this PC and for network drives, 128 MB unless Settings says something else: a network drive never previews by itself what this PC would ask about. In S3 it is 64 MB for a PowerPoint file and 8 MB for every other one, and never more than the limit of this PC; choosing 1 GB or no limit in Settings doesn't raise it. A file that is only in the cloud (OneDrive) has 8 MB too, a PowerPoint file as well, because opening it fetches all of it. A text, a table in a CSV file, a program and a video are read in parts and have no limit anywhere, nor has an archive, apart from what is said about a large `.tar.gz` above. A PowerPoint file on this PC or on a network drive has none either: only the list of its parts and the slides that are looked at are read, however many photos and videos there are in it. A Word file on this PC counts with its text, as it is packed in the file, and not with its pictures; everywhere else it counts with its whole size, because all its pictures would be fetched. Every other file counts with its whole size. The size in the sentence is always that of the file |
 | A PDF on a network drive that Windows can't open | One that needs a password asks for it at once, whatever its size, and nothing more of it is read; so it does when the password is wrong. For anything else (a file that was cut off while it was copied, which its last bytes tell, or one protected with the newest kind of encryption, which Windows' own reader doesn't know) Bex reads the whole file to try it itself: by itself up to 64 MB, and above that only after "This file is too large to preview (120 MB)." with "Preview anyway" |
@@ -923,7 +930,11 @@ What a person can do. Two things can be done about it, both for one saved locati
 
 ## 18. Settings
 
-A tab, opened with "Settings" in See more or the palette. Every change applies at once. There is no Save button. The box "Find a setting" filters the page.
+A tab, opened with "Settings" in See more or the palette. Every change applies at once. There is no Save button.
+
+**Each section is a page of its own.** The list on the left names them, and a click there, or Up and Down in it, shows the rows of that section and no others. Scrolling stays within them. The tab starts with Appearance, and comes back to the page it was on. Where the window is too narrow for a navigation pane, the list shows icons only, with the names as tooltips.
+
+**"Find a setting"** looks in all pages. What it finds is shown together, each setting below the name of its section, and no section is marked on the left. Choosing one there ends the search and shows its page. Clearing the box shows the page from before.
 
 | Section | Setting | Choices, default first | Explanation shown |
 | --- | --- | --- | --- |
@@ -947,8 +958,8 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Open Bex with Win+E | Off | Off: "Also the File Explorer button on the taskbar. On a company PC, ask IT first: security software may report it." On: "Also the File Explorer button on the taskbar, not the one in Start. Turn this off before you delete bex.exe, or Win+E stops working." Offered once by [the card at the first start](#the-card-at-the-first-start) |
 | Preview | Preview pane | On | |
 | | Largest file to preview | 128 MB · 20 MB · 1 GB · No limit | |
-| | Preview Office files | On | |
-| S3 locations | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
+| S3 locations | Show S3 in the navigation pane | On | On: "Off also takes it out of the menu for new tabs and the command palette. Saved locations and open tabs stay." Off: "This switch is the only way to bring S3 back. Saved locations and open tabs stay." See [Hiding S3](#hiding-s3) |
+| | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
 | | Fetch a missing issuer certificate | On | On: "If a server leaves it out, Bex asks for it over http at the address in the server's own certificate, once for each certificate." Off: "Nothing is fetched until you press the button for it." |
 | | The list, each with Edit… and Remove…, then Add S3 location… | | |
 | Terminal | Default shell | PowerShell, then the others found | |
@@ -1337,7 +1348,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.nav:appearance` | "Appearance" | `ListItem`, selected | ListItem |
 | `settings.theme`, `.background`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
 | `settings.explorerpins`, `.cloverbookmarks` | The setting's name | `Switch`, toggled | Button |
-| `settings.s3.certificates`, `settings.s3.fetch` | "A certificate Windows doesn't know", "Fetch a missing issuer certificate" | `ComboBox`, `Switch` | ComboBox, Button |
+| `settings.s3.show`, `settings.s3.certificates`, `settings.s3.fetch` | "Show S3 in the navigation pane", "A certificate Windows doesn't know", "Fetch a missing issuer certificate" | `Switch`, `ComboBox`, `Switch` | Button, ComboBox, Button |
 | `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore`, `.wine` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |

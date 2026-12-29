@@ -11,9 +11,9 @@ use bex_s3::Action;
 use bex_settings::SignIn;
 use bex_ui::{ActiveTheme as _, ControlExt as _, IconName, TypeExt as _};
 use bex_workbench::{
-    Availability, Command, CommandScope, Dialog, DialogAnswer, MenuEntry, MenuItem, MenuItemKind,
-    StatusItem, StatusSide, Workbench, register_action, register_command, register_status_item,
-    show_dialog,
+    AppSettings, Availability, Command, CommandScope, Dialog, DialogAnswer, MenuEntry, MenuItem,
+    MenuItemKind, StatusItem, StatusSide, Workbench, register_action, register_command,
+    register_status_item, show_dialog,
 };
 use gpui::{
     App, AppContext as _, ClipboardItem, ClipboardKind, Context, Entity, Global, IntoElement,
@@ -70,7 +70,9 @@ pub(crate) fn init(cx: &mut App) {
     let in_s3 = |scope: &CommandScope, cx: &App| is_s3(scope.location(cx).as_ref());
     let one_object = |scope: &CommandScope, cx: &App| one_object(scope, cx);
     for command in [
-        Command::new("s3.add_location", "Add S3 location", AddLocation).icon(IconName::Cloud),
+        Command::new("s3.add_location", "Add S3 location", AddLocation)
+            .icon(IconName::Cloud)
+            .enabled(|_, cx| AppSettings::get(cx).show_s3),
         Command::new("s3.edit_location", "Edit S3 location", EditLocation)
             .icon(IconName::Rename)
             .enabled(in_s3),
