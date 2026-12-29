@@ -65,8 +65,8 @@ use bex_s3::{Cause, Offer, Problem, ServerCertificate, Verdict};
 use bex_settings::{AcceptedCertificate, UnknownCertificate};
 use bex_ui::IconName;
 use bex_workbench::{
-    Address, Crumb, Dialog, NewTabEntry, OpenIn, TabRequest, Workbench, register_nav_section,
-    register_new_tab_entries, show_dialog,
+    Address, AppSettings, Crumb, Dialog, NewTabEntry, OpenIn, TabRequest, Workbench,
+    register_nav_section, register_new_tab_entries, show_dialog,
 };
 use gpui::{App, AppContext as _, SharedString, Window};
 
@@ -92,6 +92,9 @@ pub fn init(setup: Setup, cx: &mut App) {
     register_new_tab_entries(
         300,
         move |cx| {
+            if !AppSettings::get(cx).show_s3 {
+                return Vec::new();
+            }
             let saved = places.read(cx).connections();
             saved
                 .connections
