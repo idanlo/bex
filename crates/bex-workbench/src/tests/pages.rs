@@ -167,10 +167,9 @@ fn only_what_is_obeyed_is_on_the_page(cx: &mut TestAppContext) {
     fixture.run("settings.open");
     // The tabs of these tests show no files, terminals or previews.
     for id in [
-        "settings.extensions",
-        "settings.shell",
-        "settings.previewlimit",
-        "settings.confirmdelete",
+        "settings.nav:files",
+        "settings.nav:preview",
+        "settings.nav:s3",
         "settings.nav:terminal",
     ] {
         assert!(!fixture.shown(id), "{id}");
@@ -190,8 +189,10 @@ fn only_what_is_obeyed_is_on_the_page(cx: &mut TestAppContext) {
         );
     });
     fixture.settle();
+    fixture.click("settings.nav:files");
     assert!(fixture.shown("settings.confirmdelete"));
-    assert!(fixture.shown("settings.nav:s3"));
+    assert!(!fixture.shown("settings.extensions"));
+    fixture.click("settings.nav:s3");
     assert!(fixture.shown("settings.s3.edit:0"));
 }
 
@@ -199,14 +200,17 @@ fn only_what_is_obeyed_is_on_the_page(cx: &mut TestAppContext) {
 fn a_setting_applies_at_once(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.run("settings.open");
+    fixture.click("settings.nav:tabs");
     fixture.click("settings.tabs.side");
     assert_eq!(fixture.settings().tab_position, TabPosition::Side);
     assert!(fixture.cx.update(|_, cx| ShellLayout::get(cx).side_tabs));
 
+    fixture.click("settings.nav:startup");
     fixture.click("settings.restore");
     assert!(!fixture.settings().reopen_tabs);
 
     // A list over the box, and the keys of a combo box.
+    fixture.click("settings.nav:appearance");
     fixture.click("settings.rowheight");
     fixture.click("menu.choice:1");
     assert_eq!(fixture.settings().row_height, RowHeight::Compact);
@@ -225,6 +229,7 @@ fn win_e_is_kept_by_windows(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     let before = fixture.settings();
     fixture.run("settings.open");
+    fixture.click("settings.nav:startup");
     assert!(fixture.shown("settings.wine"));
     fixture.click("settings.wine");
     fixture.settle();
@@ -253,6 +258,7 @@ fn folders_of_other_apps_have_a_switch_of_their_own(cx: &mut TestAppContext) {
     let _key = super::offer::only_one_has_the_key();
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.run("settings.open");
+    fixture.click("settings.nav:startup");
     for opens in [Opens::ThisBex, Opens::FileExplorer] {
         fixture.click("settings.otherapps");
         fixture.settle();
@@ -357,21 +363,93 @@ fn a_command_changes_the_page_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_section_that_is_read_is_marked(cx: &mut TestAppContext) {
+fn each_section_has_a_page(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
-    fixture.cx.simulate_resize(size(px(1440.), px(500.)));
+    fixture.cx.simulate_resize(size(px(1440.), px(400.)));
     fixture.run("settings.open");
-    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:appearance");
-    fixture.keys("end");
-    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:about");
-    fixture.keys("home");
-    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:appearance");
+    let is_on = |fixture: &mut Fixture, id: &str| {
+        assert_eq!(
+            fixture.selected("settings.nav:"),
+            format!("settings.nav:{id}")
+        );
+        for (section, other) in [
+            ("settings.section:appearance", "appearance"),
+            ("settings.section:tabs", "tabs"),
+            ("settings.section:startup", "startup"),
+            ("settings.section:about", "about"),
+        ] {
+            assert_eq!(fixture.shown(section), other == id, "{section} on {id}");
+        }
+    };
+    is_on(&mut fixture, "appearance");
+    fixture.keys("end pagedown down");
+    is_on(&mut fixture, "appearance");
+    fixture.click("settings.nav:about");
+    is_on(&mut fixture, "about");
+    // In the list the arrows change the page, and each one begins at its top.
+    fixture.keys("up");
+    is_on(&mut fixture, "startup");
+    fixture.keys("up");
+    is_on(&mut fixture, "tabs");
+    // It is still there when somebody comes back.
+    fixture.keys("ctrl-1");
+    fixture.run("settings.open");
+    is_on(&mut fixture, "tabs");
+}
+
+#[gpui::test]
+fn a_search_finds_settings_of_every_page(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.run("settings.open");
+    fixture.click("settings.nav:about");
+    fixture.keys("ctrl-f");
+    fixture.type_text("tabs");
+    for (id, is_found) in [
+        ("settings.section:tabs", true),
+        ("settings.section:startup", true),
+        ("settings.restore", true),
+        ("settings.section:appearance", false),
+        ("settings.section:about", false),
+        // It still leads to every page.
+        ("settings.nav:appearance", true),
+    ] {
+        assert_eq!(fixture.shown(id), is_found, "{id}");
+    }
+    assert_eq!(fixture.selected("settings.nav:"), "", "none of them alone");
+    // Without the search the page is there again.
+    fixture.keys("escape");
+    assert!(fixture.shown("settings.section:about"));
+    assert!(!fixture.shown("settings.section:tabs"));
+
+    // Choosing a page ends the search, in the box too.
+    fixture.keys("ctrl-f");
+    fixture.type_text("tabs");
+    fixture.click("settings.nav:startup");
+    assert_eq!(fixture.selected("settings.nav:"), "settings.nav:startup");
+    assert!(!fixture.shown("settings.section:tabs"));
+    fixture.keys("ctrl-f");
+    fixture.type_text("version");
+    assert!(!fixture.shown("settings.section:tabs"), "the box was empty");
+    fixture.keys("escape");
+    assert!(fixture.shown("settings.section:startup"));
+}
+
+/// Nothing else leads to the other pages, so the list stays where the navigation pane has no room.
+#[gpui::test]
+fn a_narrow_window_has_every_page_too(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    fixture.cx.simulate_resize(size(px(640.), px(400.)));
+    fixture.run("settings.open");
+    assert!(fixture.width("settings.nav") < px(60.));
+    fixture.click("settings.nav:startup");
+    assert!(fixture.shown("settings.restore"));
 }
 
 #[gpui::test]
 fn new_tabs_can_open_a_folder(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(&["a"], cx);
     fixture.run("settings.open");
+    fixture.click("settings.nav:startup");
     assert!(!fixture.shown("settings.newtabfolder"));
     fixture.click("settings.newtab");
     fixture.click("menu.choice:2");
@@ -391,6 +469,7 @@ fn new_tabs_can_open_a_folder(cx: &mut TestAppContext) {
 fn the_field_for_a_folder_only_looks_for_folders(cx: &mut TestAppContext) {
     let (mut fixture, asked) = with_addresses(&["a"], cx);
     fixture.run("settings.open");
+    fixture.click("settings.nav:startup");
     fixture.click("settings.newtab");
     fixture.click("menu.choice:2");
     // "code ." is a program and "test" a kind of tab. In the address bar both would open.
@@ -400,6 +479,7 @@ fn the_field_for_a_folder_only_looks_for_folders(cx: &mut TestAppContext) {
         fixture.type_text(text);
         fixture.keys("enter");
         fixture.click("settings.nav:about");
+        fixture.click("settings.nav:startup");
     }
     fixture.click("settings.newtabfolder");
     fixture.keys("ctrl-a");
@@ -435,7 +515,7 @@ fn the_search_box_filters_the_settings(cx: &mut TestAppContext) {
     fixture.type_text("dark");
     assert!(fixture.shown("settings.theme"));
     assert!(!fixture.shown("settings.animation"));
-    assert!(!fixture.shown("settings.nav:about"));
+    assert!(!fixture.shown("settings.section:about"));
     fixture.keys("ctrl-a");
     fixture.type_text("tab");
     assert!(fixture.shown("settings.newtab"));

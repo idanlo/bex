@@ -17,7 +17,7 @@ use bex_settings::{NewTab, TabPosition};
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, Button, ControlExt as _, Dropdown,
     FocusExt as _, Icon, IconName, IconSource, Roving, Scrollbar, Switch, TextField,
-    TextFieldEvent, Theme, TypeExt as _, metrics,
+    TextFieldEvent, Theme, TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -49,6 +49,8 @@ const FOLDER_WIDTH: Pixels = px(320.);
 const CHOICE_WIDTH: Pixels = px(176.);
 /// A box that leaves less room than this for the name and the sentence goes below them.
 const TEXT_BESIDE_CHOICE: Pixels = px(320.);
+/// The list of the sections where a window is too narrow for their names.
+const ICONS_WIDTH: Pixels = px(48.);
 /// How far Up and Down scroll.
 const LINE: Pixels = px(48.);
 
@@ -87,8 +89,8 @@ struct SettingsPage {
     focused: Option<SharedString>,
     /// Where each row was drawn.
     row_bounds: HashMap<SharedString, BoundsProbe>,
-    /// The section that was clicked. It stays marked until the page is scrolled: the last sections never reach the top.
-    chosen: Option<SettingsSection>,
+    /// The section whose page is shown while nothing is searched for.
+    section: SettingsSection,
     scroll: ScrollHandle,
     folder: Option<FolderField>,
     /// The button that says what it has done, by its id. Until the page is come back to.
@@ -152,7 +154,6 @@ impl TabItem for SettingsPage {
 
     fn search(&mut self, query: Option<&str>, _: &mut Window, cx: &mut Context<Self>) {
         self.filter = query.unwrap_or_default().to_owned().into();
-        self.chosen = None;
         self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -179,7 +180,7 @@ fn saved_folder(cx: &App) -> SharedString {
     }
 }
 
-/// A section with the rows that the filter leaves.
+/// A section with its rows, or those that were found.
 type Shown = (SettingsSection, Vec<SettingRow>);
 
 impl SettingsPage {
@@ -192,7 +193,7 @@ impl SettingsPage {
             controls: HashMap::new(),
             focused: None,
             row_bounds: HashMap::new(),
-            chosen: None,
+            section: SettingsSection::Appearance,
             scroll: ScrollHandle::new(),
             folder: None,
             done: None,
@@ -211,45 +212,45 @@ impl SettingsPage {
         }
     }
 
-    fn shown(&self, cx: &App) -> Vec<Shown> {
+    /// The sections that have rows, and what is on the page: the rows of one of them, or while something is searched for
+    /// what was found in any of them.
+    fn shown(&self, cx: &App) -> (Vec<SettingsSection>, Vec<Shown>) {
         let words: Vec<String> = self
             .filter
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        SettingsSection::ALL
+        let mut shown: Vec<Shown> = SettingsSection::ALL
             .into_iter()
-            .filter_map(|section| {
-                let mut rows = rows::rows_of(section, cx);
-                rows.retain(|row| row.matches(section, &words));
-                (!rows.is_empty()).then_some((section, rows))
-            })
-            .collect()
+            .map(|section| (section, rows::rows_of(section, cx)))
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
+        let sections: Vec<_> = shown.iter().map(|(section, _)| *section).collect();
+        if words.is_empty() {
+            shown.retain(|(section, _)| *section == self.section);
+        } else {
+            for (section, rows) in &mut shown {
+                rows.retain(|row| row.matches(*section, &words));
+            }
+            shown.retain(|(_, rows)| !rows.is_empty());
+        }
+        (sections, shown)
     }
 
-    /// The section that was clicked, or the one that is being read. Where on the page that is moves down with the
-    /// scrolling, from the top edge at the start to the bottom edge at the end, so that each section has its turn.
-    fn current(&self, shown: &[Shown]) -> Option<SettingsSection> {
-        let is_shown = |section: &SettingsSection| shown.iter().any(|(other, _)| other == section);
-        self.chosen.filter(is_shown).or_else(|| {
-            let page = self.scroll.bounds();
-            let scrolled = -self.scroll.offset().y;
-            let end = self.scroll.max_offset().y.max(px(1.));
-            let line = page.top() + scrolled + page.size.height * (scrolled / end);
-            let begun = (0..shown.len())
-                .rev()
-                .find(|index| {
-                    let section = self.scroll.bounds_for_item(*index);
-                    section.is_some_and(|section| section.top() < line)
-                })
-                .unwrap_or(0);
-            Some(shown.get(begun).or(shown.first())?.0)
-        })
-    }
-
-    fn go_to(&mut self, section: SettingsSection, index: usize, cx: &mut Context<Self>) {
-        self.chosen = Some(section);
-        self.scroll.scroll_to_top_of_item(index);
+    /// Shows the page of a section, and ends a search.
+    fn go_to(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        let searched = !self.filter.is_empty();
+        if !searched && section == self.section {
+            return;
+        }
+        self.section = section;
+        self.done = None;
+        self.scroll.set_offset(gpui::Point::default());
+        if searched {
+            self.filter = SharedString::default();
+            // The box follows.
+            cx.emit(TabEvent::Location);
+        }
         cx.notify();
     }
 
@@ -257,7 +258,6 @@ impl SettingsPage {
         let offset = self.scroll.offset();
         let y = (offset.y - distance).clamp(-self.scroll.max_offset().y, Pixels::ZERO);
         self.scroll.set_offset(point(offset.x, y));
-        self.chosen = None;
         cx.notify();
     }
 
@@ -308,7 +308,6 @@ impl SettingsPage {
         }
         offset.y = offset.y.clamp(-self.scroll.max_offset().y, Pixels::ZERO);
         self.scroll.set_offset(offset);
-        self.chosen = None;
     }
 
     fn handle(&mut self, id: &SharedString, cx: &mut Context<Self>) -> FocusHandle {
@@ -405,22 +404,25 @@ impl SettingsPage {
 
     fn render_sections(
         &mut self,
-        shown: &[Shown],
+        sections: Vec<SettingsSection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let colors = theme.colors;
-        let current = self.current(shown);
+        let layout = ShellLayout::get(cx);
+        // Where the navigation pane gives way, the icons stay: nothing else leads to the other pages.
+        let with_names = layout.fit(window).nav_pane;
+        // What was found is of several sections.
+        let current = self.filter.trim().is_empty().then_some(self.section);
         let id = |section: SettingsSection| format!("settings.nav:{}", section.id());
-        let ids: Vec<String> = shown.iter().map(|(section, _)| id(*section)).collect();
+        let ids: Vec<String> = sections.iter().map(|section| id(*section)).collect();
         self.sections.set_items(ids, window, cx);
         if let Some(current) = current {
             self.sections.rest_on(&id(current), window);
         }
         let mut rows = Vec::new();
-        for (index, (section, _)) in shown.iter().enumerate() {
-            let section = *section;
+        for section in sections.iter().copied() {
             let is_current = Some(section) == current;
             let focus = self.sections.handle(&id(section));
             rows.push(
@@ -453,18 +455,27 @@ impl SettingsPage {
                     .when_some(focus, |row, handle| row.track_focus(&handle))
                     .focus_ring(&theme)
                     .child(Icon::new(section.icon()).size(metrics::ICON_SIZE))
-                    .child(section.name())
-                    .on_click(cx.listener(move |page, _, _, cx| page.go_to(section, index, cx))),
+                    .map(|row| {
+                        if with_names {
+                            return row.child(section.name());
+                        }
+                        let place = TooltipPlacement::Right;
+                        row.tooltip_text(id(section), section.name(), place)
+                    })
+                    .on_click(cx.listener(move |page, _, _, cx| page.go_to(section, cx))),
             );
         }
-        let sections: Vec<SettingsSection> = shown.iter().map(|(section, _)| *section).collect();
         div()
             .control("settings.nav", Role::List, "Settings")
             .flex()
             .flex_col()
             .flex_none()
             .h_full()
-            .w(ShellLayout::get(cx).nav_width)
+            .w(if with_names {
+                layout.nav_width
+            } else {
+                ICONS_WIDTH
+            })
             .py(metrics::SPACE_XS)
             .px(metrics::SPACE_S)
             .gap(px(2.))
@@ -479,11 +490,11 @@ impl SettingsPage {
                 cx.stop_propagation();
                 page.sections.step(step, window, cx);
                 let focused = page.sections.focused_id(window);
-                let index = sections
+                let section = sections
                     .iter()
-                    .position(|section| focused.as_ref().is_some_and(|f| *f == id(*section)));
-                if let Some(index) = index {
-                    page.go_to(sections[index], index, cx);
+                    .find(|section| focused.as_ref().is_some_and(|f| *f == id(**section)));
+                if let Some(section) = section {
+                    page.go_to(*section, cx);
                 }
             }))
             .children(rows)
@@ -741,22 +752,16 @@ impl Render for SettingsPage {
             self.folder = None;
             self.had_no_folder = true;
         }
-        let shown = self.shown(cx);
+        let (sections, shown) = self.shown(cx);
         let theme = cx.theme();
         let colors = theme.colors;
-        // As the navigation pane, which it stands in for.
-        let has_sections = ShellLayout::get(cx).fit(window).nav_pane;
-        let sections = has_sections.then(|| self.render_sections(&shown, window, cx));
+        let sections = self.render_sections(sections, window, cx);
 
         let mut page = div()
             .control("settings.page", Role::ScrollView, "Settings")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|page, _, _, cx| {
-                page.chosen = None;
-                cx.notify();
-            }));
+            .track_scroll(&self.scroll);
         if shown.is_empty() {
             let text = SharedString::from(format!(
                 "No settings match \u{201C}{}\u{201D}.",
@@ -806,7 +811,7 @@ impl Render for SettingsPage {
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .flex()
-            .children(sections)
+            .child(sections)
             .child(
                 div()
                     .relative()
@@ -817,11 +822,8 @@ impl Render for SettingsPage {
                     .border_t_1()
                     .border_b_1()
                     .border_color(colors.card_stroke_color_default)
-                    .when(has_sections, |content| {
-                        content
-                            .border_l_1()
-                            .rounded_tl(metrics::OVERLAY_CORNER_RADIUS)
-                    })
+                    .border_l_1()
+                    .rounded_tl(metrics::OVERLAY_CORNER_RADIUS)
                     .type_body(&theme.fonts)
                     .text_color(colors.text_fill_color_primary)
                     .child(page)
