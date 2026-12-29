@@ -7,7 +7,7 @@ use gpui::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window
 use crate::{ActiveTheme as _, TypeExt as _, metrics, motion};
 
 /// Each row of `docs/design/design-language.md` section 10 that has a duration, and what has none.
-const ROWS: [(&str, Option<Duration>); 14] = [
+const ROWS: [(&str, Option<Duration>); 16] = [
     ("Menu, submenu or flyout opens or closes", None),
     ("Tooltip while another shows, or a second after it", None),
     ("Tooltip fades in", Some(motion::DURATION_TOOLTIP_IN)),
@@ -32,6 +32,8 @@ const ROWS: [(&str, Option<Duration>); 14] = [
         "A tab makes room, the knob of a switch",
         Some(motion::DURATION_MOVE),
     ),
+    ("A tab opens", Some(motion::DURATION_TAB_IN)),
+    ("A tab closes", Some(motion::DURATION_TAB_OUT)),
     ("Wait before the first tooltip", Some(motion::TOOLTIP_DELAY)),
     ("Wait before a submenu", Some(motion::SUBMENU_REST)),
     ("Stop on the way into a submenu", Some(motion::SUBMENU_HOLD)),
@@ -39,7 +41,7 @@ const ROWS: [(&str, Option<Duration>); 14] = [
         "Wait before \u{201c}Loading\u{2026}\u{201d}",
         Some(motion::SUBMENU_NOTE),
     ),
-    ("Anything opened with a key", None),
+    ("Anything opened with a key, except a tab", None),
 ];
 
 #[derive(IntoElement)]

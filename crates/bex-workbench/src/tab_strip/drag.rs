@@ -31,6 +31,13 @@ pub(super) struct TabDrag {
     held: Option<Held>,
 }
 
+impl TabDrag {
+    /// The pointer has gone far enough: the tab goes with it.
+    pub(super) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Held {
     /// The start of the first tab, as if the strip were not scrolled.
@@ -90,6 +97,10 @@ impl TabStrip {
         };
         drag.pointer = position;
         let tab = drag.tab;
+        // Where the tabs are while some come or go isn't where they will be. The next move sees it.
+        if drag.held.is_none() && self.is_moving {
+            return;
+        }
         let (count, index) = {
             let workbench = workbench.read(cx);
             let mut tabs = workbench.tabs();
@@ -118,7 +129,9 @@ impl TabStrip {
                 *drag.held.insert(Held {
                     first: start,
                     stride,
-                    grip: drag.press.along(axis) - (start + stride * index as f32 + scrolled),
+                    // It can have been pressed while it was still on its way to this place.
+                    grip: (drag.press.along(axis) - (start + stride * index as f32 + scrolled))
+                        .clamp(Pixels::ZERO, stride),
                 })
             }
         };

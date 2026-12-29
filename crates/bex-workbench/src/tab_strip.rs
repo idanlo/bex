@@ -1,18 +1,22 @@
 //! The tabs, along the top of the window or down its side.
 
 mod drag;
+mod motion;
+
+use std::time::Instant;
 
 use bex_core::Location;
 use bex_ui::{
     ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, FocusExt as _, Icon,
-    IconButton, IconName, IconSource, Label, Press, Roving, TooltipExt as _, TooltipPlacement,
-    TypeExt as _, metrics,
+    IconButton, IconName, IconSource, Label, Press, Roving, Theme, TooltipExt as _,
+    TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EntityId, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, Orientation, ParentElement as _, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, WindowControlArea, canvas, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, Orientation, ParentElement as _, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, WindowControlArea, canvas, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -35,6 +39,10 @@ const NEW_BUTTON_WIDTH: Pixels = px(32.);
 const SCROLL_BUTTON_WIDTH: Pixels = px(24.);
 /// What always stays free beside the tabs, so that a window full of tabs can still be moved.
 const MIN_DRAG_WIDTH: Pixels = px(40.);
+/// Between two tabs down the side.
+const SIDE_GAP: Pixels = px(2.);
+/// Of the width of a tab: what is free when a new one may get too wide for a moment. `bex-ease-pop` needs 5%.
+const POP_ROOM: f32 = 0.06;
 
 /// Which ends of a strip that scrolls are in view. The button at such an end has nothing to do.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -75,6 +83,10 @@ pub(crate) struct TabStrip {
     menu: OpenMenu,
     drag: Option<drag::TabDrag>,
     slides: Vec<drag::Slide>,
+    /// Tabs that come and go.
+    motion: motion::TabMotion,
+    /// Some were on their way in the last frame, so the places that `scroll` remembers are not where they end up.
+    is_moving: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -96,6 +108,12 @@ impl TabLook {
     fn id(&self) -> SharedString {
         tab_id(self.index)
     }
+
+    /// The current tab has a close button at any width.
+    fn shows_close(&self, width: Option<Pixels>, collapsed: bool) -> bool {
+        !collapsed
+            && (self.selected || width.is_none_or(|width| width >= metrics::TAB_CLOSE_MIN_WIDTH))
+    }
 }
 
 /// What an item of a tab's menu does to the window. It gets the place that the tab has by then.
@@ -112,6 +130,8 @@ struct TopFit {
     tab: Pixels,
     /// There is no room for all of them, so the strip scrolls and has a button at each end.
     scrolls: bool,
+    /// There is enough room left for a new tab to get a little too wide before it settles.
+    pops: bool,
 }
 
 impl TopFit {
@@ -125,6 +145,81 @@ impl TopFit {
         Self {
             tab,
             scrolls: tab * count as f32 > available,
+            pops: tab * (count as f32 + POP_ROOM) <= available,
+        }
+    }
+}
+
+/// How the tabs are laid out in one frame.
+struct TabLayout {
+    /// Along the top. `None` down the side.
+    width: Option<Pixels>,
+    collapsed: bool,
+    pops: bool,
+    now: Instant,
+}
+
+impl TabLayout {
+    /// The part of its place that a tab takes up while it comes or goes. Nothing of the tab is seen outside of it.
+    fn slot(&self, share: motion::Share) -> Div {
+        let slot = div().flex_none().overflow_hidden();
+        match self.width {
+            Some(width) => slot.w(share.of(width)).h(metrics::TAB_HEIGHT),
+            None => slot.w_full().h(share.of(metrics::TAB_HEIGHT)),
+        }
+    }
+
+    /// What is left of a closed tab: only a picture. Without an id nothing can press it or drop on it.
+    fn render_going(&self, face: &motion::Face, share: motion::Share, theme: &Theme) -> Div {
+        let colors = theme.colors;
+        let tab = div()
+            .relative()
+            .flex()
+            .items_center()
+            .h(metrics::TAB_HEIGHT)
+            .overflow_hidden()
+            .opacity(share.opacity())
+            .text_color(colors.text_fill_color_secondary)
+            .when(face.selected, |tab| {
+                tab.bg(colors.layer_on_mica_base_alt_fill_color_default)
+            })
+            .child(Icon::new(face.icon.clone()).size(metrics::ICON_SIZE))
+            .when(self.collapsed, |tab| tab.justify_center())
+            .when(!self.collapsed, |tab| {
+                tab.pl(px(10.))
+                    .pr(metrics::SPACE_XS)
+                    .gap(metrics::SPACE_S)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(face.title.clone())),
+                    )
+            })
+            .when(face.shows_close, |tab| {
+                tab.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(metrics::SMALL_BUTTON_SIZE)
+                        .ml(-metrics::SPACE_S)
+                        .child(Icon::new(IconName::Close)),
+                )
+            });
+        let slot = self.slot(share);
+        match self.width {
+            Some(width) => slot.child(
+                tab.w(share.of(width))
+                    .top(share.rise())
+                    .rounded_t(metrics::OVERLAY_CORNER_RADIUS),
+            ),
+            None => slot.mt(share.of(SIDE_GAP)).child(
+                tab.w_full()
+                    .left(share.glide())
+                    .rounded(metrics::CONTROL_CORNER_RADIUS),
+            ),
         }
     }
 }
@@ -148,6 +243,8 @@ impl TabStrip {
             menu: OpenMenu::new(|strip: &mut Self| &mut strip.menu, window, cx),
             drag: None,
             slides: Vec::new(),
+            motion: motion::TabMotion::default(),
+            is_moving: false,
             _subscriptions: [
                 cx.subscribe(workbench, |strip, workbench, event, cx| match event {
                     WorkbenchEvent::TabsChanged => cx.notify(),
@@ -192,6 +289,17 @@ impl TabStrip {
     #[cfg(test)]
     pub(crate) fn scroll_offset(&self) -> Pixels {
         self.scroll.offset().x
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_moving(&self) -> bool {
+        self.is_moving
+    }
+
+    /// How many closed tabs are still drawn.
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> usize {
+        self.motion.pictures()
     }
 
     fn update_workbench(
@@ -471,8 +579,7 @@ impl TabStrip {
         let id = look.id();
         let selected = look.selected;
         let entity = look.entity;
-        let shows_close = !collapsed
-            && (selected || width.is_none_or(|width| width >= metrics::TAB_CLOSE_MIN_WIDTH));
+        let shows_close = look.shows_close(width, collapsed);
         let group = id.clone();
 
         let tab = div()
@@ -569,6 +676,107 @@ impl TabStrip {
             &self.workbench,
             cx,
         )
+    }
+
+    /// Compares the tabs with those of the last frame, and starts what moves because of it.
+    fn follow_tabs(
+        &mut self,
+        looks: &[TabLook],
+        width: Option<Pixels>,
+        collapsed: bool,
+        now: Instant,
+        cx: &App,
+    ) {
+        let faces = looks.iter().map(|look| motion::Face {
+            entity: look.entity,
+            title: look.title.clone(),
+            icon: look.icon.clone(),
+            selected: look.selected,
+            shows_close: look.selected && look.shows_close(width, collapsed),
+        });
+        let faces = faces.collect();
+        let current = looks.iter().find(|look| look.selected);
+        let arrives = |motion: &motion::TabMotion| {
+            current.is_some_and(|current| motion.arrives(current.entity))
+        };
+        let was_arriving = arrives(&self.motion);
+        self.motion.follow(faces, self.animates(cx), now);
+        // Its place grows, so it is brought into sight in each of these frames, and in the one where it is complete.
+        if let Some(current) = current
+            && (was_arriving || arrives(&self.motion))
+        {
+            self.scroll.scroll_to_item(current.index);
+        }
+    }
+
+    /// Whether tabs that come and go are seen doing it. While one is held they aren't: it is measured against the others.
+    fn animates(&self, cx: &App) -> bool {
+        !cx.reduce_motion() && !self.drag.as_ref().is_some_and(drag::TabDrag::is_held)
+    }
+
+    /// Puts a tab into its place, with what is left of the closed ones beside it.
+    ///
+    /// All of it is one child of the strip, because the strip finds a tab by its number among the children.
+    fn settle_tab(
+        &self,
+        tab: Stateful<Div>,
+        look: &TabLook,
+        count: usize,
+        layout: &TabLayout,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let now = layout.now;
+        let share = self.motion.arriving(look.entity, now);
+        let share = share.map(|share| {
+            if layout.pops {
+                share
+            } else {
+                share.at_most_all()
+            }
+        });
+        let tab = match (share, layout.width) {
+            (Some(share), Some(width)) => tab.w(share.of(width)).top(share.rise()),
+            (Some(share), None) => tab.left(share.glide()),
+            (None, _) => tab,
+        };
+        let tab = tab.when_some(share, |tab, share| {
+            tab.overflow_hidden().opacity(share.opacity())
+        });
+        let mut tab = self.place_tab(tab, look, count, window, cx);
+        if let Some(share) = share {
+            let slot = layout.slot(share).child(tab);
+            tab = match layout.width {
+                Some(_) => slot.into_any_element(),
+                // The gap before it is there from the first frame.
+                None => slot.mt(share.of(SIDE_GAP) - SIDE_GAP).into_any_element(),
+            };
+        }
+        let theme = cx.theme();
+        let first = (look.index == 0).then(|| self.motion.going_after(None, now));
+        let before: Vec<_> = first
+            .into_iter()
+            .flatten()
+            .map(|(face, share)| layout.render_going(face, share, &theme))
+            .map(|slot| slot.into_any_element())
+            .collect();
+        let after: Vec<_> = self
+            .motion
+            .going_after(Some(look.entity), now)
+            .map(|(face, share)| layout.render_going(face, share, &theme))
+            .map(|slot| slot.into_any_element())
+            .collect();
+        if before.is_empty() && after.is_empty() {
+            return tab;
+        }
+        div()
+            .flex_none()
+            .flex()
+            .when(layout.width.is_none(), |all| all.w_full().flex_col())
+            .children(before)
+            .child(tab)
+            .children(after)
+            .into_any_element()
     }
 
     /// The close button. On other tabs than the current one it appears with the pointer. Until then it is there, only
@@ -718,7 +926,17 @@ impl TabStrip {
         let theme = cx.theme();
         let looks = self.looks(window, cx);
         let fit = self.top_fit(looks.len(), window);
-        self.keep_current_in_sight((window.viewport_size().width, fit.tab), &looks);
+        let now = cx.background_executor().now();
+        let room = window.viewport_size().width;
+        self.follow_tabs(&looks, Some(fit.tab), false, now, cx);
+        let width = self.motion.width(fit.tab, room, self.animates(cx), now);
+        let layout = TabLayout {
+            width: Some(width),
+            collapsed: false,
+            pops: fit.pops,
+            now,
+        };
+        self.keep_current_in_sight((room, width), &looks);
         self.scroll_ends = ScrollEnds::new(&self.scroll);
         let selected = looks.iter().position(|look| look.selected);
         let tabs: Vec<_> = looks
@@ -730,7 +948,7 @@ impl TabStrip {
                     && selected.is_none_or(|selected| selected + 1 != look.index);
                 let tab = self
                     .render_tab(look, Some(fit.tab), false, window, cx)
-                    .w(fit.tab)
+                    .w(width)
                     .rounded_t(metrics::OVERLAY_CORNER_RADIUS)
                     .when(divider, |tab| {
                         tab.child(
@@ -743,7 +961,7 @@ impl TabStrip {
                                 .bg(theme.colors.divider_stroke_color_default),
                         )
                     });
-                self.place_tab(tab, look, looks.len(), window, cx)
+                self.settle_tab(tab, look, looks.len(), &layout, window, cx)
             })
             .collect();
         let new_buttons = self.render_new_buttons(metrics::SMALL_BUTTON_SIZE, false, cx);
@@ -819,6 +1037,14 @@ impl TabStrip {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let looks = self.looks(window, cx);
+        let layout = TabLayout {
+            width: None,
+            collapsed,
+            pops: true,
+            now: cx.background_executor().now(),
+        };
+        self.follow_tabs(&looks, None, collapsed, layout.now, cx);
+        self.motion.forget_width();
         self.keep_current_in_sight((window.viewport_size().height, Pixels::ZERO), &looks);
         let tabs: Vec<_> = looks
             .iter()
@@ -827,7 +1053,7 @@ impl TabStrip {
                     .render_tab(look, None, collapsed, window, cx)
                     .w_full()
                     .rounded(metrics::CONTROL_CORNER_RADIUS);
-                self.place_tab(tab, look, looks.len(), window, cx)
+                self.settle_tab(tab, look, looks.len(), &layout, window, cx)
             })
             .collect();
         let [new, menu] = self.render_new_buttons(metrics::ICON_BUTTON_SIZE, true, cx);
@@ -882,7 +1108,7 @@ impl TabStrip {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(SIDE_GAP)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(tabs),
@@ -944,6 +1170,10 @@ impl Render for TabStrip {
         } else {
             self.render_top(window, cx)
         };
+        self.is_moving = self.motion.is_moving(cx.background_executor().now());
+        if self.is_moving {
+            window.request_animation_frame();
+        }
         div()
             .control("tabs", Role::TabList, "Tabs")
             .aria_orientation(if layout.side_tabs {
@@ -990,7 +1220,8 @@ mod tests {
             fit(1440., 5),
             TopFit {
                 tab: px(208.),
-                scrolls: false
+                scrolls: false,
+                pops: true
             }
         );
         // 1440 - 8 - 72 - 40 - 138 = 1182 for the tabs.
@@ -1000,7 +1231,8 @@ mod tests {
             fit(1440., 12),
             TopFit {
                 tab: px(100.),
-                scrolls: true
+                scrolls: true,
+                pops: false
             }
         );
     }

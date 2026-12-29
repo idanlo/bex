@@ -344,7 +344,7 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 - Look: design-language.md and the mockups. Colours, sizes and durations come from `bex-ui` tokens; no literal
   colours or pixel sizes in feature crates. One correction to the mockups: dark surfaces are Windows 11's neutral
   greys (`#202020` window, `#2B2B2B` cards), not blue-tinted.
-- Motion: design-language.md section 10. Nothing moves in answer to a key press. Hover and press states are instant.
+- Motion: design-language.md section 10. Nothing moves in answer to a key press, except a tab in its strip. Hover and press states are instant.
   Honour the system's reduced-motion setting.
 - Fonts: "Segoe UI Variable" then "Segoe UI"; icons "Segoe Fluent Icons" then "Segoe MDL2 Assets". No font files in
   the binary. Windows 10 gets a solid background where Mica is missing; do not spend more than that on it in v1.

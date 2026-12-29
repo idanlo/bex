@@ -21,7 +21,7 @@ Token names here are the names in [`mockups/tokens.css`](mockups/tokens.css) wit
 4. Never fake content. Show rows when they exist and nothing before that. No skeletons.
 5. Space is information. Drives, folders and the Storage tab always say how much room is used.
 6. Accent color means selected, focused or in progress. Nothing else is blue.
-7. Motion explains where something came from. If the keyboard asked for it, it doesn't move.
+7. Motion explains where something came from. If the keyboard asked for it, it doesn't move. Opening and closing a tab is the one exception.
 8. One loud screen: the treemap. Everything else stays quiet so that it can be.
 
 ## 2. File Explorer's metrics, and where Bex departs
@@ -714,6 +714,8 @@ What is done tens of times a day moves barely or not at all. An animation never 
 | Treemap, back up | The reverse | `bex-duration-drill-out` 140 ms | `bex-ease-in-out` | Same, faster |
 | Card of the first start, only when it comes after the first frame | Opacity 0 to 1, in place. The list has its new height at once | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving. Usually it is in the first frame, and nothing moves |
 | Tab dragged past another | The other tab slides to its new place | `bex-duration-move` 120 ms | `bex-ease-in-out` | Shows which tab made room |
+| Tab opened, with the mouse or a key | Only the strip: the tab grows to its width from 0 and the others make room, while it fades in and comes up 12 px from the edge. With room to spare it gets 5% too wide and comes back. Down the side it grows in height and comes in 16 px from the left | `bex-duration-tab-in` 180 ms | `bex-ease-pop` | The owner asked for it (29 Dec 2026): a little fun, and it shows where the new tab went. Its content is there on the next frame and takes keys |
+| Tab closed, with the mouse or a key | Only the strip: a picture of the tab shrinks and fades the way it came, and the others move up. Tabs that get wider or narrower do it at the same pace | `bex-duration-tab-out` 120 ms | `bex-ease-out` | Shows which tab went. Its content is gone on the next frame, and the picture takes no click and no drop |
 | Toggle clicked | Knob slides | `bex-duration-move` 120 ms | `bex-ease-out` | Shows state |
 | Progress changes | Meter width follows the real value, blended over 100 ms | continuous | linear | Constant motion has no reason to accelerate |
 | Waiting, unknown length | A third of the bar crosses it every 1,200 ms, starting after 300 ms | loop | linear | Says "still working". Never shown for fast folders |
@@ -726,7 +728,8 @@ What is done tens of times a day moves barely or not at all. An animation never 
 | Going to a folder, back, forward, up, refresh | New content on the next frame it is ready |
 | Selection, focus ring, marquee, keyboard movement | Next frame |
 | Hover and press on anything | Next frame. The fill changes, nothing scales |
-| Switching, opening or closing a tab | Next frame |
+| Switching tabs, and the content of one that opens or closes | Next frame |
+| The tabs that a window opens with, also those of the last time | In the first frame, in their places |
 | Quick Look, palette, address edit, search, rename | Next frame, both ways |
 | Menu, submenu or flyout, opened with the mouse or a key | Complete in its first frame, in its place. It hangs at the pointer or its button, which says well enough where it came from |
 | The same, dismissed by a press elsewhere or a key | Gone in the next frame |
@@ -755,6 +758,7 @@ These are not animations. The pointer passes over many things on its way, and a 
 
 - **No scale, and no motion for menus.** The brief asked for menus that grow from 96% to 100%, and 0.1.5 faded them in over 140 ms with 4 px of travel. Measured there, a menu that a right-click opened showed first after 32 ms and was complete only after 171, and one that a key opened was complete in its first frame. A menu is opened up to a hundred times a day, so the mouse gets what the key had.
 - `bex-ease-out` is close enough to GPUI's `ease_out_quint()`: the largest difference is 1.7% of the travel. `bex-ease-in-out` needs a cubic-bezier function; the GPUI guide has one.
+- `bex-ease-pop` is `cubic-bezier(0.3, 1.4, 0.6, 1)`. Only for tabs that arrive.
 - GPUI has no exit animation. Keep the closing dialog for its 100 ms, but give up its focus and pointer area on the first frame.
 - Each animated frame renders the view that contains it. Put each dialog, tooltip and meter in its own entity.
 - An interrupted animation continues from where it is. A dialog dismissed while it opens fades from the opacity it has reached: `bex_ui::motion::Entrance` remembers it.
