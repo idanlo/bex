@@ -133,7 +133,7 @@ At the end close Bex, and run `Remove-Item $to -Recurse`. If it says that a file
 `three` in the Task Manager and run it again. If Bex offered to open with Win+E, "Not now" was the right answer:
 these copies are gone now.
 
-If IT tries what [the README](../../README.md#getting-it) says about the name server, on one PC: restart that PC, then do steps 39, 42 and 44 again
+If IT tries what [the README](../manual.md#getting-it) says about the name server, on one PC: restart that PC, then do steps 39, 42 and 44 again
 with new names in place of `two` and `three`. Expected: a few seconds each.
 
 **Before you measure with the benchmark kit**: the build from `winver` should be 19045.3448 or higher. Below that, and on
