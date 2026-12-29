@@ -31,6 +31,7 @@ use crate::{
     drag_out::Fetching,
     elsewhere, header, home,
     icons::IconHandle,
+    in_preview::{self, Behind},
     kept::Shelf,
     keys::TypeAhead,
     listing::{Check, Kept, Listing, Opened, Wake, next_wakes},
@@ -187,6 +188,8 @@ pub struct FilesTab {
     pub(crate) right_button: bool,
     /// Where the last context menu opened, in the window.
     pub(crate) menu_at: Point<Pixels>,
+    /// This list is behind an item in the preview, and in no tab strip.
+    pub(crate) behind: Option<Behind>,
     /// For the performance log: what the next frame shows for the first time.
     pub(crate) to_mark: Option<&'static str>,
 }
@@ -283,6 +286,7 @@ impl FilesTab {
             tip: None,
             right_button: false,
             menu_at: Point::default(),
+            behind: None,
             to_mark: None,
         };
         tab.icon = tab.place_icon(cx);
@@ -324,6 +328,9 @@ impl FilesTab {
 
     /// Goes to a place, as a new step of the history. `select` is the item to select there once it is loaded.
     pub fn go(&mut self, location: Location, select: Option<Name>, cx: &mut Context<Self>) {
+        if self.behind.is_some() {
+            return self.go_in_front(location, select, cx);
+        }
         let kept = select.map(Kept::select).unwrap_or_default();
         if location.is_same(self.place()) {
             self.end_search(cx); // something in the folder itself was found
@@ -543,8 +550,11 @@ impl FilesTab {
             places.update(cx, |places, _| places.measure());
             return;
         }
-        let view = folder_view(&location, cx);
-        let options = view_options(&view, None, cx);
+        let view = match &self.behind {
+            Some(_) => in_preview::view(),
+            None => folder_view(&location, cx),
+        };
+        let options = self.options(&view, None, cx);
         let kept = &self.history[self.current].kept;
         let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
         if let Some(mut listing) = self.take_kept(&location, &view, &options, cx) {
@@ -791,7 +801,9 @@ impl FilesTab {
         self.items_arrived(cx);
         self.select_first_result(cx);
         self.edited_item_left(cx);
-        if settled {
+        self.arrived_behind(cx);
+        // What it asks or proposes is about a place that somebody has gone to.
+        if settled && self.behind.is_none() {
             self.seek(cx);
             self.ask_if_locked(cx);
             if empty && !was_finished {
@@ -882,7 +894,9 @@ impl FilesTab {
             listing.fresh = false;
             listing.restore = None;
         }
-        self.look_ahead_soon(cx);
+        if self.behind.is_none() {
+            self.look_ahead_soon(cx);
+        }
         cx.emit(TabEvent::Selection);
         cx.emit(TabEvent::Status);
         cx.notify();
@@ -960,11 +974,20 @@ impl FilesTab {
         }
         if let Some(listing) = &mut self.listing {
             listing.rows.clear();
-            let options = view_options(&listing.view, self.search.as_deref(), cx);
-            listing.dir.set_view(options);
+            if self.behind.is_none() {
+                let options = view_options(&listing.view, self.search.as_deref(), cx);
+                listing.dir.set_view(options);
+            }
         }
         cx.emit(TabEvent::Commands);
         cx.notify();
+    }
+
+    fn options(&self, view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
+        match &self.behind {
+            Some(_) => in_preview::options(),
+            None => view_options(view, search, cx),
+        }
     }
 
     /// How the current folder is shown.
@@ -1208,6 +1231,11 @@ impl TabItem for FilesTab {
     }
 
     fn navigation(&self, cx: &App) -> Navigation {
+        if self.behind.is_some() {
+            let workbench = self.workbench.upgrade();
+            let tab = workbench.and_then(|w| Some(w.read(cx).active_tab()?.navigation(cx)));
+            return tab.unwrap_or_default();
+        }
         Navigation {
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),

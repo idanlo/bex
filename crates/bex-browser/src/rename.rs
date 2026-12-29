@@ -87,6 +87,11 @@ impl Renaming {
         self.busy
     }
 
+    /// The item with the field.
+    pub fn place(&self) -> &Location {
+        &self.item.at
+    }
+
     /// Everything that gets another name, the one with the field first.
     fn all(&self) -> impl Iterator<Item = &Source> {
         std::iter::once(&self.item).chain(&self.others)
@@ -335,6 +340,11 @@ impl FilesTab {
         let field = renaming.field.clone();
         renaming.say(Some(error), cx);
         window.focus(&field.focus_handle(cx), cx);
+    }
+
+    /// Saves the name that is being edited, as a click beside the field does.
+    pub(crate) fn save_typed_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_name(Onward::Stay, window, cx);
     }
 
     fn save_name(&mut self, onward: Onward, window: &mut Window, cx: &mut Context<Self>) {

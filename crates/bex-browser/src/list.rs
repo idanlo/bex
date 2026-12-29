@@ -422,7 +422,7 @@ fn icon(row: &Row, cut: bool) -> AnyElement {
 }
 
 /// The name while it is being typed.
-fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> impl IntoElement {
+pub(crate) fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> impl IntoElement {
     let problem = renaming.problem.clone();
     div()
         .min_w_0()

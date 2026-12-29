@@ -16,8 +16,13 @@ use gpui::{
 
 use crate::{
     AddressResolver, CloseDecision, Command, Destination, NavSection, NewTabEntry, TabKind,
-    TabRequest, Workbench, address::PlainAddresses, addresses::AddressWords, command::Guard,
-    keymap, navigation_pane::NavSectionHandle, tab::ListEntries,
+    TabRequest, Workbench,
+    address::PlainAddresses,
+    addresses::AddressWords,
+    command::Guard,
+    keymap,
+    navigation_pane::NavSectionHandle,
+    tab::{ListEntries, TabHandle},
 };
 
 /// Everything that was registered.
@@ -97,12 +102,16 @@ pub type ViewFactory = Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App) -> A
 pub(crate) type PreviewFactory =
     Rc<dyn Fn(&Entity<Workbench>, &mut Window, &mut App) -> PreviewHandle>;
 
+/// Asks the preview for [`PreviewView::tab`].
+type TabInPreview = dyn Fn(&App) -> Option<Box<dyn TabHandle>>;
+
 /// A [`PreviewView`] without its type.
 #[derive(Clone)]
 pub(crate) struct PreviewHandle {
     pub(crate) view: AnyView,
     pub(crate) focus: FocusHandle,
     pub(crate) name: Rc<dyn Fn(&App) -> SharedString>,
+    pub(crate) tab: Rc<TabInPreview>,
 }
 
 /// What the preview pane shows. Register it with [`register_preview`].
@@ -114,6 +123,14 @@ pub trait PreviewView: Render + Focusable {
     /// What a screen reader calls the pane: "Preview of report.pdf".
     fn name(&self, _cx: &App) -> SharedString {
         "Preview".into()
+    }
+
+    /// What commands are about while the keyboard is in the preview, or in a menu that was opened there: a tab that stands
+    /// behind an item in it, in no tab strip. `None` leaves them to the current tab.
+    ///
+    /// Emit [`crate::WorkbenchEvent::ActiveTabUpdated`] with [`crate::TabEvent::Commands`] when it changes.
+    fn tab(&self, _cx: &App) -> Option<Box<dyn TabHandle>> {
+        None
     }
 }
 
@@ -251,6 +268,7 @@ pub fn register_preview<V: PreviewView>(
     cx.global_mut::<Registry>().preview = Some(Rc::new(move |workbench, window, cx| {
         let view = cx.new(|cx| create(workbench, window, cx));
         let named = view.downgrade();
+        let asked = view.downgrade();
         PreviewHandle {
             focus: view.focus_handle(cx),
             view: view.into(),
@@ -260,6 +278,7 @@ pub fn register_preview<V: PreviewView>(
                     .map(|view| view.read(cx).name(cx))
                     .unwrap_or_default()
             }),
+            tab: Rc::new(move |cx| asked.upgrade()?.read(cx).tab(cx)),
         }
     }));
 }

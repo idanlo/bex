@@ -1,7 +1,8 @@
 //! What is in an archive or a folder.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     sync::{Arc, Weak},
 };
 
@@ -14,12 +15,15 @@ use bex_ui::{
 use bex_workbench::SelectedItem;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, accesskit,
-    canvas, div, prelude::FluentBuilder as _, px, uniform_list,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Role,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
+    accesskit, canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use super::{Stage, card};
+use super::{
+    Stage, card,
+    picked::{Behind, is_named},
+};
 use crate::{
     previews::{Place, Previews},
     words,
@@ -28,12 +32,16 @@ use crate::{
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
 
+/// Around the rows.
+pub(super) const PADDING: Pixels = px(4.);
+
 #[derive(Default)]
 pub(super) struct TreeView {
     pub scroll: UniformListScrollHandle,
-    /// Folders the person opened or closed. The others are as `starts_open` says.
-    changed: HashSet<u32>,
-    rows: Arc<[(u32, TreeNode)]>,
+    /// Folders the person opened or closed, by their [`way`](Self::way). The others are as `starts_open` says. Not by their
+    /// ids: when something in the folder changes the list is made anew, and those are others then.
+    changed: HashMap<u64, bool>,
+    pub rows: Arc<[(u32, TreeNode)]>,
     /// What `rows` was made from: the list, what is in it, and how many folders were changed. `Weak` keeps no archive in
     /// memory, but another one can't get its address: the same file is another list once it has changed.
     made_for: Option<(Weak<dyn TreeDoc>, u64, usize)>,
@@ -42,13 +50,87 @@ pub(super) struct TreeView {
     /// What was clicked last, if it can be opened, and `top` at that time. Not its id, which is another item's once the
     /// list was made anew.
     clicked: Option<(SelectedItem, Option<Location>)>,
-    /// Where the left button went down on a file of an archive, and that file: the start of a drag, if the pointer moves.
+    /// Where the left button went down, and on what: the start of a drag, if the pointer moves.
     pressed: Option<(Point<Pixels>, SelectedItem)>,
     /// The press has become a drag, and its end is no click.
     dragged: bool,
+    /// The row that looks selected: a place, since rows come and go.
+    pub selected: Option<SelectedItem>,
+    /// Which row that is in `rows`. `None` while it has to be looked for.
+    selected_at: Option<Option<usize>>,
+    /// The next frame scrolls to it.
+    pub shows_selected: bool,
+    /// The tab that knows what can be done with it.
+    pub behind: Option<Behind>,
+    /// The right button went down on it.
+    right_button: bool,
+    /// The press that is on its way was on a row, not beside them.
+    on_row: bool,
 }
 
 impl TreeView {
+    pub fn select(&mut self, item: Option<SelectedItem>) {
+        (self.selected, self.selected_at) = (item, None);
+    }
+
+    pub fn selected_row(&self) -> Option<usize> {
+        self.selected_at.flatten()
+    }
+
+    /// Finds the selected item in the rows, after either has changed.
+    fn find_selected(&mut self) {
+        if self.selected_at.is_some() {
+            return;
+        }
+        let found = self.selected.as_ref().and_then(|item| {
+            let name = item.location.file_name()?;
+            let named = |(_, node): &(u32, TreeNode)| is_named(&node.name, name.as_ref());
+            let mut rows = (0..self.rows.len()).filter(|&row| named(&self.rows[row]));
+            rows.find(|&row| {
+                self.item_at(row)
+                    .is_some_and(|at| at.location == item.location)
+            })
+        });
+        self.selected_at = Some(found);
+        if std::mem::take(&mut self.shows_selected)
+            && let Some(row) = found
+        {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub fn can_expand(&self, row: usize) -> bool {
+        (self.rows.get(row)).is_some_and(|(_, node)| node.folder && node.children > 0)
+    }
+
+    pub fn is_open(&self, row: usize) -> bool {
+        let depth = |row: usize| self.rows.get(row).map(|(depth, _)| *depth);
+        depth(row + 1) > depth(row)
+    }
+
+    /// The row of the folder that a row is in.
+    pub fn row_around(&self, row: usize) -> Option<usize> {
+        let depth = self.rows.get(row)?.0;
+        (0..row).rev().find(|&at| self.rows[at].0 < depth)
+    }
+
+    /// Opens or closes a folder.
+    pub fn toggle(&mut self, row: usize) {
+        let (way, is_open) = (self.way(row), self.is_open(row));
+        self.changed.insert(way, !is_open);
+        (self.made_for, self.selected_at) = (None, None);
+    }
+
+    /// Stands for the names that lead to a row.
+    fn way(&self, row: usize) -> u64 {
+        let mut rows = vec![row];
+        while let Some(around) = rows.last().and_then(|&row| self.row_around(row)) {
+            rows.push(around);
+        }
+        let names = rows.into_iter().rev().map(|row| &self.rows[row].1.name);
+        names.fold(0, |way, name| step(way, name))
+    }
+
     /// A click on a row. Returns what is to be opened.
     ///
     /// That is what the first click of the two was on: closing a long folder can move another row under the pointer.
@@ -56,11 +138,8 @@ impl TreeView {
         match count {
             1 => {
                 self.clicked = self.item(id).map(|item| (item, self.top.clone()));
-                if can_expand {
-                    if !self.changed.remove(&id) {
-                        self.changed.insert(id);
-                    }
-                    self.made_for = None;
+                if can_expand && let Some(row) = self.row_of(id) {
+                    self.toggle(row);
                 }
                 None
             }
@@ -72,11 +151,16 @@ impl TreeView {
         }
     }
 
-    /// The left button goes down on a row.
-    fn press(&mut self, id: u32, at: Point<Pixels>) {
+    /// The left button goes down on a row. `can_drag`: also what isn't a file in an archive.
+    fn press(&mut self, id: u32, at: Point<Pixels>, can_drag: bool) {
         self.dragged = false;
         self.pressed = self.item(id).map(|item| (at, item)).filter(|(_, item)| {
-            matches!(item.location, Location::Archive { .. }) && !item.entry.kind.is_container()
+            if matches!(item.location, Location::Archive { .. }) {
+                // A folder would need a report of what is missing from it.
+                !item.entry.kind.is_container()
+            } else {
+                can_drag
+            }
         });
     }
 
@@ -95,9 +179,16 @@ impl TreeView {
 
     /// The item of a row. `None` where its place can't be told for certain.
     fn item(&self, id: u32) -> Option<SelectedItem> {
-        let row = self.rows.iter().position(|(_, node)| node.id == id)?;
+        self.item_at(self.row_of(id)?)
+    }
+
+    fn row_of(&self, id: u32) -> Option<usize> {
+        self.rows.iter().position(|(_, node)| node.id == id)
+    }
+
+    pub fn item_at(&self, row: usize) -> Option<SelectedItem> {
         let mut way = vec![row];
-        let mut depth = self.rows[row].0;
+        let mut depth = self.rows.get(row)?.0;
         for at in (0..row).rev() {
             if self.rows[at].0 < depth {
                 depth = self.rows[at].0;
@@ -168,18 +259,29 @@ fn starts_open(depth: u32, siblings: usize) -> bool {
     depth == 0 && siblings == 1
 }
 
-fn flatten(doc: &dyn TreeDoc, changed: &HashSet<u32>) -> Vec<(u32, TreeNode)> {
+/// The way to an item from the one to the folder it is in.
+fn step(way: u64, name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (way, name).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn flatten(doc: &dyn TreeDoc, changed: &HashMap<u64, bool>) -> Vec<(u32, TreeNode)> {
     let mut rows = Vec::new();
-    let mut open = vec![(0, doc.children(None), 0)];
-    while let Some((depth, nodes, at)) = open.pop() {
+    let mut open = vec![(0, doc.children(None), 0, 0)];
+    while let Some((depth, nodes, at, way)) = open.pop() {
         let Some(node) = nodes.get(at).cloned() else {
             continue;
         };
         let siblings = nodes.len();
-        open.push((depth, nodes, at + 1));
-        let is_open = node.folder && (starts_open(depth, siblings) != changed.contains(&node.id));
-        if is_open && depth < 64 {
-            open.push((depth + 1, doc.children(Some(node.id)), 0));
+        open.push((depth, nodes, at + 1, way));
+        if node.folder && depth < 64 {
+            // Most folders are closed, and nobody has touched any.
+            let way = step(way, &node.name);
+            let is_open = changed.get(&way).copied();
+            if is_open.unwrap_or_else(|| starts_open(depth, siblings)) {
+                open.push((depth + 1, doc.children(Some(node.id)), 0, way));
+            }
         }
         rows.push((depth, node));
     }
@@ -189,7 +291,7 @@ fn flatten(doc: &dyn TreeDoc, changed: &HashSet<u32>) -> Vec<(u32, TreeNode)> {
 pub(super) fn render(
     stage: &mut Stage,
     doc: Arc<dyn TreeDoc>,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
     let summary = doc.summary();
@@ -200,6 +302,7 @@ pub(super) fn render(
     if !stage.tree.made_for.as_ref().is_some_and(is_made) {
         stage.tree.made_for = Some((Arc::downgrade(&doc), count, changed));
         stage.tree.rows = flatten(doc.as_ref(), &stage.tree.changed).into();
+        stage.tree.selected_at = None;
     }
     let previews = stage.previews.read(cx);
     // Not what is selected: until that is loaded, the list is still the one before.
@@ -211,6 +314,10 @@ pub(super) fn render(
             item.location.enter_archive()
         }
     });
+    stage.tree.find_selected();
+    let is_active = stage
+        .picked_focus(cx)
+        .is_some_and(|focus| focus.contains_focused(window, cx) && window.is_window_active());
     let rows = stage.tree.rows.clone();
     let this = cx.entity().downgrade();
     let list = uniform_list(stage.id("tree"), rows.len(), move |range, window, cx| {
@@ -220,13 +327,22 @@ pub(super) fn render(
         this.update(cx, |stage, cx| {
             range
                 .filter_map(|at| rows.get(at).map(|(depth, node)| (at, *depth, node.clone())))
-                .map(|(at, depth, node)| row(stage, at, depth, node, window, cx))
+                .map(|(at, depth, node)| row(stage, at, depth, node, is_active, window, cx))
                 .collect()
         })
     })
     .track_scroll(&stage.tree.scroll)
     .size_full()
-    .p(px(4.));
+    .p(PADDING)
+    // The rows have heard of a press before.
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|stage, _: &MouseDownEvent, window, cx| {
+            if !std::mem::take(&mut stage.tree.on_row) {
+                stage.press_beside(window, cx);
+            }
+        }),
+    );
     // Quick Look says it at its bottom.
     let total = (stage.place == Place::Pane).then(|| {
         let theme = cx.theme();
@@ -242,10 +358,14 @@ pub(super) fn render(
             .child(total.clone())
             .control(stage.id("total"), Role::Label, total)
     });
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
+    let tree =
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .control(stage.id("entries"), Role::List, "Contents");
+    stage
+        .with_keys(tree, cx)
         .children(total)
         .child(
             div()
@@ -264,10 +384,26 @@ fn row(
     at: usize,
     depth: u32,
     node: TreeNode,
+    is_active: bool,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
+    let editor = stage.name_editor(at, cx);
     let theme = cx.theme();
+    let colors = theme.colors;
+    let selected = stage.tree.selected_row() == Some(at);
+    // As in the list.
+    let (fill, hover) = match (selected, is_active) {
+        (false, _) => (None, colors.subtle_fill_color_secondary),
+        (true, true) => (
+            Some(colors.bex_selection_fill),
+            colors.bex_selection_fill_hover,
+        ),
+        (true, false) => {
+            let fill = colors.bex_selection_fill_inactive;
+            (Some(fill), fill)
+        }
+    };
     let siblings_open = stage
         .tree
         .rows
@@ -306,12 +442,10 @@ fn row(
             )
         }))
         .child(icon)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(node.name.to_string()).shorten(Shorten::Middle)),
-        )
+        .child(div().flex_1().min_w_0().map(|name| match editor {
+            Some(editor) => name.flex().child(editor),
+            None => name.child(Label::new(node.name.to_string()).shorten(Shorten::Middle)),
+        }))
         .children(size.map(|size| {
             div()
                 .flex_none()
@@ -320,11 +454,40 @@ fn row(
                 .child(size)
         }))
         .control(stage.id(&format!("entry:{at}")), Role::ListItem, name)
-        .hover(|style| style.bg(theme.colors.subtle_fill_color_secondary))
+        .aria_selected(selected)
+        .when(selected, |row| row.aria_active_descendant())
+        .when_some(fill, |row, fill| row.bg(fill))
+        .hover(move |style| style.bg(hover))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |stage, event: &MouseDownEvent, _, _| {
-                stage.tree.press(id, event.position);
+            cx.listener(move |stage, event: &MouseDownEvent, window, cx| {
+                stage.tree.on_row = true;
+                // What is around the row would give the keyboard to the tab of the row before.
+                window.prevent_default();
+                stage.tree.press(id, event.position, stage.picks(cx));
+                if let Some(item) = stage.tree.item(id) {
+                    stage.pick(item, window, cx);
+                }
+            }),
+        )
+        // The right button selects when it goes down. The menu opens when it comes up.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |stage, _: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                if let Some(item) = stage.tree.item(id) {
+                    stage.pick(item, window, cx);
+                    stage.tree.right_button = true;
+                }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Right,
+            cx.listener(|stage, event: &MouseUpEvent, window, cx| {
+                if std::mem::take(&mut stage.tree.right_button) {
+                    let extended = event.modifiers.shift;
+                    stage.show_menu(event.position, false, extended, window, cx);
+                }
             }),
         )
         .on_click(cx.listener(move |stage, event: &ClickEvent, _, cx| {
@@ -347,9 +510,17 @@ fn row(
         .into_any_element()
 }
 
-fn moved(stage: &mut Stage, event: &MouseMoveEvent, cx: &mut Context<Stage>) {
+fn moved(stage: &mut Stage, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Stage>) {
     let is_down = event.pressed_button == Some(MouseButton::Left);
-    if let Some(item) = stage.tree.moved(event.position, is_down) {
+    let from = stage.tree.pressed.as_ref().map(|(from, _)| *from);
+    if let (Some(item), Some(from)) = (stage.tree.moved(event.position, is_down), from) {
+        if !matches!(item.location, Location::Archive { .. }) {
+            if !stage.drag_picked(&item, window, cx) {
+                // Its folder is still being read. The next move tries again.
+                (stage.tree.pressed, stage.tree.dragged) = (Some((from, item)), false);
+            }
+            return cx.notify();
+        }
         stage
             .previews
             .update(cx, |previews, cx| previews.drag(item, cx));
@@ -362,9 +533,11 @@ fn moved(stage: &mut Stage, event: &MouseMoveEvent, cx: &mut Context<Stage>) {
 fn follow(cx: &Context<Stage>) -> impl IntoElement + use<> {
     let stage = cx.weak_entity();
     let listen = move |_, (), window: &mut Window, _: &mut App| {
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
-                stage.update(cx, |stage, cx| moved(stage, event, cx)).ok();
+                stage
+                    .update(cx, |stage, cx| moved(stage, event, window, cx))
+                    .ok();
             }
         });
     };
@@ -491,7 +664,7 @@ mod tests {
         let mut view = view(zip, &ROWS);
         let spot = |x: f32| gpui::point(px(x), px(10.));
         view.click(4, false, 1);
-        view.press(4, spot(10.));
+        view.press(4, spot(10.), false);
         assert!(
             view.moved(spot(13.), true).is_none(),
             "a hand that trembles"
@@ -505,34 +678,37 @@ mod tests {
         assert!(view.moved(spot(40.), true).is_none(), "once");
 
         // The next press is a new one. Its button came up outside.
-        view.press(6, spot(10.));
+        view.press(6, spot(10.), false);
         assert!(!view.dragged);
         assert!(view.moved(spot(40.), false).is_none());
         assert!(view.moved(spot(80.), true).is_none() && !view.dragged);
 
-        view.press(1, spot(10.));
+        view.press(1, spot(10.), false);
         assert!(view.moved(spot(40.), true).is_none(), "a folder");
         view.top = None;
-        view.press(6, spot(10.));
+        view.press(6, spot(10.), false);
         assert!(view.moved(spot(40.), true).is_none(), "nobody knows which");
         view.top = Some(at(r"C:\work"));
-        view.press(6, spot(10.));
+        view.press(6, spot(10.), false);
         assert!(view.moved(spot(40.), true).is_none(), "not in an archive");
+        view.press(1, spot(10.), true);
+        let folder = view.moved(spot(40.), true).unwrap();
+        assert_eq!(folder.location, at(r"C:\work\a\b"));
     }
 
     #[test]
     fn one_click_expands_and_two_open() {
         let mut view = view(at(r"C:\work"), &ROWS);
         assert!(view.click(0, true, 1).is_none());
-        assert!(view.changed.contains(&0));
+        assert_eq!(view.changed.get(&view.way(0)), Some(&false));
         // Another row came under the pointer.
         let opened = view.click(5, true, 2).unwrap();
         assert_eq!(opened.location, at(r"C:\work\a"));
-        assert!(view.changed.contains(&0) && !view.changed.contains(&5));
+        assert_eq!(view.changed.len(), 1);
         assert!(view.click(5, true, 3).is_none());
 
         assert!(view.click(6, false, 1).is_none());
-        assert!(!view.changed.contains(&6));
+        assert_eq!(view.changed.len(), 1);
         assert_eq!(
             view.click(6, false, 2).unwrap().location,
             at(r"C:\work\top_1.txt")
@@ -556,5 +732,39 @@ mod tests {
         view.click(6, false, 1);
         view.top = Some(at(r"C:\other"));
         assert!(view.click(6, false, 2).is_none());
+    }
+
+    #[test]
+    fn the_selected_row_is_found_again() {
+        let mut view = view(at(r"C:\work"), &ROWS);
+        view.select(view.item(4));
+        view.find_selected();
+        assert_eq!(view.selected_row(), Some(4));
+        // Something above it was deleted, and all ids are others.
+        let mut rows = view.rows.to_vec();
+        rows.remove(2);
+        for (id, (_, node)) in rows.iter_mut().enumerate() {
+            node.id = 90 - id as u32;
+        }
+        (view.rows, view.selected_at) = (rows.into(), None);
+        view.find_selected();
+        assert_eq!(view.selected_row(), Some(3));
+        // The same name in another folder is another file.
+        let mut other = view.selected.clone().unwrap();
+        other.location = at(r"C:\work\a\b\דוח שנתי.txt");
+        view.select(Some(other));
+        view.find_selected();
+        assert_eq!(view.selected_row(), None);
+    }
+
+    #[test]
+    fn rows_know_what_is_around_them() {
+        let view = view(at(r"C:\work"), &ROWS);
+        assert_eq!(view.row_around(4), Some(3));
+        assert_eq!(view.row_around(3), Some(0));
+        assert_eq!(view.row_around(5), None);
+        assert!(view.is_open(0) && view.is_open(3));
+        assert!(!view.is_open(4) && !view.is_open(6));
+        assert_ne!(view.way(1), view.way(3));
     }
 }
