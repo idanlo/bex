@@ -186,6 +186,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   first frame of each `.pptx`. Seen in a recording of every frame, made for the launch video; not looked for in the code.
   In decks with more than one slide the second slide was white for about one frame as well.
 
+- **`bex-platform`, "Open Bex with Win+E" does nothing on Windows 11 from build 26200 on** (25H2 and the 26H2 previews; the
+  owner's PC, build 26300.10251, on 29 Dec 2026, with 0.1.8): the two values are written, the switch shows on, and Win+E opens
+  File Explorer all the same. Windows starts File Explorer for Win+E there without reading the key; Files, Directory Opus,
+  rustyfiles and Atlas report the same (from their issue pages, no word from Microsoft). On 24H2 (26100.4349, lane 5) the same
+  0.1.8 takes Win+E by `--win-e=on`, by the switch and after `BexSetup.exe`. The others now catch the key with a keyboard
+  hook in a process that stays running; not built, and not decided. The switch and its sentence still promise Win+E there.
+
 Whoever finds another one writes it here.
 
 ## Commands
