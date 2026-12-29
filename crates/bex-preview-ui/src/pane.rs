@@ -6,7 +6,9 @@ use bex_ui::{
     ActiveTheme as _, ControlExt as _, IconButton, IconName, Label, Shorten, Theme,
     TooltipPlacement, TypeExt as _, metrics,
 };
-use bex_workbench::{AppSettings, Pane, PreviewView, ShellLayout, Workbench};
+use bex_workbench::{
+    AppSettings, Pane, PreviewView, ShellLayout, TabEvent, Workbench, WorkbenchEvent,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
@@ -36,7 +38,7 @@ pub(crate) struct PreviewPane {
     last: (Kind, Vec<Row>, Option<Location>),
     /// How many lines there is room for below the content.
     lines: usize,
-    _follow: [Subscription; 5],
+    _follow: [Subscription; 6],
 }
 
 type Row = (SharedString, SharedString);
@@ -53,6 +55,12 @@ impl PreviewPane {
             // Switched off, or no room: the workbench says it by not drawing the pane any more.
             cx.observe_global_in::<ShellLayout>(window, Self::look),
             cx.observe_window_bounds(window, Self::look),
+            // Beside a terminal there is never a place for it. Whatever of the above came meanwhile was about that tab.
+            cx.subscribe_in(workbench, window, |this, _, event, window, cx| {
+                if !matches!(event, WorkbenchEvent::ActiveTabUpdated(TabEvent::Selection)) {
+                    this.look(window, cx);
+                }
+            }),
         ];
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         let mut this = Self {
@@ -465,7 +473,14 @@ fn focus_edge(focus: &FocusHandle, theme: &Theme, window: &Window) -> impl IntoE
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{TestAppContext, VisualTestContext, size};
+    use bex_ui::IconSource;
+    use bex_workbench::{
+        SelectedItem, TabItem, TabKind, TabRequest, TabSelection, WindowRequest, open_window,
+        register_tab_kind,
+    };
+    use gpui::{
+        EventEmitter, TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, size,
+    };
 
     use super::*;
 
@@ -521,6 +536,123 @@ mod tests {
         assert_eq!(look(true, 4), (336., 632., px(656. - 112.)));
         // Switched off, the picture has all of its box.
         assert_eq!(look(false, 4), (336., 632., px(656.)));
+    }
+
+    /// A tab with one file selected, or one that the pane has no place beside, as a terminal is.
+    struct Tab {
+        file: Option<SelectedItem>,
+        focus: FocusHandle,
+    }
+
+    impl EventEmitter<TabEvent> for Tab {}
+
+    impl Focusable for Tab {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    impl TabItem for Tab {
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+
+        fn title(&self, _: &App) -> SharedString {
+            "Tab".into()
+        }
+
+        fn icon(&self, _: &App) -> IconSource {
+            IconName::Folder.into()
+        }
+
+        fn has_preview_pane(&self) -> bool {
+            self.file.is_some()
+        }
+
+        fn selection(&self, _: &App) -> TabSelection {
+            let items: Vec<_> = self.file.clone().into_iter().collect();
+            TabSelection::new(self.file.clone(), true, items.len(), move || items.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_window_that_changes_while_a_terminal_is_in_front_does_not_stop_the_pane(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, "one").unwrap();
+        let file = SelectedItem {
+            location: Location::Local(bex_core::path::LocalPath::from_path(&path).unwrap()),
+            entry: Entry::file("a.txt", 3),
+        };
+        cx.update(|cx| {
+            Theme::init(bex_ui::ThemeChoice::Light, cx);
+            bex_workbench::init(cx);
+            let environment = crate::Environment {
+                backends: bex_core::Backends::new(),
+                services: bex_platform::Services::fallback(),
+            };
+            crate::init(environment, cx);
+            register_tab_kind(
+                TabKind::new("test", 0, move |request, _, _, cx| {
+                    let file = request.state.is_none().then(|| file.clone());
+                    Ok(cx.new(|cx| Tab {
+                        file,
+                        focus: cx.focus_handle(),
+                    }))
+                }),
+                cx,
+            );
+            ShellLayout::update(cx, |layout| layout.preview = true);
+        });
+        let request = WindowRequest {
+            tabs: vec![
+                TabRequest::new("test"),
+                TabRequest::with_state("test", true.into()),
+            ],
+            ..Default::default()
+        };
+        let opening = cx.update(|cx| open_window(request, cx));
+        cx.run_until_parked();
+        let window = cx.foreground_executor().block_on(opening).unwrap();
+        let workbench = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let go = |tab, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                workbench.update(cx, |workbench, cx| workbench.activate_tab(tab, window, cx));
+            });
+            draw(cx);
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let previews = Previews::of_window(window, cx).unwrap();
+                let previews = previews.read(cx);
+                let item = previews.view().item;
+                item.map(|item| item.entry.name.display().into_owned())
+            })
+        };
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        draw(&mut cx);
+        assert_eq!(shown(&mut cx).as_deref(), Some("a.txt"));
+        go(1, &mut cx);
+        assert_eq!(shown(&mut cx), None);
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        draw(&mut cx);
+        go(0, &mut cx);
+        assert_eq!(shown(&mut cx).as_deref(), Some("a.txt"));
     }
 
     #[test]
