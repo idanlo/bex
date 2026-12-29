@@ -467,7 +467,7 @@ The full list is in [the UX spec, section 2](design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.8, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.9, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -501,6 +501,12 @@ These can cost you a file or a change:
 
 These are only in the way:
 
+- **Win+E on the newest Windows 11.** From build 26200 on (25H2 and the 26H2 previews) Windows opens File Explorer for
+  Win+E whatever "Open Bex with Win+E" says; other file managers report the same. The switch still shows on. On
+  Windows 10 and on Windows 11 24H2 it works.
+- **Rows of a folder in the preview pane** take one selection at a time, files can't be dropped onto them, and Space
+  does not open Quick Look for them.
+- **Tabs that open or close very quickly on a full tab strip** can shift sideways by a few pixels for a moment.
 - **Paste as a file:** cells copied in Excel will probably become a picture, because Excel offers both and Bex takes the
   picture. We did not try Excel, a browser or Paint. Old kinds of pictures with fewer than 24 bits a pixel are refused
   ("The picture on the clipboard can't be read."), and so is more than 256 MB on the clipboard.
@@ -653,7 +659,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.8 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.9 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
