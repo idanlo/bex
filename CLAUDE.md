@@ -189,6 +189,14 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   0.1.8 takes Win+E by `--win-e=on`, by the switch and after `BexSetup.exe`. The others now catch the key with a keyboard
   hook in a process that stays running; not built, and not decided. The switch and its sentence still promise Win+E there.
 
+- **`bex-platform`, the watcher of a folder on a server that doesn't answer may hold up the window** (read in the code on 29 Dec
+  2026, not tried): `Control::cancel` in `win/watcher.rs` holds the lock `orders` while it calls `CancelSynchronousIo`, and
+  `Watcher::check` takes that lock. On a share whose answers were held back, that call itself came back only after 60 s, for a
+  thread in `GetFileInformationByHandle` (measured in lane 5: `cancel.ps1` in `~/.cache/bex/out/preview-stuck-kit`).
+- **`bex-preview`: after a file on a server that doesn't answer, the next file elsewhere can take up to 2 s to show**, which is
+  how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
+  open: only two threads close files, and closing waits for the server too.
+
 Whoever finds another one writes it here.
 
 ## Commands
