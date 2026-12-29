@@ -363,6 +363,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 - **New:** `+` or Ctrl+T opens what Settings says, Home at first, at the end of the strip. A new tab made from a link or folder opens right after the current one. The chevron offers "New folder tab", then each terminal: "PowerShell", "Command Prompt", "Ubuntu", then "Storage" and each S3 location.
 - **Close:** the button, Ctrl+W or middle-click. The tab to the right becomes active, or the left one at the end. While the pointer stays in the strip, tab widths don't change after a close, so that the next close button is under the pointer.
+- **Motion:** a tab that opens or closes grows into the strip or shrinks out of it, see the [design language](design-language.md#10-motion). Its content doesn't wait for that. The tabs that a window opens with are there at once.
 - **Reorder:** drag along the strip. Releasing outside puts it back. Dragging to another window: later.
 - **Overflow:** tabs shrink to 100 px, then the strip scrolls with the wheel, with a 24 px arrow at each end. The active tab is always scrolled into view.
 - **Reopen:** the last 20 closed tabs, with history, selection and scroll position. A terminal reopens as a new session in the same folder.

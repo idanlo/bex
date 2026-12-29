@@ -1,8 +1,8 @@
 //! Durations, easing curves and the entrance animations of `docs/design/design-language.md` section 10.
 //!
 //! Four rules decide everything here. Nothing moves that is done all day: a menu, a submenu and a flyout that was asked
-//! for are complete in their first frame. Nothing moves in answer to a key press. Hover and press change on the next
-//! frame. Leaving is faster than arriving.
+//! for are complete in their first frame. Nothing moves in answer to a key press, except a tab that opens or closes.
+//! Hover and press change on the next frame. Leaving is faster than arriving.
 //!
 //! Animations made with this module stop by themselves, so an idle window draws nothing, and they finish at
 //! once when Windows has "Animation effects" turned off ([`crate::Theme::set_system`]).
@@ -26,6 +26,10 @@ pub const DURATION_DRILL: Duration = Duration::from_millis(180);
 pub const DURATION_DRILL_OUT: Duration = Duration::from_millis(140);
 /// A tab that makes room, a toggle's knob.
 pub const DURATION_MOVE: Duration = Duration::from_millis(120);
+/// A new tab grows into the strip.
+pub const DURATION_TAB_IN: Duration = Duration::from_millis(180);
+/// A closed tab shrinks out of it, and the others move up.
+pub const DURATION_TAB_OUT: Duration = Duration::from_millis(120);
 
 /// How long the pointer is on a control before its tooltip appears. As long as Windows itself waits until it says that a
 /// pointer rests (`SPI_GETMOUSEHOVERTIME`), and several times what crossing a button takes.
@@ -76,6 +80,11 @@ pub fn ease_out(t: f32) -> f32 {
 /// `bex-ease-in-out`: for things that move from one place on the screen to another.
 pub fn ease_in_out(t: f32) -> f32 {
     cubic_bezier(0.77, 0., 0.175, 1.)(t)
+}
+
+/// `bex-ease-pop`: for a tab that arrives. It goes 5% too far and comes back.
+pub fn ease_pop(t: f32) -> f32 {
+    cubic_bezier(0.3, 1.4, 0.6, 1.)(t)
 }
 
 /// Where an overlay comes from. It starts a few pixels towards that side and moves into place.
@@ -331,6 +340,8 @@ mod tests {
             ("drill", DURATION_DRILL),
             ("drill-out", DURATION_DRILL_OUT),
             ("move", DURATION_MOVE),
+            ("tab-in", DURATION_TAB_IN),
+            ("tab-out", DURATION_TAB_OUT),
             ("tooltip-delay", TOOLTIP_DELAY),
             ("submenu-rest", SUBMENU_REST),
             ("submenu-hold", SUBMENU_HOLD),
@@ -354,6 +365,8 @@ mod tests {
             DURATION_DRILL,
             DURATION_DRILL_OUT,
             DURATION_MOVE,
+            DURATION_TAB_IN,
+            DURATION_TAB_OUT,
             SUBMENU_REST,
             SUBMENU_HOLD,
             SUBMENU_NOTE,
@@ -361,8 +374,17 @@ mod tests {
             assert!(duration <= MOST, "{duration:?}");
         }
         assert!(DURATION_DIALOG_OUT < DURATION_DIALOG_IN && DURATION_DRILL_OUT < DURATION_DRILL);
+        assert!(DURATION_TAB_OUT < DURATION_TAB_IN);
         assert!(SUBMENU_REST < SUBMENU_HOLD);
         assert!(DURATION_TOOLTIP_IN < TOOLTIP_DELAY && TOOLTIP_DELAY < TOOLTIP_SKIP_WINDOW);
+    }
+
+    #[test]
+    fn a_pop_goes_a_little_too_far_and_comes_back() {
+        assert_eq!((ease_pop(0.), ease_pop(1.)), (0., 1.));
+        let most = (0..=200).map(|step| ease_pop(step as f32 / 200.));
+        let most = most.fold(0., f32::max);
+        assert!((1.04..1.06).contains(&most), "{most}");
     }
 
     #[test]

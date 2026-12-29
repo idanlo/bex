@@ -2602,6 +2602,168 @@ fn a_tab_is_dragged_to_another_place(cx: &mut TestAppContext) {
         .simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
 }
 
+// Tabs that come and go
+
+impl Fixture {
+    /// Presses keys and draws the first frame after them. `frame` draws the next ones.
+    fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /// Lets 16 ms pass and draws a frame, if the window asked for one.
+    fn frame(&mut self) -> bool {
+        self.cx
+            .scheduler()
+            .advance_clock(std::time::Duration::from_millis(16));
+        let drawn = self.cx.platform_window().simulate_scheduled_frame();
+        self.cx.run_until_parked();
+        drawn
+    }
+
+    fn bounds(&mut self, id: &'static str) -> gpui::Bounds<Pixels> {
+        self.cx.debug_bounds(id).expect(id)
+    }
+
+    fn tabs_move(&mut self) -> bool {
+        self.workbench.read_with(&self.cx, |workbench, cx| {
+            workbench.parts().0.read(cx).is_moving()
+        })
+    }
+}
+
+#[gpui::test]
+fn a_new_tab_grows_and_its_content_does_not_wait(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    assert!(!fixture.tabs_move());
+    let full = fixture.bounds("tabs.tab:1").size.width;
+    let end = fixture.bounds("tabs.tab:2").right();
+    fixture.press("ctrl-t");
+    assert_eq!(fixture.active(), 2);
+    assert_eq!(fixture.pane(), Some(Pane::Content), "it takes keys at once");
+    assert!(fixture.tabs_move());
+    let first = fixture.bounds("tabs.tab:3").size.width;
+    assert!(first > px(0.) && first < full * 0.5, "{first:?}");
+    let button = fixture.bounds("tabs.new").left();
+    let mut widest = first;
+    for _ in 0..14 {
+        fixture.frame();
+        widest = widest.max(fixture.bounds("tabs.tab:3").size.width);
+        assert_eq!(fixture.bounds("tabs.tab:3").left(), end);
+    }
+    assert!(!fixture.tabs_move());
+    assert!(widest > full && widest < full * 1.06, "{widest:?}");
+    assert_eq!(fixture.bounds("tabs.tab:3").size.width, full);
+    assert!(fixture.bounds("tabs.new").left() > button);
+}
+
+#[gpui::test]
+fn the_others_move_up_when_a_tab_closes(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c"], cx);
+    let places = ["tabs.tab:1", "tabs.tab:2"].map(|id| fixture.bounds(id));
+    fixture.press("ctrl-w");
+    assert_eq!(fixture.titles(), ["b", "c"]);
+    let mut last = fixture.bounds("tabs.tab:1").left();
+    assert!(last > places[0].left() && last < places[1].left());
+    // What is left of the closed one is only a picture: pressing it does nothing.
+    let picture = point(places[0].left() + px(4.), places[0].center().y);
+    fixture
+        .cx
+        .simulate_mouse_down(picture, MouseButton::Middle, Modifiers::none());
+    fixture
+        .cx
+        .simulate_mouse_up(picture, MouseButton::Middle, Modifiers::none());
+    assert_eq!(fixture.titles(), ["b", "c"]);
+    for _ in 0..9 {
+        fixture.frame();
+        let left = fixture.bounds("tabs.tab:1").left();
+        assert!(left <= last);
+        last = left;
+    }
+    assert!(!fixture.tabs_move());
+    assert_eq!(fixture.bounds("tabs.tab:1"), places[0]);
+    assert_eq!(fixture.bounds("tabs.tab:2"), places[1]);
+}
+
+#[gpui::test]
+fn tabs_down_the_side_come_and_go_too(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b", "c"], cx);
+    fixture.keys("ctrl-shift-,");
+    let places = ["tabs.tab:1", "tabs.tab:2", "tabs.tab:3"].map(|id| fixture.bounds(id));
+    let step = places[1].top() - places[0].top();
+    fixture.press("ctrl-t");
+    assert!(fixture.tabs_move());
+    assert_eq!(fixture.bounds("tabs.tab:3"), places[2]);
+    assert!(fixture.bounds("tabs.tab:4").left() < places[0].left());
+    fixture.settle();
+    let mut fourth = places[2];
+    fourth.origin.y += step;
+    assert_eq!(fixture.bounds("tabs.tab:4"), fourth);
+    fixture.keys("ctrl-1");
+    fixture.press("ctrl-w");
+    let top = fixture.bounds("tabs.tab:1").top();
+    assert!(top > places[0].top() && top < places[1].top(), "{top:?}");
+    fixture.settle();
+    assert_eq!(fixture.bounds("tabs.tab:1"), places[0]);
+    assert_eq!(fixture.bounds("tabs.tab:3"), places[2]);
+}
+
+#[gpui::test]
+fn many_tabs_open_and_close_faster_than_they_move(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a"], cx);
+    for _ in 0..30 {
+        fixture.press("ctrl-t");
+        fixture.frame();
+        // The one in front is never out of sight, however far it has come.
+        let count = fixture.titles().len();
+        let id: &'static str = format!("tabs.tab:{count}").leak();
+        let (tab, strip) = (fixture.bounds(id), fixture.bounds("tabs.new"));
+        assert!(tab.right() <= strip.left() + px(0.5), "{count}: {tab:?}");
+    }
+    fixture.settle();
+    assert_eq!(fixture.titles().len(), 31);
+    assert_eq!(fixture.bounds("tabs.tab:31").size.width, px(100.));
+    for left in (4..31).rev() {
+        fixture.press("ctrl-w");
+        fixture.frame();
+        assert_eq!(fixture.titles().len(), left);
+        let going = fixture.workbench.read_with(&fixture.cx, |workbench, cx| {
+            workbench.parts().0.read(cx).pictures()
+        });
+        assert!(going <= 8, "{going} pictures of closed tabs");
+    }
+    fixture.act(|workbench, window, cx| {
+        let ids = workbench.tabs().skip(1).map(|tab| tab.entity_id());
+        workbench.close_tabs(ids.collect(), window, cx);
+    });
+    assert!(!fixture.tabs_move());
+    assert_eq!(fixture.bounds("tabs.tab:1").left(), px(8.));
+    assert_eq!(fixture.bounds("tabs.tab:1").size.width, px(208.));
+    // Opened and closed again before it was there.
+    fixture.press("ctrl-t ctrl-w ctrl-t");
+    fixture.frame();
+    fixture.press("ctrl-w");
+    fixture.settle();
+    assert_eq!(fixture.titles(), ["a"]);
+    assert_eq!(fixture.bounds("tabs.new").left(), px(8. + 208. + 4.));
+    fixture.wait(std::time::Duration::from_secs(20));
+    assert!(!fixture.cx.platform_window().frame_scheduled());
+}
+
+#[gpui::test]
+fn tabs_do_not_move_without_animations(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(&["a", "b"], cx);
+    let (first, second) = (fixture.bounds("tabs.tab:1"), fixture.bounds("tabs.tab:2"));
+    fixture.cx.update(|_, cx| cx.set_reduce_motion(true));
+    fixture.press("ctrl-t");
+    assert!(!fixture.tabs_move());
+    assert_eq!(fixture.bounds("tabs.tab:3").size, first.size);
+    fixture.press("ctrl-1 ctrl-w");
+    assert!(!fixture.tabs_move());
+    assert_eq!(fixture.bounds("tabs.tab:1"), first);
+    assert_eq!(fixture.bounds("tabs.tab:2"), second);
+}
+
 /// A quick hand is faster than the next frame, above all when the press shows a tab for the first time.
 #[gpui::test]
 fn a_tab_is_dragged_within_one_frame(cx: &mut TestAppContext) {
