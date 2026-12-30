@@ -232,8 +232,18 @@ pub fn name_lines(
     // Where letters begin in what is left of the name.
     let rest = &name[start..];
     let places: Vec<_> = rest.char_indices().map(|(at, _)| at).collect();
+    // The extension, with its dot, stays whole where there is room for a bit of the name as well.
+    let extension = rest.rfind('.').map_or(0, |dot| rest[dot..].chars().count());
+    let extension = if extension <= LONGEST_EXTENSION {
+        extension
+    } else {
+        0
+    };
     let shortened = |kept: usize| {
-        let tail = kept / 3;
+        let tail = match kept > extension {
+            true => extension.max(kept / 3),
+            false => kept / 3,
+        };
         let (head, tail) = (places[kept - tail], places.len() - tail);
         let tail = places.get(tail).copied().unwrap_or(rest.len());
         let letters = format!(
@@ -264,6 +274,9 @@ pub fn name_lines(
     lines.extend(shortened(fits.min(places.len() - 1)));
     (lines, true)
 }
+
+/// What follows a dot after more letters than this, the dot included, is hardly an extension.
+const LONGEST_EXTENSION: usize = 6;
 
 /// More letters than any line of a name has room for.
 const MOST_LETTERS: usize = 400;
@@ -710,6 +723,10 @@ mod tests {
                     assert!(last.contains('\u{2026}'), "{all:?}");
                     let (_, end) = last.rsplit_once('\u{2026}').expect("its end");
                     assert!(name.ends_with(end), "{all:?}");
+                    if width > px(60.) {
+                        let extension = name.rsplit('.').next().unwrap_or_default();
+                        assert!(end.ends_with(&format!(".{extension}")), "{all:?}");
+                    }
                 } else {
                     let squeezed = |text: &str| text.replace([' ', '\n'], "");
                     assert_eq!(squeezed(&all.concat()), squeezed(name));
