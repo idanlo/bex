@@ -467,7 +467,7 @@ The full list is in [the UX spec, section 2](design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.9, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.10, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -507,6 +507,9 @@ These are only in the way:
 - **Rows of a folder in the preview pane** take one selection at a time, files can't be dropped onto them, and Space
   does not open Quick Look for them.
 - **Tabs that open or close very quickly on a full tab strip** can shift sideways by a few pixels for a moment.
+- **Icon views** (new in 0.1.10) show thumbnails only where Windows has them: on a PC without Office or a PDF reader, such
+  files show the icon of their type. In S3 and inside archives there are icons only. Search results shown as icons don't
+  say which folder a file is in. Tried on a PC's own disk; not on a real file server, and not with more than 100,000 files.
 - **Paste as a file:** cells copied in Excel will probably become a picture, because Excel offers both and Bex takes the
   picture. We did not try Excel, a browser or Paint. Old kinds of pictures with fewer than 24 bits a pixel are refused
   ("The picture on the clipboard can't be read."), and so is more than 256 MB on the clipboard.
@@ -647,7 +650,8 @@ These are only in the way:
 
 Bex is young. These parts do not exist yet:
 
-- **Large icons, thumbnails, grouping and the sizes of folders.** The list has one form, with columns.
+- **Grouping, the sizes of folders, and the views Small icons, List and Tiles.** The list has columns (Details) or icons
+  with thumbnails, from 48 to 256 pixels: Ctrl and the mouse wheel changes between them, as does the View menu.
 - **Sound and video** in previews; animated pictures stand still. The old formats `.doc` and `.ppt`, and Office files
   with a password, have no preview.
 - **Office files exactly as Office shows them.** Bex draws Word, Excel and PowerPoint files itself, without Office:
@@ -659,7 +663,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.9 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.10 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
