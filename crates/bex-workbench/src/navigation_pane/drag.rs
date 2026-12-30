@@ -443,33 +443,34 @@ impl NavigationPane {
             && let Some(row) = rows.iter().find(|row| row.node.id == held.id)
             && !cx.reduce_motion()
         {
+            // Only as wide as the name: the line is often right behind it, and shows on both sides. The icon is above that of
+            // the row, which has its chevron before it.
+            let icon = metrics::SPACE_XS + row.indent() + metrics::ICON_SIZE + metrics::SPACE_S;
+            let lifted = div()
+                .debug_selector(|| "nav.lifted".into())
+                .max_w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(metrics::SPACE_S)
+                .px(metrics::SPACE_S)
+                .rounded(metrics::CONTROL_CORNER_RADIUS)
+                .bg(theme.colors.solid_background_fill_color_tertiary)
+                .text_color(theme.colors.text_fill_color_primary)
+                .elevation(Elevation::Flyout, &theme)
+                .when_some(row.node.icon.clone(), |lifted, icon| {
+                    lifted.child(Icon::new(icon))
+                })
+                .child(div().min_w_0().child(Label::new(row.node.name.clone())));
             drawn.push(
                 div()
-                    .debug_selector(|| "nav.lifted".into())
                     .absolute()
                     .top(self.lifted_top(held, row.height))
-                    .left(metrics::SPACE_XS)
-                    .right(right)
+                    .left(metrics::SPACE_XS + icon - metrics::SPACE_S)
+                    .right(right + metrics::SPACE_XL)
                     .h(row.height)
                     .flex()
-                    .items_center()
-                    .gap(metrics::SPACE_S)
-                    // Where the icon is in the row: behind its chevron.
-                    .pl(metrics::SPACE_XS + row.indent() + metrics::ICON_SIZE + metrics::SPACE_S)
-                    .pr(metrics::SPACE_S)
-                    .rounded(metrics::CONTROL_CORNER_RADIUS)
-                    .bg(theme.colors.solid_background_fill_color_tertiary)
-                    .text_color(theme.colors.text_fill_color_primary)
-                    .elevation(Elevation::Flyout, &theme)
-                    .when_some(row.node.icon.clone(), |lifted, icon| {
-                        lifted.child(Icon::new(icon))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(row.node.name.clone())),
-                    ),
+                    .child(lifted),
             );
         }
         drawn
