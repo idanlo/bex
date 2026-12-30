@@ -556,11 +556,17 @@ fn a_drag_that_had_to_wait_is_no_click(cx: &mut TestAppContext) {
         if others {
             f.click(3, ctrl());
         }
+        // The first click after the window came to the front never renames.
+        f.cx.executor().advance_clock(Duration::from_secs(1));
         f.goes(r"C:\work\sub");
         let gate = f.disk.stall(Op::List, 1);
         f.back();
         f.settle();
-        let from = f.row(2);
+        // On the name: there a second click renames.
+        f.tab.update_in(&mut f.cx, |tab, window, cx| {
+            window.focus(&tab.focus_handle, cx)
+        });
+        let from = f.row(2) + gpui::point(px(24.), px(0.));
         let to = from + gpui::point(px(20.), px(0.));
         f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -569,8 +575,8 @@ fn a_drag_that_had_to_wait_is_no_click(cx: &mut TestAppContext) {
         f.cx.executor().advance_clock(Duration::from_secs(1));
         f.settle();
         let selected = f.listing(|listing| listing.selection.len());
-        assert_eq!(selected, if others { 2 } else { 1 });
         assert!(f.tab.read_with(&f.cx, |tab, _| tab.renaming.is_none()));
+        assert_eq!(selected, if others { 2 } else { 1 });
         gate.release();
         f.compared();
     }
