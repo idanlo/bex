@@ -97,13 +97,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   messages sent by a script: lost 4 times of 4. A repair existed only on the branch of "Bex stays ready", which was
   dropped: write the files, with a time limit, when the message comes.
 
-- **`bex-browser`: a drag right after Back on a slow server opens the rename box** (new in 0.1.6, which keeps lists for
-  Back). While the list from memory is still compared with the server, a drag of the selected file by its name is held
-  back, as intended; but when the button comes up, the press still counts as the second click on the name. Nothing is
-  moved, and what is typed next would rename the file. Seen in 4 of 4 tries with answers 300 ms or more late, not with
-  60 ms. Read in the code, not tried: where `pointer_moved` in `mouse.rs` returns because the list is not compared yet,
-  clear `press.again` and `press.waits`; with several files selected the same path may cut the selection to one.
-  To see it: `hang4.ps1` in `~/.cache/bex/out/rc-files-kit/hang/`.
 - **`bex-browser`: Ctrl+V of a picture or text while Quick Look is open** makes the file and opens its name for typing
   behind Quick Look: what is typed next renames the file unseen, and the first Esc does not close Quick Look
   (`start_rename` in `rename.rs`, reached from `paste_content`). Leave the name closed while Quick Look is open.

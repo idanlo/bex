@@ -1,5 +1,7 @@
 //! The folders a tab has left come from memory, and the selected one is read before it is opened.
 
+use std::time::Duration;
+
 use bex_core::{NameRef, backend::Caps, path::LocalPath, testing::Gate};
 use bex_workbench::SearchScope;
 
@@ -542,6 +544,36 @@ fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
     f.compared();
     assert_eq!(taken(&mut f), [r"C:\work\b.txt"]);
     assert!(!move_to(&mut f, 30.), "Windows has it now");
+}
+
+/// The button comes up while the drag still waits for the list: that is no click on the item, so no name opens and the
+/// other selected items stay selected.
+#[gpui::test]
+fn a_drag_that_had_to_wait_is_no_click(cx: &mut TestAppContext) {
+    for others in [false, true] {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        if others {
+            f.click(3, ctrl());
+        }
+        f.goes(r"C:\work\sub");
+        let gate = f.disk.stall(Op::List, 1);
+        f.back();
+        f.settle();
+        let from = f.row(2);
+        let to = from + gpui::point(px(20.), px(0.));
+        f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        f.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        f.settle();
+        f.cx.executor().advance_clock(Duration::from_secs(1));
+        f.settle();
+        let selected = f.listing(|listing| listing.selection.len());
+        assert_eq!(selected, if others { 2 } else { 1 });
+        assert!(f.tab.read_with(&f.cx, |tab, _| tab.renaming.is_none()));
+        gate.release();
+        f.compared();
+    }
 }
 
 #[gpui::test]

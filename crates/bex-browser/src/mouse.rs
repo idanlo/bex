@@ -427,7 +427,7 @@ impl FilesTab {
             marquee.pointer = event.position;
             return self.marquee_moved(window, cx);
         }
-        let Some(press) = &self.pointer.press else {
+        let Some(press) = &mut self.pointer.press else {
             return;
         };
         let moved = event.position - press.at;
@@ -435,6 +435,9 @@ impl FilesTab {
             return;
         }
         if press.on_item {
+            // From here on it is a drag, also while it has to wait: the button that comes up is no click on the item.
+            press.again = false;
+            press.waits = None;
             // A list from memory. The drag starts with the next move after the list is right: what is dropped on the
             // Recycle Bin must be what the person sees.
             if !self.is_compared(cx) {
