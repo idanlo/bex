@@ -1,9 +1,16 @@
 //! The icon views.
 
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
+
+use bex_platform::{Image, ThumbnailRequest, Thumbnails};
 use bex_settings::ViewMode;
 use gpui::{ScrollDelta, ScrollEvent};
 
 use super::*;
+use crate::shared::Shared;
 
 /// Folders `sub` and `Zoo`, and so many files from `100.txt` on.
 fn many(count: usize) -> impl FnOnce(&MemBackend) {
@@ -146,7 +153,7 @@ fn arrows_go_four_ways(cx: &mut TestAppContext) {
     f.keys("shift-down");
     assert_eq!(f.selected().len(), per_line + 1);
     // Nothing is below the last cells of the line before the last, so it goes to the last item.
-    if names.len() % per_line != 0 {
+    if !names.len().is_multiple_of(per_line) {
         let row = last_line * per_line - 1;
         f.click(0, Modifiers::none());
         f.keys("end");
@@ -330,4 +337,181 @@ fn the_menu_has_the_views_there_are(cx: &mut TestAppContext) {
     assert_eq!(marked(&f), ViewMode::LargeIcons);
     f.keys("ctrl-shift-3");
     assert_eq!(marked(&f), ViewMode::MediumIcons);
+}
+
+/// Answers when it is told to, and remembers what it was asked for.
+#[derive(Clone, Default)]
+struct Thumbs {
+    asked: Arc<Mutex<Vec<Asked>>>,
+    /// So many requests that there ever were.
+    count: Arc<AtomicUsize>,
+}
+
+type Asked = (ThumbnailRequest, bex_platform::Reply<Image>);
+
+impl Thumbnails for Thumbs {
+    fn thumbnail(&self, request: ThumbnailRequest, reply: bex_platform::Reply<Image>) {
+        self.count.fetch_add(1, Relaxed);
+        self.asked.lock().unwrap().push((request, reply));
+    }
+}
+
+impl Thumbs {
+    fn services(&self) -> Services {
+        Services {
+            thumbnails: Arc::new(self.clone()),
+            ..Services::fallback()
+        }
+    }
+
+    /// Those that still wait and were not taken back, the newest last, as the names of the files.
+    fn waiting(&self) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let live = asked.iter().filter(|(ask, _)| !ask.cancel.is_cancelled());
+        live.map(|(ask, _)| ask.path.file_name().unwrap().display().into_owned())
+            .collect()
+    }
+
+    /// Answers all of them as Windows would, the newest first.
+    fn answer(&self, f: &mut Fixture, has: impl Fn(&str) -> bool) {
+        let all = std::mem::take(&mut *self.asked.lock().unwrap());
+        for (ask, reply) in all.into_iter().rev() {
+            let name = ask.path.file_name().unwrap().display().into_owned();
+            reply(match ask.cancel.check() {
+                Err(cancelled) => Err(cancelled),
+                Ok(()) if !has(&name) => Err(bex_core::error::Error::unsupported()),
+                Ok(()) => Ok(Image {
+                    width: ask.size,
+                    height: ask.size,
+                    pixels: vec![200; (ask.size * ask.size * 4) as usize],
+                }),
+            });
+        }
+        f.settle();
+    }
+}
+
+fn kept_bytes(f: &mut Fixture) -> usize {
+    f.cx.update(|_, cx| Shared::of(cx).pictures.read(cx).bytes())
+}
+
+fn pictures(count: usize) -> MemBackend {
+    let disk = MemBackend::new();
+    for index in 1000..1000 + count {
+        disk.add_file(&at(&format!(r"C:\work\{index}.jpg")), vec![0; 10]);
+    }
+    disk
+}
+
+#[gpui::test]
+fn only_cells_in_sight_ask_for_thumbnails(cx: &mut TestAppContext) {
+    let thumbs = Thumbs::default();
+    let mut f = Fixture::on(cx, r"C:\work", pictures(1000), thumbs.services(), false);
+    assert_eq!(thumbs.count.load(Relaxed), 0, "Details has none");
+    f.keys("ctrl-shift-2");
+    let first = thumbs.waiting();
+    let screen = first.len();
+    assert!(screen > f.per_line() && screen < 100, "{screen}");
+    assert_eq!(
+        first.last().map(String::as_str),
+        Some("1000.jpg"),
+        "the top comes first"
+    );
+    f.keys("end");
+    let last = thumbs.waiting();
+    assert!(last.contains(&"1999.jpg".to_owned()), "{last:?}");
+    assert!(!last.contains(&"1000.jpg".to_owned()), "taken back");
+    f.keys("home");
+    thumbs.answer(&mut f, |_| true);
+    let side = 96 * f.cx.update(|window, _| window.scale_factor()) as usize;
+    assert_eq!(kept_bytes(&mut f), screen * side * side * 4);
+    let asked = thumbs.count.load(Relaxed);
+    f.keys("down");
+    f.keys("ctrl-shift-6");
+    f.keys("ctrl-shift-2");
+    assert_eq!(thumbs.count.load(Relaxed), asked, "they are here already");
+    f.wheel(1., Modifiers::control());
+    assert!(thumbs.count.load(Relaxed) > asked, "in the new size");
+    let shown =
+        f.cx.update(|_, cx| Shared::of(cx).pictures.read(cx).drawn());
+    assert!(shown > 0, "the old ones stand in until then");
+    // Nobody looks at icons any more.
+    f.keys("ctrl-shift-6");
+    assert!(thumbs.waiting().is_empty());
+    assert!(kept_bytes(&mut f) > 0);
+    f.cx.executor().advance_clock(Duration::from_secs(31));
+    f.settle();
+    assert_eq!(kept_bytes(&mut f), 0);
+}
+
+#[gpui::test]
+fn thumbnails_never_take_more_than_their_limit(cx: &mut TestAppContext) {
+    let thumbs = Thumbs::default();
+    let mut f = Fixture::on(cx, r"C:\work", pictures(600), thumbs.services(), false);
+    f.keys("ctrl-shift-1");
+    let mut most = 0;
+    for _ in 0..200 {
+        thumbs.answer(&mut f, |_| true);
+        most = most.max(kept_bytes(&mut f));
+        f.keys("pagedown");
+    }
+    assert_eq!(f.focused(), "1599.jpg");
+    assert!(most <= crate::pictures::MOST_BYTES, "{most}");
+    assert!(most > crate::pictures::MOST_BYTES * 9 / 10, "{most}");
+}
+
+#[gpui::test]
+fn types_without_thumbnails_are_left_alone(cx: &mut TestAppContext) {
+    let thumbs = Thumbs::default();
+    let disk = pictures(20);
+    for index in 0..900 {
+        disk.add_file(&at(&format!(r"C:\work\a{index:03}.log")), vec![0; 10]);
+    }
+    disk.add_file(&at(r"C:\work\a.empty.jpg"), vec![]);
+    let mut f = Fixture::on(cx, r"C:\work", disk, thumbs.services(), false);
+    f.keys("ctrl-shift-3");
+    thumbs.answer(&mut f, |name| name.ends_with("jpg"));
+    let asked = thumbs.count.load(Relaxed);
+    assert!(asked > 20, "{asked}");
+    for _ in 0..5 {
+        f.keys("pagedown");
+    }
+    assert_eq!(thumbs.count.load(Relaxed), asked);
+    let waiting = thumbs.waiting();
+    assert!(!waiting.contains(&"a.empty.jpg".to_owned()), "{waiting:?}");
+}
+
+#[gpui::test]
+fn a_server_is_asked_after_a_moment(cx: &mut TestAppContext) {
+    let thumbs = Thumbs::default();
+    let disk = MemBackend::new();
+    for index in 100..700 {
+        disk.add_file(&at(&format!(r"\\srv\share\work\{index}.jpg")), vec![0; 10]);
+    }
+    let place = r"\\srv\share\work";
+    let mut f = Fixture::on(cx, place, disk, thumbs.services(), false);
+    f.keys("ctrl-shift-2");
+    f.keys("pagedown"); // to the last item in sight, so nothing moves yet
+    for _ in 0..5 {
+        f.cx.executor().advance_clock(Duration::from_millis(100));
+        f.keys("pagedown");
+    }
+    assert_eq!(thumbs.count.load(Relaxed), 0, "nothing stayed in sight");
+    f.cx.executor().advance_clock(Duration::from_millis(250));
+    f.settle();
+    let waiting = thumbs.waiting();
+    assert!(!waiting.is_empty());
+    assert!(!waiting.contains(&"100.jpg".to_owned()), "{waiting:?}");
+}
+
+#[gpui::test]
+fn another_tab_in_front_takes_the_requests_back(cx: &mut TestAppContext) {
+    let thumbs = Thumbs::default();
+    let mut f = Fixture::on(cx, r"C:\work", pictures(300), thumbs.services(), false);
+    f.keys("ctrl-shift-2");
+    assert!(!thumbs.waiting().is_empty());
+    let tab = f.tab.clone();
+    f.cx.update(|window, cx| tab.update(cx, |tab, cx| tab.set_active(false, window, cx)));
+    f.cx.update(|_, _| {});
+    assert!(thumbs.waiting().is_empty());
 }

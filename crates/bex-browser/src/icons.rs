@@ -41,6 +41,8 @@ struct Shown {
     later: RefCell<Option<Key>>,
     /// It has stayed, and waits for its turn.
     queued: Cell<bool>,
+    /// The size that `source` was made for, in physical pixels.
+    made_for: Cell<u32>,
 }
 
 impl IconHandle {
@@ -49,6 +51,7 @@ impl IconHandle {
             source: RefCell::new(source.into()),
             later: RefCell::default(),
             queued: Cell::default(),
+            made_for: Cell::default(),
         }))
     }
 
@@ -57,12 +60,24 @@ impl IconHandle {
         self.0.source.borrow().clone()
     }
 
+    /// Whether it is as large as it was asked for. The largest icon of some types is smaller.
+    pub fn fills(&self) -> bool {
+        match &*self.0.source.borrow() {
+            IconSource::Image(image) => {
+                let size = image.size(0);
+                size.width.max(size.height).0 as u32 >= self.0.made_for.get()
+            }
+            IconSource::Glyph(_) => true,
+        }
+    }
+
     /// Whether nobody has asked for the item's own icon yet: see [`Icons::get_later`].
     pub fn is_later(&self) -> bool {
         self.0.later.borrow().is_some() && !self.0.queued.get()
     }
 
-    fn show(&self, image: Arc<RenderImage>) {
+    fn show(&self, image: Arc<RenderImage>, size: u32) {
+        self.0.made_for.set(size);
         *self.0.source.borrow_mut() = image.into();
     }
 }
@@ -84,6 +99,9 @@ pub(crate) struct Icons {
     gathered: Vec<(Key, Arc<RenderImage>)>,
     gather_for: Duration,
     gathering: Option<Task<()>>,
+    /// The size in the icon views, or 0 before there were any, and the sizes before it that may still be here.
+    large: u32,
+    large_before: Vec<u32>,
     /// A transparent picture.
     nothing: IconSource,
     answers: UnboundedSender<Answer>,
@@ -117,6 +135,8 @@ impl Icons {
             gathered: Vec::new(),
             gather_for: GATHER,
             gathering: None,
+            large: 0,
+            large_before: Vec::new(),
             nothing: to_render_image(&Image {
                 width: 1,
                 height: 1,
@@ -154,7 +174,9 @@ impl Icons {
             self.get(IconOf::Extension(extension), size);
             self.stand_ins.insert(key.clone());
         }
-        let icon = IconHandle::new(self.stand_in(&key));
+        let (source, made_for) = self.stand_in(&key);
+        let icon = IconHandle::new(source);
+        icon.0.made_for.set(made_for);
         self.icons.insert(key.clone(), icon.clone());
         match &key.0 {
             IconOf::Item(_) => *icon.0.later.borrow_mut() = Some(key),
@@ -231,8 +253,16 @@ impl Icons {
 
     /// What to show until the icon is here: the one of its type if that is known, or else the one of any file, and
     /// otherwise nothing. A glyph would be another picture that flashes by. Only folders look like folders.
-    fn stand_in(&self, (of, size): &Key) -> IconSource {
-        let known = |of: IconOf| Some(self.icons.get(&(of, *size))?.source());
+    fn stand_in(&self, (of, size): &Key) -> (IconSource, u32) {
+        // In the icon views: the one that was there before the size changed.
+        if *size == self.large {
+            let before = self.large_before.iter().rev();
+            let mut before = before.filter_map(|size| self.icons.get(&(of.clone(), *size)));
+            if let Some(before) = before.next() {
+                return (before.source(), before.0.made_for.get());
+            }
+        }
+        let known = |of: IconOf| Some((self.icons.get(&(of, *size))?.source(), *size));
         match of {
             IconOf::Folder | IconOf::LinkArrow | IconOf::NetworkDrive { .. } => None,
             IconOf::Item(_) => match own_icon(of) {
@@ -241,7 +271,49 @@ impl Icons {
             },
             IconOf::Extension(_) => known(IconOf::Extension("".into())),
         }
-        .unwrap_or_else(|| self.nothing.clone())
+        .unwrap_or_else(|| (self.nothing.clone(), 1))
+    }
+
+    /// The icon views show icons of this size from now on. Those of the sizes before are only kept until the new ones are
+    /// here: a hundred types in all sizes that the wheel goes through would be 100 MB.
+    pub fn show_large(&mut self, size: u32) {
+        let before = std::mem::replace(&mut self.large, size);
+        if before != size {
+            self.large_before
+                .retain(|other| *other != size && *other != before);
+            if before != 0 {
+                self.large_before.push(before);
+            }
+        }
+    }
+
+    /// Lets go of icons of other sizes that no row holds any more.
+    fn drop_large(&mut self, cx: &mut Context<Self>) {
+        if self.large_before.is_empty() {
+            return;
+        }
+        let sizes = &self.large_before;
+        let mut dropped = Vec::new();
+        self.icons.retain(|(_, size), icon| {
+            let is_free = || {
+                Rc::strong_count(&icon.0) == 1
+                    && match &*icon.0.source.borrow() {
+                        // Another one shows it until its own is here.
+                        IconSource::Image(image) => Arc::strong_count(image) == 1,
+                        IconSource::Glyph(_) => true,
+                    }
+            };
+            let stays = !sizes.contains(size) || !is_free();
+            if !stays && let IconSource::Image(image) = icon.source() {
+                dropped.push(image);
+            }
+            stays
+        });
+        for image in dropped {
+            cx.drop_image(image, None);
+        }
+        let left: HashSet<u32> = self.icons.keys().map(|(_, size)| *size).collect();
+        self.large_before.retain(|size| left.contains(size));
     }
 
     fn arrived(&mut self, batch: Vec<Answer>, cx: &mut Context<Self>) {
@@ -279,6 +351,7 @@ impl Icons {
                 .ok();
             }));
         }
+        self.drop_large(cx);
         if any {
             cx.notify();
         }
@@ -290,14 +363,14 @@ impl Icons {
         let Some(icon) = self.icons.get(key) else {
             return false;
         };
-        icon.show(image.clone());
+        icon.show(image.clone(), key.1);
         if let (IconOf::Extension(extension), size) = key {
             for waiting in &self.stand_ins {
                 if waiting.1 == *size
                     && own_icon(&waiting.0).as_ref() == Some(extension)
                     && let Some(icon) = self.icons.get(waiting)
                 {
-                    icon.show(image.clone());
+                    icon.show(image.clone(), *size);
                 }
             }
         }

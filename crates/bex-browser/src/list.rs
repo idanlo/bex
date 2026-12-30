@@ -126,6 +126,9 @@ impl FilesTab {
             .ready()
             .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref(), cx));
         let waiting = self.slow > Slow::No;
+        if !is_grid || message.is_some() {
+            self.leave_grid(cx);
+        }
         let look = Look {
             columns: self.columns.shown(),
             width: self.columns.width(),
@@ -241,21 +244,29 @@ impl FilesTab {
             .into_any_element()
     }
 
+    /// Whether the items are on another computer, or may be as far as anybody knows.
+    pub(crate) fn is_on_network(&self, cx: &App) -> bool {
+        let network_drives = Shared::of(cx).places.read(cx).network_letters();
+        let folder = self
+            .shown()
+            .and_then(|listing| listing.dir.location().local());
+        folder.is_none_or(|folder| rows::is_far(folder, network_drives.as_deref()))
+    }
+
     /// Makes the texts of rows that have come into view, and asks for their icons.
     pub(crate) fn prepare(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Rc<Row>> {
         let shared = Shared::of(cx);
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
         let picture = self.shown().and_then(|listing| listing.lines.picture());
+        let in_grid = picture.is_some();
         let icon_size = (picture.unwrap_or(metrics::ICON_SIZE) * self.scale).round();
         let network_drives = shared.places.read(cx).network_letters();
+        let is_on_network = self.is_on_network(cx);
         let Some(listing) = self.shown_mut() else {
             return Vec::new();
         };
         let within = (listing.tally.as_ref()).map(|_| listing.dir.location().clone());
-        let folder = listing.dir.location().local();
-        let is_on_network =
-            folder.is_none_or(|folder| rows::is_far(folder, network_drives.as_deref()));
         let Listing { rows, snapshot, .. } = listing;
         let tab = cx.entity_id();
         let ready: Vec<Rc<Row>> = icons.update(cx, |icons, _| {
@@ -264,6 +275,7 @@ impl FilesTab {
                 icons: &mut *icons,
                 network_drives: network_drives.as_deref(),
                 icon_size: f32::from(icon_size) as u32,
+                in_grid,
                 show_extensions,
                 within: within.as_ref(),
             };

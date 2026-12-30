@@ -40,7 +40,7 @@ const PREPARED_CELLS: usize = 4000;
 const KEPT_NAMES: usize = 2000;
 /// How long rows of a folder on another computer have to stay on the screen until their own icons are fetched. Longer than
 /// a step takes for somebody who passes through folders, or a turn of the wheel for somebody who scrolls.
-const IN_VIEW_FOR: Duration = Duration::from_millis(200);
+pub(crate) const IN_VIEW_FOR: Duration = Duration::from_millis(200);
 
 /// What happened on another thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

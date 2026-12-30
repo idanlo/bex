@@ -10,8 +10,8 @@ use bex_workbench::{AppSettings, MenuEntry, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
 use crate::{
-    clipboard::OnClipboard, drag_out::Copies, icons::Icons, places::Places, tab::FilesTab,
-    work::Work,
+    clipboard::OnClipboard, drag_out::Copies, icons::Icons, pictures::Pictures, places::Places,
+    tab::FilesTab, work::Work,
 };
 
 /// What the Files tab needs from the rest of Bex. One set for the whole process.
@@ -45,6 +45,7 @@ pub type PlaceMenu = Rc<dyn Fn(&Location) -> Vec<MenuEntry>>;
 pub(crate) struct Shared {
     pub services: BrowserServices,
     pub icons: Entity<Icons>,
+    pub pictures: Entity<Pictures>,
     pub places: Entity<Places>,
     pub work: Entity<Work>,
     pub clipboard: Entity<OnClipboard>,
@@ -81,6 +82,7 @@ impl Shared {
 
 pub(crate) fn install(services: BrowserServices, cx: &mut App) {
     let icons = cx.new(|cx| Icons::new(&services.platform, cx));
+    let pictures = cx.new(|cx| Pictures::new(&services.platform, cx));
     let asked = crate::ahead::take_places(cx);
     let places = cx.new(|cx| Places::new(&services, icons.clone(), asked, cx));
     let work = cx.new(|cx| Work::new(&services.ops, cx));
@@ -88,6 +90,7 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
     cx.set_global(Shared {
         services,
         icons,
+        pictures,
         places,
         work,
         clipboard,
@@ -122,6 +125,8 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
                     cx.update(|cx| {
                         let icons = Shared::of(cx).icons.clone();
                         icons.update(cx, |icons, cx| icons.clear(cx));
+                        let pictures = Shared::of(cx).pictures.clone();
+                        pictures.update(cx, |pictures, cx| pictures.clear(cx));
                         Shared::of(cx).services.dirs.type_names().forget();
                         for tab in Shared::tabs(cx) {
                             tab.update(cx, |tab, cx| tab.name_types_again(cx));

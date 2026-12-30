@@ -54,6 +54,7 @@ mod mouse;
 mod nav;
 mod network;
 mod objects;
+mod pictures;
 mod pins;
 mod places;
 mod questions;

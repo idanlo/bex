@@ -161,6 +161,8 @@ pub struct FilesTab {
     pub(crate) asked_password: Option<Location>,
     /// How wide the list was when icons were drawn last.
     pub(crate) list_width: Pixels,
+    /// It shows icons, and [`Pictures`](crate::pictures::Pictures) knows which.
+    pub(crate) in_grid: bool,
     /// What Ctrl and the wheel have turned beyond the last whole step.
     pub(crate) zoomed: f32,
     /// Physical pixels in one of ours, when it was drawn last.
@@ -217,6 +219,7 @@ impl FilesTab {
             .unwrap_or_else(|| start_place(&workbench, cx));
         let shared = Shared::of(cx);
         let (icons, places) = (shared.icons.clone(), shared.places.clone());
+        let shared_pictures = shared.pictures.clone();
         let double_click = shared.services.platform.system.double_click_time();
         cx.observe(&icons, |tab, _, cx| tab.icons_arrived(cx))
             .detach();
@@ -239,7 +242,19 @@ impl FilesTab {
         .detach();
         let tab = cx.weak_entity();
         cx.defer(move |cx| Shared::add_tab(tab, cx));
-        cx.on_release(|tab, cx| tab.forget_folders(cx)).detach();
+        let id = cx.entity_id();
+        cx.on_release(move |tab, cx| {
+            tab.forget_folders(cx);
+            let pictures = Shared::of(cx).pictures.clone();
+            pictures.update(cx, |pictures, cx| pictures.leave(id, cx));
+        })
+        .detach();
+        cx.observe(&shared_pictures, |tab, _, cx| {
+            if tab.active && tab.in_grid {
+                cx.notify();
+            }
+        })
+        .detach();
         let kept = request.select.clone().map(Kept::select).unwrap_or_default();
         let (mut history, current) = history_from(request.state.as_ref(), &location)
             .unwrap_or_else(|| (vec![Step::new(location, Kept::default())], 0));
@@ -273,6 +288,7 @@ impl FilesTab {
             asked_password: None,
             // Until icons are drawn for the first time. They ask for their room themselves.
             list_width: window.viewport_size().width,
+            in_grid: false,
             zoomed: 0.,
             scale: window.scale_factor(),
             window: window.window_handle(),
@@ -1402,6 +1418,7 @@ impl TabItem for FilesTab {
             cx.notify();
         } else {
             self.drop_old(cx);
+            self.leave_grid(cx);
             self.hide_tip(cx);
             self.pointer = mouse::Pointer::default();
             self.stop_fetching(cx);
@@ -1429,7 +1446,10 @@ impl Render for FilesTab {
         }
         let content = match self.old.as_ref().or(self.listing.as_ref()) {
             Some(_) => self.render_folder(window, cx).into_any_element(),
-            None => home::render(self, window, cx).into_any_element(),
+            None => {
+                self.leave_grid(cx);
+                home::render(self, window, cx).into_any_element()
+            }
         };
         div()
             .size_full()

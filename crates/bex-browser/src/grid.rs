@@ -3,13 +3,16 @@
 //! Details and the grid share everything that is not about places on the screen. What is, asks [`Lines`]: a list has lines
 //! of one or more items, and scrolls by lines.
 
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 
 use bex_settings::{FolderView, ViewMode};
-use bex_ui::{ActiveTheme as _, ControlExt as _, Icon, Sizes, TypeExt as _, metrics, name_lines};
+use bex_ui::{
+    ActiveTheme as _, ControlExt as _, Icon, IconSource, Sizes, TypeExt as _, metrics, name_lines,
+};
 use gpui::{
-    AnyElement, App, Context, HighlightStyle, IntoElement, ParentElement as _, Pixels, Role,
-    ScrollDelta, ScrollEvent, Size, Styled as _, StyledText, Window, canvas, container_query, div,
+    AnyElement, App, Context, HighlightStyle, ImageSource, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, RenderImage, Role, ScrollDelta, ScrollEvent, Size, Styled as _,
+    StyledImage as _, StyledText, Window, canvas, container_query, div, img,
     prelude::FluentBuilder as _, px, uniform_list,
 };
 
@@ -19,6 +22,7 @@ use crate::{
     mouse::LIST_TOP,
     rename::Renaming,
     rows::Row,
+    shared::Shared,
     tab::FilesTab,
 };
 
@@ -179,13 +183,28 @@ impl FilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let tab = cx.entity_id();
         let (Some(listing), Some(cells)) = (self.shown(), lines.cells) else {
             return Vec::new();
         };
         let rows = lines.rows_in(range.clone(), listing.snapshot.len());
         let first = rows.start;
         let width = self.list_width;
+        let far = self.is_on_network(cx);
+        let scale = self.scale;
+        let size = f32::from((cells.picture * scale).round()) as u32;
+        let icons = Shared::of(cx).icons.clone();
+        icons.update(cx, |icons, _| icons.show_large(size));
+        self.in_grid = true;
         let in_view = self.rows_in_view(rows, cx);
+        let wanted: Vec<_> = in_view
+            .iter()
+            .map(|(row, ..)| row.picture.clone())
+            .collect();
+        let pictures = Shared::of(cx).pictures.clone();
+        let own = pictures.update(cx, |pictures, cx| {
+            pictures.in_view(tab, &wanted, size, far, cx)
+        });
         range
             .map(|line| {
                 let beside = lines.rows_in(line..line + 1, first + in_view.len());
@@ -194,8 +213,15 @@ impl FilesTab {
                 for index in beside {
                     let (row, state, renaming) = &in_view[index - first];
                     let left = lines.left_of(index);
+                    let picture = match &own[index - first] {
+                        Some(own) => {
+                            draw(&own.image, own.fills, own.is_thumbnail, &cells, scale, cx)
+                        }
+                        None => type_icon(row, &cells, scale, cx),
+                    };
+                    let hides_name = renaming.is_some();
                     let cell =
-                        render_cell(row, *state, renaming.is_some(), &cells, look, window, cx);
+                        render_cell(row, *state, picture, hides_name, &cells, look, window, cx);
                     children.push(cell.absolute().top_0().left(left).into_any_element());
                     if let Some(renaming) = renaming {
                         renamed = Some(name_box(renaming, left, &cells, width, cx));
@@ -211,6 +237,14 @@ impl FilesTab {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// The tab shows rows, or nothing: no picture is fetched for it any more.
+    pub(crate) fn leave_grid(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.in_grid) {
+            let (tab, pictures) = (cx.entity_id(), Shared::of(cx).pictures.clone());
+            pictures.update(cx, |pictures, cx| pictures.leave(tab, cx));
+        }
     }
 
     /// Ctrl and the wheel, before the list itself hears it.
@@ -286,9 +320,54 @@ impl FilesTab {
     }
 }
 
+/// A picture in the middle of its square: as large as that if it was made for it, and otherwise not blown up.
+fn draw(
+    image: &Arc<RenderImage>,
+    fills: bool,
+    has_edge: bool,
+    cells: &Cells,
+    scale: f32,
+    cx: &App,
+) -> AnyElement {
+    let pixels = image.size(0);
+    let (wide, high) = (pixels.width.0 as f32, pixels.height.0 as f32);
+    let most = f32::from(cells.picture);
+    let fits = most / wide.max(high).max(1.);
+    let factor = if fills { fits } else { fits.min(1. / scale) };
+    // Never thinner than a line, which a picture of a very long strip would be.
+    let side = |pixels: f32| px((pixels * factor).max(1.).min(most));
+    let edge = has_edge.then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .border_1()
+            .border_color(cx.theme().colors.card_stroke_color_default)
+    });
+    div()
+        .relative()
+        .w(side(wide))
+        .h(side(high))
+        .child(
+            img(ImageSource::Render(image.clone()))
+                .size_full()
+                .object_fit(ObjectFit::Fill),
+        )
+        .children(edge)
+        .into_any_element()
+}
+
+fn type_icon(row: &Row, cells: &Cells, scale: f32, cx: &App) -> AnyElement {
+    match row.icon.source() {
+        IconSource::Image(image) => draw(&image, row.icon.fills(), false, cells, scale, cx),
+        glyph => Icon::new(glyph).size(cells.picture).into_any_element(),
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
 fn render_cell(
     row: &Rc<Row>,
     state: RowState,
+    picture: AnyElement,
     renamed: bool,
     cells: &Cells,
     look: &Look,
@@ -304,7 +383,7 @@ fn render_cell(
         .items_center()
         .justify_center()
         .when(row.hidden || state.cut, |picture| picture.opacity(0.5))
-        .child(Icon::new(row.icon.source()).size(cells.picture));
+        .child(picture);
     let id = row.id(state.index);
     let lines = row.name_lines(cells.text_width(), theme.fonts.scale, || {
         let (width, most) = (cells.text_width(), metrics::ICON_NAME_LINES);
