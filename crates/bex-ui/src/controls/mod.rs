@@ -34,7 +34,7 @@ pub use dropdown::{Choice, Dropdown};
 pub use icon_button::IconButton;
 pub use info_bar::{InfoBar, Severity};
 pub use label::{Label, Shorten, name_from_left};
-pub use lines::Sentence;
+pub use lines::{NameLine, Sentence, name_lines};
 pub use menu::{
     LazyEntries, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace,
 };

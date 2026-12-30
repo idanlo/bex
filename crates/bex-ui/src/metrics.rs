@@ -124,6 +124,21 @@ pub const CHEVRON_SIZE: Pixels = px(12.);
 /// Size of caption button glyphs, tab close and other dismiss glyphs.
 pub const DISMISS_GLYPH_SIZE: Pixels = px(10.);
 
+/// Space inside a cell of the icon views, around its picture and its name.
+pub const ICON_CELL_PADDING: Pixels = px(8.);
+/// Space between two cells of the icon views.
+pub const ICON_CELL_GAP: Pixels = px(4.);
+/// Between a picture and the name below it.
+pub const ICON_NAME_GAP: Pixels = px(4.);
+/// Lines a name below a picture can have.
+pub const ICON_NAME_LINES: usize = 2;
+/// The smallest cell of the icon views is this wide at the normal text size, so that a name can be read below a small
+/// picture.
+pub const ICON_CELL_MIN_WIDTH: Pixels = px(88.);
+
+/// The field for a new name below a small picture is at least this wide, over the names beside it.
+pub const ICON_RENAME_MIN_WIDTH: Pixels = px(176.);
+
 /// From the left edge of a list to its rows and to the first column.
 pub const LIST_MARGIN_START: Pixels = px(4.);
 /// From the rows of a list to its right edge: the scroll bar's lane.

@@ -4,10 +4,10 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, TextRenderingMode, Window, WindowAppearance, px,
+    IntoElement, LayoutId, Pixels, Size, TextRenderingMode, Window, WindowAppearance, px, size,
 };
 
-use crate::{AccentRamp, Colors, Fonts, typography};
+use crate::{AccentRamp, Colors, Fonts, metrics, typography};
 
 /// Light or dark, as drawn right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,6 +107,17 @@ impl Sizes {
             group_header_height: grow(32., typography::GROUP_LABEL),
             statusbar_height: grow(24., typography::LIST),
         }
+    }
+
+    /// A cell of the icon views for pictures of this size: the picture, and below it a name of
+    /// [`ICON_NAME_LINES`](metrics::ICON_NAME_LINES) lines. Only the text grows with the text size.
+    pub fn icon_cell(picture: Pixels, text_scale: f32) -> Size<Pixels> {
+        let around = metrics::ICON_CELL_PADDING * 2.;
+        let line = typography::LIST.scaled(text_scale).line_height;
+        size(
+            (picture + around).max((metrics::ICON_CELL_MIN_WIDTH * text_scale).round()),
+            around + picture + metrics::ICON_NAME_GAP + line * metrics::ICON_NAME_LINES as f32,
+        )
     }
 }
 
@@ -465,6 +476,12 @@ mod tests {
         assert_eq!(sizes.group_header_height, px(32.));
         assert_eq!(sizes.statusbar_height, px(24.));
         assert_eq!(Sizes::new(Density::Compact, 1.).row_height, px(24.));
+        for (picture, width, height) in [(48., 88., 100.), (96., 112., 148.), (256., 272., 308.)] {
+            assert_eq!(
+                Sizes::icon_cell(px(picture), 1.),
+                size(px(width), px(height))
+            );
+        }
         assert_eq!(Sizes::new(Density::Comfortable, 1.).row_height, px(32.));
     }
 

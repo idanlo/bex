@@ -16,6 +16,7 @@
 //! | A button in a dialog or a page | [`Button`] |
 //! | One line of text that shortens | [`Label`] |
 //! | A text of several rows that can have a file name in it | [`Sentence`] |
+//! | A file name of a few lines that is shortened, below a picture | [`name_lines`] |
 //! | One line of text to edit, a name to change, a search | [`TextField`], an entity, with a [`FieldLook`] |
 //! | On and off, one of a few | [`Checkbox`] in a dialog, [`Switch`] on a settings page, [`RadioGroup`] |
 //! | One of several choices | [`Dropdown`] |
@@ -189,10 +190,10 @@ pub use controls::{
     Badge, BadgeTone, Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu, Button,
     CaretStep, Checkbox, Choice, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
     Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
-    MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, Press, ProgressBar,
-    ProgressRing, RadioGroup, ScrollPane, Scrollbar, Sentence, Severity, Shorten, ShowAs, Splitter,
-    Switch, TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
-    name_from_left, name_without_extension,
+    MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, NameLine, Press,
+    ProgressBar, ProgressRing, RadioGroup, ScrollPane, Scrollbar, Sentence, Severity, Shorten,
+    ShowAs, Splitter, Switch, TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer,
+    TooltipPlacement, name_from_left, name_lines, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

@@ -211,7 +211,12 @@ pub(crate) fn body_text_width(text: &SharedString, fonts: &Fonts, window: &Windo
     text_width(text, &fonts.text, BODY.scaled(fonts.scale), window)
 }
 
-fn text_width(text: &SharedString, font: &Font, style: TypeStyle, window: &Window) -> Pixels {
+pub(crate) fn text_width(
+    text: &SharedString,
+    font: &Font,
+    style: TypeStyle,
+    window: &Window,
+) -> Pixels {
     window
         .text_system()
         .shape_line(text.clone(), style.size, &[run_of(text, font)], None)
