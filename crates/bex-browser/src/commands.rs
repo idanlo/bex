@@ -4,6 +4,7 @@ use std::{ops::ControlFlow, rc::Rc};
 
 use bex_core::{Entry, Location, dir::SortBy, entry::Kind, job::Cancel};
 use bex_platform::{FileIntent, OpenAs, Owner};
+use bex_settings::ViewMode;
 use bex_ui::IconName;
 use bex_workbench::{
     AppSettings, AppState, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope,
@@ -85,6 +86,14 @@ actions!(
         UploadFolder,
         /// Windows' own context menu.
         MoreOptions,
+        /// Ctrl+Shift+1: the folder as icons of 256 pixels.
+        ShowExtraLargeIcons,
+        /// Ctrl+Shift+2: of 96.
+        ShowLargeIcons,
+        /// Ctrl+Shift+3: of 48.
+        ShowMediumIcons,
+        /// Ctrl+Shift+6: one row for each item.
+        ShowDetails,
         /// Shows or hides hidden items, everywhere.
         ToggleHidden,
         /// Shows or hides file name extensions, everywhere.
@@ -371,6 +380,15 @@ pub(crate) fn register(cx: &mut App) {
         Command::new("files.quick_look", "Quick Look", QuickLook)
             .icon(IconName::QuickLook)
             .enabled(is_files),
+        Command::new(
+            "view.extra_large_icons",
+            "Extra large icons",
+            ShowExtraLargeIcons,
+        )
+        .enabled(in_folder),
+        Command::new("view.large_icons", "Large icons", ShowLargeIcons).enabled(in_folder),
+        Command::new("view.medium_icons", "Medium icons", ShowMediumIcons).enabled(in_folder),
+        Command::new("view.details", "Details", ShowDetails).enabled(in_folder),
         Command::new("view.hidden_items", "Hidden items", ToggleHidden)
             .toggled(|_, cx| Shared::of(cx).services.settings.get().show_hidden),
         Command::new("view.extensions", "File name extensions", ToggleExtensions)
@@ -433,6 +451,18 @@ impl FilesTab {
             .on_action(cx.listener(|tab, _: &ToggleFocused, _, cx| tab.toggle_focused(cx)))
             .on_action(cx.listener(|tab, _: &StopLoading, window, cx| tab.cancel(window, cx)))
             .on_action(cx.listener(Self::quick_look))
+            .on_action(cx.listener(|tab, _: &ShowExtraLargeIcons, _, cx| {
+                tab.show_mode(ViewMode::ExtraLargeIcons, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &ShowLargeIcons, _, cx| {
+                tab.show_mode(ViewMode::LargeIcons, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &ShowMediumIcons, _, cx| {
+                tab.show_mode(ViewMode::MediumIcons, cx);
+            }))
+            .on_action(cx.listener(|tab, _: &ShowDetails, _, cx| {
+                tab.show_mode(ViewMode::Details, cx);
+            }))
     }
 
     /// The commands that are about what is selected, wherever its row is drawn.
@@ -1009,15 +1039,23 @@ pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
 type Choose = dyn Fn(&mut FilesTab, &mut Context<FilesTab>);
 
 pub(crate) fn view_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
-    command_entries(
+    let view = tab_of(scope).map(|tab| tab.read(cx).view());
+    let views = [
+        ("view.extra_large_icons", ViewMode::ExtraLargeIcons),
+        ("view.large_icons", ViewMode::LargeIcons),
+        ("view.medium_icons", ViewMode::MediumIcons),
+        ("view.details", ViewMode::Details),
+    ];
+    let mut entries: Vec<MenuEntry> = Vec::new();
+    for (id, mode) in views {
+        // The wheel stops between them too. Then the next smaller one is marked.
+        let on = view.as_ref().is_some_and(|view| view.menu_mode() == mode);
+        let item = MenuItem::command(id, scope, cx);
+        entries.extend(item.map(|item| item.kind(MenuItemKind::Radio(on)).into()));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.extend(command_entries(
         &[
-            "view.extra_large_icons",
-            "view.large_icons",
-            "view.medium_icons",
-            "view.list",
-            "view.details",
-            "view.tiles",
-            "-",
             "view.extensions",
             "view.hidden_items",
             "-",
@@ -1025,7 +1063,8 @@ pub(crate) fn view_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
         ],
         scope,
         cx,
-    )
+    ));
+    entries
 }
 
 pub(crate) fn more_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {

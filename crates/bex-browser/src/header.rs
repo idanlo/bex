@@ -389,7 +389,7 @@ impl FilesTab {
             return;
         };
         let within = listing.tally.as_ref().map(|_| listing.location());
-        let (first, _) = crate::keys::visible_rows(listing, self.row_height);
+        let (first, _) = crate::keys::visible_rows(listing);
         let first = first.saturating_sub(MEASURED_ROWS / 2);
         let end = (first + MEASURED_ROWS).min(listing.snapshot.len());
         let mut texts: Vec<SharedString> = listing

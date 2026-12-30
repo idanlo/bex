@@ -28,15 +28,19 @@ use gpui::{
     App, AppContext as _, Context, Pixels, ScrollStrategy, Task, UniformListScrollHandle, point, px,
 };
 
-use crate::{icons::IconHandle, rows::Row, search::Tally, shared::Shared, tab::FilesTab};
+use crate::{
+    grid::Lines, icons::IconHandle, rows::Row, search::Tally, shared::Shared, tab::FilesTab,
+};
 
 /// Rows whose texts and icons are kept ready. A few screens.
 const PREPARED: usize = 600;
+/// The same for icons. A screen has room for far more of the small ones than for rows.
+const PREPARED_CELLS: usize = 4000;
 /// More selected names than this are not remembered for Back.
 const KEPT_NAMES: usize = 2000;
 /// How long rows of a folder on another computer have to stay on the screen until their own icons are fetched. Longer than
 /// a step takes for somebody who passes through folders, or a turn of the wheel for somebody who scrolls.
-const IN_VIEW_FOR: Duration = Duration::from_millis(200);
+pub(crate) const IN_VIEW_FOR: Duration = Duration::from_millis(200);
 
 /// What happened on another thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +186,17 @@ impl Check {
     }
 }
 
+/// The item at the top of the list, for a list whose lines change: with other icons or in another window, a line has
+/// others in it. Without this the list would creep up a little with every turn of the wheel.
+#[derive(Clone, Copy)]
+struct Top {
+    row: usize,
+    /// How far its line is scrolled out.
+    inside: Pixels,
+    /// Where the list was put for it. Somewhere else, the person has scrolled it.
+    scrolled: Pixels,
+}
+
 /// Tells the lists of a tab apart, for what arrives from other threads.
 static NUMBERS: AtomicU64 = AtomicU64::new(0);
 
@@ -197,6 +212,11 @@ pub(crate) struct Listing {
     pub selection: Rc<Selection>,
     pub rows: RowCache<Rc<Row>>,
     pub scroll: UniformListScrollHandle,
+    /// How its items are laid out: one below the other, or in a grid.
+    pub lines: Lines,
+    top: Cell<Option<Top>>,
+    /// The item that the next frame scrolls to, in case it has other lines.
+    aim: Cell<Option<(usize, ScrollStrategy)>>,
     /// How this folder is shown.
     pub view: FolderView,
     /// Nobody has touched the selection yet: the first item has the focus, and the first Down selects it.
@@ -232,6 +252,7 @@ impl Listing {
         opened: Opened,
         view: FolderView,
         restore: Option<Kept>,
+        lines: Lines,
     ) -> (Self, UnboundedReceiver<Wake>) {
         let Opened {
             dir,
@@ -249,8 +270,11 @@ impl Listing {
             snapshot: first,
             dir,
             selection: Rc::default(),
-            rows: RowCache::new(PREPARED),
+            rows: prepared(&lines),
             scroll: UniformListScrollHandle::new(),
+            lines,
+            top: Cell::default(),
+            aim: Cell::default(),
             view,
             fresh: true,
             restore,
@@ -276,6 +300,7 @@ impl Listing {
         view: FolderView,
         tally: Arc<Tally>,
         wake: UnboundedSender<Wake>,
+        lines: Lines,
     ) -> Self {
         Self {
             number: NUMBERS.fetch_add(1, Relaxed),
@@ -285,8 +310,11 @@ impl Listing {
             snapshot: dir.snapshot(),
             dir,
             selection: Rc::default(),
-            rows: RowCache::new(PREPARED),
+            rows: prepared(&lines),
             scroll: UniformListScrollHandle::new(),
+            lines,
+            top: Cell::default(),
+            aim: Cell::default(),
             view,
             fresh: true,
             restore: None,
@@ -392,19 +420,21 @@ impl Listing {
     }
 
     /// Shows what was here when the tab left, and reads the folder again behind it.
-    pub fn come_back(&mut self, restore: Option<Kept>, row_height: Pixels, cx: &App) {
+    pub fn come_back(&mut self, restore: Option<Kept>, lines: Lines, cx: &App) {
         let now = self.dir.snapshot();
         if !now.is_empty() && !matches!(now.state(), LoadState::Failed(_)) {
             self.snapshot = now; // what was still on its way when the tab left
         }
         self.selection = Rc::default();
         self.scroll = UniformListScrollHandle::new();
+        (self.top, self.aim) = Default::default();
+        self.lay_out(lines);
         self.fresh = true;
         self.restore = restore;
         self.stale = false;
         self.watching.active.store(true, Relaxed);
         self.check_now(cx);
-        self.restore_kept(row_height, false);
+        self.restore_kept(false);
         if self.fresh {
             Rc::make_mut(&mut self.selection).focus_row(&self.snapshot, 0);
         }
@@ -450,7 +480,7 @@ impl Listing {
 
     /// Takes over what the model has published. Returns whether the selection or the focus is another one now, or the
     /// item with the focus or the size of the selected ones has changed: what shows it has to look again.
-    pub fn take_snapshot(&mut self, row_height: Pixels) -> bool {
+    pub fn take_snapshot(&mut self) -> bool {
         let now = self.dir.snapshot();
         if now.sequence() == self.snapshot.sequence() {
             return false;
@@ -460,7 +490,7 @@ impl Listing {
             return false; // the message stays until there is something else to show
         }
         if matches!(now.state(), LoadState::Failed(_)) && !now.is_empty() {
-            return self.lose_rows(&now, row_height);
+            return self.lose_rows(&now);
         }
         let before = std::mem::replace(&mut self.snapshot, now);
         if !matches!(
@@ -492,11 +522,11 @@ impl Listing {
         // Below a pixel it is the drawing that has rounded it.
         let scrolled = self.put_at.is_some_and(|at| (at - offset).abs() >= px(1.));
         if before.view().sort == self.snapshot.view().sort {
-            self.keep_place(&before, row_height);
+            self.keep_place(&before);
         } else {
             self.show_new_order();
         }
-        self.restore_kept(row_height, scrolled);
+        self.restore_kept(scrolled);
         self.put_at = self
             .put_at
             .filter(|_| !scrolled && self.check.is_old())
@@ -538,9 +568,9 @@ impl Listing {
 
     /// The folder has just gone away, with a share or a drive. A message stands where the rows were, so nothing may find
     /// them there any more: no click, no key, no command and no preview. What was selected is, once they are back.
-    fn lose_rows(&mut self, now: &Snapshot, row_height: Pixels) -> bool {
+    fn lose_rows(&mut self, now: &Snapshot) -> bool {
         let had_any = !self.selection.is_empty() || self.selection.focus().is_some();
-        self.put_selection_away(row_height);
+        self.put_selection_away();
         self.snapshot = Arc::new(now.without_rows());
         self.tried_again = false;
         self.check = Check::Done;
@@ -548,27 +578,102 @@ impl Listing {
     }
 
     /// Selects nothing until the folder has been read again.
-    pub fn put_selection_away(&mut self, row_height: Pixels) {
-        self.restore = Some(self.keep(row_height));
+    pub fn put_selection_away(&mut self) {
+        self.restore = Some(self.keep());
         self.selection = Rc::default();
         self.fresh = true;
     }
 
-    /// Keeps the same item in the first visible row, whatever came or went above it. At the top the list stays at the
-    /// top: a new first item is news.
-    fn keep_place(&mut self, before: &Snapshot, row_height: Pixels) {
-        let scrolled = -self.scroll_offset();
-        if scrolled <= px(0.) || row_height <= px(0.) {
+    /// Takes over how the items are laid out now. The item at the top stays there, and so does the one with the focus if
+    /// it is in sight.
+    pub fn lay_out(&mut self, lines: Lines) {
+        let was = self.lines;
+        if was == lines {
             return;
         }
-        let first = (scrolled / row_height).floor() as usize;
-        let inside = scrolled - row_height * first as f32;
+        let top = self.top_item();
+        let offset = self.scroll_offset();
+        let is_put = self.put_at.is_some_and(|at| (at - offset).abs() < px(1.));
+        let focus = self.selection.focused_row(&self.snapshot);
+        let height = {
+            let state = self.scroll.0.borrow();
+            state.last_item_size.map_or(px(0.), |size| size.item.height)
+        };
+        let in_sight = focus.filter(|row| {
+            let top = was.top_of(*row) + offset;
+            top + was.height > px(0.) && top < height
+        });
+        self.lines = lines;
+        if was.picture() != lines.picture() {
+            self.rows = prepared(&lines); // with icons of the other size
+        }
+        if lines.cells.is_some() {
+            let handle = self.scroll.0.borrow().base_handle.clone();
+            handle.set_offset(point(px(0.), handle.offset().y)); // Details can be scrolled sideways
+        }
+        if let Some((row, inside)) = top {
+            self.scroll_to_inside(row, inside * (lines.height / was.height));
+        }
+        if is_put {
+            self.put_at = Some(self.scroll_offset());
+        }
+        let waits = self.scroll.0.borrow().deferred_scroll_to_item.is_some();
+        match self.aim.get().filter(|_| waits) {
+            Some((row, strategy)) => self.scroll_to_row(row, strategy),
+            None => {
+                if let Some(row) = in_sight {
+                    self.scroll_to_row(row, ScrollStrategy::Nearest);
+                }
+            }
+        }
+    }
+
+    /// Scrolls to an item with the next frame.
+    pub fn scroll_to_row(&self, row: usize, strategy: ScrollStrategy) {
+        self.aim.set(Some((row, strategy)));
+        self.scroll
+            .scroll_to_item(self.lines.line_of(row), strategy);
+    }
+
+    /// The first item of the line at the top, or the one that it was scrolled to, and how far that line is scrolled out.
+    /// `None` at the top of the list.
+    fn top_item(&self) -> Option<(usize, Pixels)> {
+        let scrolled = -self.scroll_offset();
+        if scrolled <= px(0.) {
+            return None;
+        }
+        let known = |top: &Top| (top.scrolled - scrolled).abs() < px(1.);
+        if let Some(top) = self.top.get().filter(known) {
+            return Some((top.row, top.inside));
+        }
+        let line = (scrolled / self.lines.height).floor() as usize;
+        let row = line * self.lines.per_line;
+        Some((row, scrolled - self.lines.top_of(row)))
+    }
+
+    /// Scrolls to the line with an item, and so far beyond its top.
+    fn scroll_to_inside(&self, row: usize, inside: Pixels) {
+        let scrolled = self.lines.top_of(row) + inside;
+        self.scroll_to(scrolled);
+        self.top.set(Some(Top {
+            row,
+            inside,
+            scrolled,
+        }));
+    }
+
+    /// Keeps the same item in the first visible row, whatever came or went above it. At the top the list stays at the
+    /// top: a new first item is news.
+    fn keep_place(&mut self, before: &Snapshot) {
+        let Some((first, inside)) = self.top_item() else {
+            return;
+        };
         let row = ScrollAnchor::new(before, first, inside.into())
             .and_then(|mut anchor| anchor.row(before, &self.snapshot));
         if let Some(row) = row
             && row != first
         {
-            self.scroll_to(row_height * row as f32 + inside);
+            self.scroll_to_inside(row, inside);
         }
     }
 
@@ -578,13 +683,13 @@ impl Listing {
         let selection = &self.selection;
         let selected = selection.focus().filter(|&slot| selection.contains(slot));
         if let Some(row) = selected.and_then(|slot| self.snapshot.row_of(slot)) {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            self.scroll_to_row(row, ScrollStrategy::Nearest);
         }
     }
 
     /// Selects what was selected when the person left, as soon as the items are here. `scrolled`: the person has moved
     /// the list since, and it stays there.
-    fn restore_kept(&mut self, row_height: Pixels, scrolled: bool) {
+    fn restore_kept(&mut self, scrolled: bool) {
         let Some(kept) = &self.restore else {
             return;
         };
@@ -600,8 +705,8 @@ impl Listing {
         if focus.is_none() && kept.focus.is_some() && self.check == Check::Running {
             // It may be newer than this list. Meanwhile the list is where it was.
             let top = self.restore.as_mut().and_then(|kept| kept.top.take());
-            if let Some(offset) = self.offset_of(top, row_height) {
-                self.scroll_to(offset);
+            if let Some((row, inside)) = self.find_top(top) {
+                self.scroll_to_inside(row, inside);
             }
             return;
         }
@@ -633,24 +738,23 @@ impl Listing {
         if scrolled {
             return;
         }
-        match self.offset_of(kept.top, row_height) {
-            Some(offset) => self.scroll_to(offset),
+        match self.find_top(kept.top) {
+            Some((row, inside)) => self.scroll_to_inside(row, inside),
             None => {
                 if let Some(row) = focus {
-                    self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+                    self.scroll_to_row(row, ScrollStrategy::Center);
                 }
             }
         }
     }
 
-    fn offset_of(&self, top: Option<(Name, f32)>, row_height: Pixels) -> Option<Pixels> {
+    fn find_top(&self, top: Option<(Name, f32)>) -> Option<(usize, Pixels)> {
         let (name, inside) = top?;
-        let row = self.snapshot.find(name.as_ref())?;
-        Some(row_height * row as f32 + px(inside))
+        Some((self.snapshot.find(name.as_ref())?, px(inside)))
     }
 
     /// What to remember of it in the history.
-    pub fn keep(&self, row_height: Pixels) -> Kept {
+    pub fn keep(&self) -> Kept {
         if let Some(kept) = &self.restore {
             return kept.clone(); // it never finished loading
         }
@@ -663,22 +767,16 @@ impl Listing {
         } else {
             Vec::new()
         };
-        let scrolled = -self.scroll_offset();
-        let first = (scrolled / row_height.max(px(1.))).floor().max(0.) as usize;
         Kept {
             selected,
             focus: self
                 .selection
                 .focus()
                 .and_then(|slot| Some(self.snapshot.item(slot)?.name.to_name())),
-            top: self
-                .snapshot
-                .row(first)
-                .filter(|_| scrolled > px(0.))
-                .map(|item| {
-                    let inside = scrolled - row_height * first as f32;
-                    (item.name.to_name(), inside.into())
-                }),
+            top: self.top_item().and_then(|(first, inside)| {
+                let item = self.snapshot.row(first)?;
+                Some((item.name.to_name(), inside.into()))
+            }),
         }
     }
 
@@ -795,6 +893,13 @@ impl Listing {
         cx.background_spawn(async move { drop((dir, snapshot)) })
             .detach();
     }
+}
+
+fn prepared(lines: &Lines) -> RowCache<Rc<Row>> {
+    RowCache::new(match lines.cells {
+        Some(_) => PREPARED_CELLS,
+        None => PREPARED,
+    })
 }
 
 fn watch(

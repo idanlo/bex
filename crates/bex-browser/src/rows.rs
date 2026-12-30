@@ -1,12 +1,21 @@
 //! The texts and the icon of a row, made once and then only drawn.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use bex_core::{Location, dir::Item, entry::Attrs, path::LocalPath};
+use bex_core::{
+    Location,
+    dir::Item,
+    entry::{Attrs, Kind},
+    path::LocalPath,
+};
 use bex_platform::{IconOf, Services};
-use gpui::SharedString;
+use bex_ui::NameLine;
+use gpui::{Pixels, SharedString};
 
-use crate::icons::{IconHandle, Icons};
+use crate::{
+    icons::{IconHandle, Icons},
+    pictures::Wanted,
+};
 
 /// Everything a row shows.
 pub(crate) struct Row {
@@ -17,11 +26,18 @@ pub(crate) struct Row {
     /// Of a search result: the folder it is in.
     pub folder: SharedString,
     pub icon: IconHandle,
+    /// What the file itself may look like, in the icon views.
+    pub picture: Option<Rc<Wanted>>,
     /// Hidden items are drawn weaker.
     pub hidden: bool,
     /// The automation id goes by position, and the item can be in another row tomorrow.
     id: RefCell<Option<(usize, SharedString)>>,
+    /// The name below a picture, for one width and text size.
+    name_lines: RefCell<Option<NameFor>>,
 }
+
+/// The lines of a name, and the width and text size they were made for.
+type NameFor = (Pixels, f32, Rc<[NameLine]>);
 
 impl Row {
     /// `files.row:7`.
@@ -32,6 +48,23 @@ impl Row {
                 let made = SharedString::from(format!("files.row:{row}"));
                 id.insert((row, made)).1.clone()
             }
+        }
+    }
+
+    /// The name as it is drawn in a cell with so much room for it. `make` works it out once.
+    pub fn name_lines(
+        &self,
+        width: Pixels,
+        text_scale: f32,
+        make: impl FnOnce() -> Vec<NameLine>,
+    ) -> Rc<[NameLine]> {
+        match &mut *self.name_lines.borrow_mut() {
+            Some((for_width, for_scale, lines))
+                if (*for_width, *for_scale) == (width, text_scale) =>
+            {
+                lines.clone()
+            }
+            lines => lines.insert((width, text_scale, make().into())).2.clone(),
         }
     }
 
@@ -59,6 +92,8 @@ pub(crate) struct Preparing<'a> {
     pub network_drives: Option<&'a [char]>,
     /// Physical pixels of an icon.
     pub icon_size: u32,
+    /// For the icon views: what a file looks like by itself comes from [`Pictures`](crate::pictures::Pictures).
+    pub in_grid: bool,
     pub show_extensions: bool,
     /// For search results: the folder that was searched.
     pub within: Option<&'a Location>,
@@ -82,8 +117,16 @@ impl Preparing<'_> {
                 self.within,
             )
         };
+        let own = icon_of(&item);
+        let picture = self.in_grid.then(|| wanted(&item, &own)).flatten();
+        let icon = match own {
+            IconOf::Item(_) if self.in_grid => match item.kind.is_container() {
+                true => IconOf::Folder,
+                false => IconOf::Extension(extension_of(&item)),
+            },
+            own => own,
+        };
         let far = (item.folder.local()).is_some_and(|folder| is_far(folder, self.network_drives));
-        let icon = icon_of(&item);
         let icon = match far {
             true => self.icons.get_later(icon, self.icon_size),
             false => self.icons.get(icon, self.icon_size),
@@ -95,8 +138,10 @@ impl Preparing<'_> {
             size: text("size"),
             folder: text("folder"),
             icon,
+            picture,
             hidden: item.attrs.contains(Attrs::HIDDEN),
             id: RefCell::default(),
+            name_lines: RefCell::default(),
         })
     }
 }
@@ -126,6 +171,31 @@ pub(crate) fn text(
             .map(|size| format.size(size).into())
             .unwrap_or_default(),
     }
+}
+
+fn extension_of(item: &Item<'_>) -> Arc<str> {
+    let extension = String::from_utf8_lossy(item.name.extension()).to_lowercase();
+    extension.into()
+}
+
+/// What there may be to see of an item besides the icon of its type: an icon of its own, or a thumbnail. Only of what is
+/// on a disk or a share: for S3 and archives the file would have to be fetched.
+fn wanted(item: &Item<'_>, own: &IconOf) -> Option<Rc<Wanted>> {
+    // Where these lead may be anywhere.
+    let elsewhere = Attrs::LINK | Attrs::JUNCTION | Attrs::APP_ALIAS;
+    let path = match own {
+        IconOf::Item(path) => path.clone(),
+        _ if item.kind != Kind::File || item.size == Some(0) => return None,
+        _ if item.attrs.intersects(elsewhere) => return None,
+        _ => item.folder.local()?.join(&item.name.to_name())?,
+    };
+    Some(Rc::new(Wanted {
+        path,
+        modified: item.modified,
+        bytes: item.size,
+        extension: extension_of(item),
+        is_icon: matches!(own, IconOf::Item(_)),
+    }))
 }
 
 /// Which icon an item has. Nothing is looked at for it: that is up to the shell's own thread.

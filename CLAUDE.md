@@ -97,13 +97,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   messages sent by a script: lost 4 times of 4. A repair existed only on the branch of "Bex stays ready", which was
   dropped: write the files, with a time limit, when the message comes.
 
-- **`bex-browser`: a drag right after Back on a slow server opens the rename box** (new in 0.1.6, which keeps lists for
-  Back). While the list from memory is still compared with the server, a drag of the selected file by its name is held
-  back, as intended; but when the button comes up, the press still counts as the second click on the name. Nothing is
-  moved, and what is typed next would rename the file. Seen in 4 of 4 tries with answers 300 ms or more late, not with
-  60 ms. Read in the code, not tried: where `pointer_moved` in `mouse.rs` returns because the list is not compared yet,
-  clear `press.again` and `press.waits`; with several files selected the same path may cut the selection to one.
-  To see it: `hang4.ps1` in `~/.cache/bex/out/rc-files-kit/hang/`.
 - **`bex-browser`: Ctrl+V of a picture or text while Quick Look is open** makes the file and opens its name for typing
   behind Quick Look: what is typed next renames the file unseen, and the first Esc does not close Quick Look
   (`start_rename` in `rename.rs`, reached from `paste_content`). Leave the name closed while Quick Look is open.
@@ -199,6 +192,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-preview`: after a file on a server that doesn't answer, the next file elsewhere can take up to 2 s to show**, which is
   how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
   open: only two threads close files, and closing waits for the server too.
+
+- **Grouping is not built** (`bex-browser`): `ux-spec.md` promises "Group by" in the Sort and View menus, group headers and
+  `files.group:` ids; the setting of a folder has a place for it (`group` in `folders.rs`), and no list shows it. Nor are the
+  buttons "Details" and "Large icons" at the right end of the status bar (`status.details`, `status.icons`). Found on 30 Dec 2026.
+- **`bex-preview`: a thumbnail from Windows may be drawn with too light edges** (read in the code on 30 Dec 2026, not tried):
+  `pipeline/session.rs` hands it to `from_premultiplied_bgra`, while `bex-platform` gives it with straight alpha. The icon
+  grid takes it as straight. Only a picture that is partly see-through would show it.
 
 Whoever finds another one writes it here.
 

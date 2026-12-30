@@ -29,6 +29,7 @@ use serde_json::json;
 use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod archives;
+mod grid;
 mod kept;
 mod objects;
 mod pins;
@@ -245,7 +246,7 @@ impl Fixture {
     fn is_visible(&mut self, row: usize) -> bool {
         self.tab.read_with(&self.cx, |tab, _| {
             let listing = tab.listing.as_ref().expect("a folder");
-            let (first, last) = crate::keys::visible_rows(listing, tab.row_height);
+            let (first, last) = crate::keys::visible_rows(listing);
             (first..=last).contains(&row)
         })
     }
@@ -1012,7 +1013,7 @@ fn the_focused_row_stays_above_what_comes_from_below(cx: &mut TestAppContext) {
         }
     });
     let height = f.listing(|list| list.scroll.0.borrow().base_handle.bounds().size.height);
-    let row_height = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    let row_height = f.listing(|list| list.lines.height);
     let last_row = (height / row_height) as usize - 1;
     let mut shrinks_at = |row: usize, scrolled: bool| {
         f.cx.simulate_resize(size(px(1200.), px(800.)));

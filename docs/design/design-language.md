@@ -576,8 +576,8 @@ the end of the Name column. Selected text is white on `system-accent-color`.
 | Extra large icons | 272 wide | 256 | Two lines, centered |
 | Large icons | 112 wide, 148 high for two lines | 96 | Two lines, centered, 4 px below |
 | Medium icons | 88 wide | 48 | Two lines, centered |
-| List | 240 wide, row height as set | 16 | One line. Fills down, then across |
-| Tiles | 240 x 56 | 40 | Name, then type and size in `text-fill-color-secondary` |
+
+Sizes between these, in steps of 16 px, follow the same rule: a cell is as wide as its picture and the padding, and at least 88. They stand at the left; what is left of the width belongs to the folder. List and Tiles aren't built.
 
 Cells have 8 px padding and a 4 px gap. States match rows, but selected cells don't join. Thumbnails fit inside the square, keep their proportions, and have a 1 px `card-stroke-color-default` edge.
 

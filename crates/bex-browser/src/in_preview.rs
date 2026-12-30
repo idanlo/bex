@@ -15,7 +15,7 @@ use bex_settings::FolderView;
 use bex_workbench::{OpenIn, SelectedItem, TabItem as _, TabRequest, Workbench};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement as _,
-    Pixels, Point, WeakEntity, Window,
+    Pixels, Point, Styled as _, WeakEntity, Window,
 };
 
 use crate::{
@@ -145,7 +145,9 @@ impl FilesTab {
     /// element that has the [`keys`](Self::keys).
     pub fn name_editor(&self, cx: &Context<Self>) -> Option<(Location, AnyElement)> {
         let renaming = self.renaming.as_ref()?;
-        let field = crate::list::name_field(renaming, cx).into_any_element();
+        let field = crate::list::name_field(renaming, cx)
+            .flex_1()
+            .into_any_element();
         Some((renaming.place().clone(), field))
     }
 

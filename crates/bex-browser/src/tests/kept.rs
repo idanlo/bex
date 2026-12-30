@@ -1,5 +1,7 @@
 //! The folders a tab has left come from memory, and the selected one is read before it is opened.
 
+use std::time::Duration;
+
 use bex_core::{NameRef, backend::Caps, path::LocalPath, testing::Gate};
 use bex_workbench::SearchScope;
 
@@ -15,7 +17,7 @@ fn many(disk: &MemBackend) {
 }
 
 impl Fixture {
-    fn goes(&mut self, place: &str) {
+    pub(super) fn goes(&mut self, place: &str) {
         let (tab, place) = (self.tab.clone(), at(place));
         self.cx
             .update(|_, cx| tab.update(cx, |tab, cx| tab.go(place, None, cx)));
@@ -24,7 +26,7 @@ impl Fixture {
     }
 
     /// Goes back without waiting for anything.
-    fn back(&mut self) {
+    pub(super) fn back(&mut self) {
         let tab = self.tab.clone();
         self.cx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.navigate(NavigateTo::Back, window, cx));
@@ -60,7 +62,7 @@ impl Fixture {
         panic!("the list is never compared with its folder");
     }
 
-    fn top(&mut self) -> Pixels {
+    pub(super) fn top(&mut self) -> Pixels {
         self.listing(|listing| listing.scroll.0.borrow().base_handle.offset().y)
     }
 
@@ -458,7 +460,7 @@ fn who_scrolls_meanwhile_stays_there(cx: &mut TestAppContext) {
     let handle = f.listing(|listing| listing.scroll.0.borrow().base_handle.clone());
     handle.set_offset(gpui::point(px(0.), px(-2000.)));
     f.settle();
-    let row = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    let row = f.listing(|list| list.lines.height);
     gate.release();
     f.compared();
     assert_eq!(f.selected(), ["later"]);
@@ -542,6 +544,42 @@ fn a_drag_takes_what_is_on_the_screen(cx: &mut TestAppContext) {
     f.compared();
     assert_eq!(taken(&mut f), [r"C:\work\b.txt"]);
     assert!(!move_to(&mut f, 30.), "Windows has it now");
+}
+
+/// The button comes up while the drag still waits for the list: that is no click on the item, so no name opens and the
+/// other selected items stay selected.
+#[gpui::test]
+fn a_drag_that_had_to_wait_is_no_click(cx: &mut TestAppContext) {
+    for others in [false, true] {
+        let mut f = Fixture::new(cx, r"C:\work", small);
+        f.click(2, Modifiers::none());
+        if others {
+            f.click(3, ctrl());
+        }
+        // The first click after the window came to the front never renames.
+        f.cx.executor().advance_clock(Duration::from_secs(1));
+        f.goes(r"C:\work\sub");
+        let gate = f.disk.stall(Op::List, 1);
+        f.back();
+        f.settle();
+        // On the name: there a second click renames.
+        f.tab.update_in(&mut f.cx, |tab, window, cx| {
+            window.focus(&tab.focus_handle, cx)
+        });
+        let from = f.row(2) + gpui::point(px(24.), px(0.));
+        let to = from + gpui::point(px(20.), px(0.));
+        f.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        f.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        f.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        f.settle();
+        f.cx.executor().advance_clock(Duration::from_secs(1));
+        f.settle();
+        let selected = f.listing(|listing| listing.selection.len());
+        assert!(f.tab.read_with(&f.cx, |tab, _| tab.renaming.is_none()));
+        assert_eq!(selected, if others { 2 } else { 1 });
+        gate.release();
+        f.compared();
+    }
 }
 
 #[gpui::test]

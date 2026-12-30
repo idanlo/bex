@@ -225,10 +225,7 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(IN_LIST, "view.extra_large_icons", "ctrl-shift-1"),
     within(IN_LIST, "view.large_icons", "ctrl-shift-2"),
     within(IN_LIST, "view.medium_icons", "ctrl-shift-3"),
-    within(IN_LIST, "view.list", "ctrl-shift-4"),
-    within(IN_LIST, "view.list", "ctrl-shift-5"),
     within(IN_LIST, "view.details", "ctrl-shift-6"),
-    within(IN_LIST, "view.tiles", "ctrl-shift-7"),
     within(IN_LIST, "view.details", "ctrl-shift-8"),
     // The storage map. Backspace is Up here: "back out" of a rectangle, not back in the history.
     within(IN_STORAGE, "movement.up", "up"),
@@ -664,10 +661,7 @@ mod tests {
             "ctrl-shift-1",
             "ctrl-shift-2",
             "ctrl-shift-3",
-            "ctrl-shift-4",
-            "ctrl-shift-5",
             "ctrl-shift-6",
-            "ctrl-shift-7",
             "ctrl-shift-8",
             "ctrl-+",
         ];

@@ -96,9 +96,9 @@ These are targets for the build, not measurements.
 
 | Keys | Does | Source |
 | --- | --- | --- |
-| Up, Down, Left, Right | Moves and selects. In Details, Left and Right scroll sideways | MS |
+| Up, Down, Left, Right | Moves and selects. In Details, Left and Right scroll sideways. In the icon views they go to the item beside, over the end of a line too | MS |
 | Home, End | First and last item | MS |
-| PageUp, PageDown | Moves by one screen less one row. The first press goes to the edge of what is visible | Known |
+| PageUp, PageDown | Moves by one screen less one row, in the icon views one line. The first press goes to the edge of what is visible | Known |
 | Shift with any of these | Selects from the anchor to the new place | MS |
 | Ctrl with any of these | Moves focus only | MS |
 | Ctrl+Shift with any of these | Adds the range to what was already selected | Known |
@@ -129,12 +129,9 @@ These are targets for the build, not measurements.
 | --- | --- | --- |
 | Alt+P | Preview pane on or off | MS |
 | Ctrl+Shift+1, 2, 3 | Extra large, large, medium icons | MS |
-| Ctrl+Shift+4 | List. Bex has no Small icons view | Bex |
-| Ctrl+Shift+5 | List | MS |
-| Ctrl+Shift+6 | Details | MS |
-| Ctrl+Shift+7 | Tiles | MS |
+| Ctrl+Shift+6 | Details. Bex has no Small icons, List and Tiles, so Ctrl+Shift+4, 5 and 7 do nothing | MS |
 | Ctrl+Shift+8 | Details. Bex has no Content view | Bex |
-| Ctrl+wheel | Steps through Details, Tiles, medium, large and extra large icons | MS |
+| Ctrl+wheel | Details, then icons from 48 to 256 px, 16 px for each notch. From 48 px back to Details | Bex |
 | Ctrl+Plus on the number pad | Fits every column to its content | MS |
 
 Alt+Shift+P is Explorer's details pane. Bex has one pane, so it does the same as Alt+P.
@@ -216,7 +213,7 @@ Three separate things: the **selection** (any number of items), the **focus** (o
 | Back and forward buttons | Anywhere | Back and forward |
 | Right-click | Item, empty space, tab, header, navigation item | Context menu, when the button comes up |
 | Shift+right-click | Item or empty space | Windows' own full context menu |
-| Ctrl+wheel | List | Changes the view |
+| Ctrl+wheel | List | Changes the size of the icons, and between them and Details (section 3) |
 | Shift+wheel | List | Scrolls sideways |
 | Wheel | List | Three rows per notch, or the Windows setting |
 
@@ -268,7 +265,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 1. The tab title, address and selection in the navigation pane change on the next frame.
 2. The old list stays for up to 100 ms, because most folders are ready by then. After that it is cleared.
 3. Rows appear in blocks as they are read. The first block fills the screen. Order is final once reading ends, and before that new rows go in where they belong without moving what is under the pointer more than once a second.
-4. Icons start as the generic one for the type and are replaced when the shell answers. A file never shows the icon of a folder. Row height never changes. On a network drive, the icons that programs, shortcuts and the like have of their own are fetched once their rows have stayed in view for 200 ms, from the top down, and drawn several at a time.
+4. Icons start as the generic one for the type and are replaced when the shell answers. A file never shows the icon of a folder. Row height never changes. On a network drive, the icons that programs, shortcuts and the like have of their own, and thumbnails, are fetched once their rows have stayed in view for 200 ms, from the top down, and drawn several at a time.
 5. The Type column has Windows' name for a type from the first moment. Only a type that nobody has seen since Bex started says "PDF File" until Windows has answered. When another program takes over a type, open folders follow.
 6. Pressing Back at any time cancels the load.
 
@@ -473,7 +470,7 @@ Enabled when:
 
 - **New:** Folder (Ctrl+Shift+N) · Shortcut — the file types Windows registers, such as Text Document.
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
-- **View:** Extra large icons · Large icons · Medium icons · List · Details · Tiles — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each.
+- **View:** Extra large icons · Large icons · Medium icons · Details — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each. At a size between the three, none of the first group is marked.
 - **Group by:** None · Name · Date modified · Type · Size.
 - **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Scan storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
@@ -484,6 +481,8 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 ## 10. List and views
 
 - **Details** columns: Name, Date modified, Type, Size. From the header menu also Date created, Attributes, Dimensions (pictures), Length (media). Others: later.
+- **Icons.** One grid, with pictures from 48 to 256 px: Medium is 48, Large 96, Extra large 256, and Ctrl+wheel stops at every 16 px between. The view and the size are remembered for each folder, as the sort order is. The picture stands above the name. A name has two lines at most and is shortened in its middle, so that its end and extension stay; a right-to-left name reads from the right. There are no column headers: the Sort menu does their work. A click beside the picture and the name, but in the cell, is a click on the item.
+- **Thumbnails** in the icon views are those that Windows has for the type: pictures, videos, and PDF and Office files where a program for them brings one. Only items in view are asked for, and what has scrolled away is no longer waited for. The icon of the type stands there until the thumbnail comes, and nothing moves when it does. Finished ones are kept up to 32 MB, and until 30 seconds after the last icon view was left. In S3 and in archives there are only icons.
 - **Order.** By name or type, folders come first. By date or size they mix with files, because a big or new folder is what you are looking for. Names sort as people count: `file2` before `file10`.
 - **Folder sizes** are counted for the folders on screen first, when the disk is quiet. Known sizes are reused until something changes inside. When sorting by size, unknown folders go last and the order updates at most once a second, never while a button is down or within a second of a key.
 - **Sizes** are in the largest unit with three digits: `9.41 KB`, `74.6 KB`, `612 MB`, `1.84 GB`. Under 1,024 bytes: "812 bytes". Units are 1,024-based, as in Windows. The tooltip on a size gives exact bytes.
@@ -1270,8 +1269,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `nav.s3.unread` | "Locations couldn't be read" | `TreeItem` | TreeItem |
 | **List** | | | |
 | `files` | "Files". Description: the folder's path | `List` | List |
-| `files.row:0` and on | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
-| `files.row:0.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | The text in that column | `Label` | Text |
+| `files.row:0` and on, a row or a cell of an icon view | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
+| `files.row:0.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | The text in that column. The icon views have only `.name` | `Label` | Text |
 | `files.group:Today` | "Today, 4 items" | `Button`, expanded | Button |
 | `files.header.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
 | `files.rename` | "Rename". Value: the text | `TextInput` | Edit |

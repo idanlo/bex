@@ -3,13 +3,15 @@
 use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, FontWeight, GlobalElementId, HighlightStyle,
-    IndentAdjustment, InspectorElementId, IntoElement, LayoutId, LineFragment, Pixels, RenderOnce,
-    ShapedLine, SharedString, Style, StyledText, TextStyle, WhiteSpace, Window, px, size,
+    App, AvailableSpace, Bounds, Element, ElementId, Font, FontWeight, GlobalElementId,
+    HighlightStyle, IndentAdjustment, InspectorElementId, IntoElement, LayoutId, LineFragment,
+    Pixels, RenderOnce, ShapedLine, SharedString, Style, StyledText, TextStyle, WhiteSpace, Window,
+    px, size,
 };
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 
 use super::label::LEFT_TO_RIGHT;
+use crate::typography::{Fonts, LIST, text_width};
 
 /// The mark that counts as a Hebrew letter. It has no width.
 const RIGHT_TO_LEFT: char = '\u{200F}';
@@ -157,6 +159,127 @@ fn cut(paragraph: &str, cuts: impl IntoIterator<Item = usize>) -> Vec<Row> {
     };
     cuts.into_iter().chain([paragraph.len()]).map(row).collect()
 }
+
+/// A row of a file name in [`name_lines`], as it is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameLine {
+    /// Only for drawing: it has marks in it that are not in the name.
+    pub text: SharedString,
+    in_front: usize,
+    letters: Range<usize>,
+}
+
+impl NameLine {
+    /// Where the first letters of the name are in this line, up to this byte of the name.
+    pub fn start_of_name(&self, end: usize) -> Range<usize> {
+        let end = end.min(self.letters.end).saturating_sub(self.letters.start);
+        self.in_front..self.in_front + end
+    }
+}
+
+/// A file name in as many lines as it needs, `most` at the most, and whether it had to be shortened for that. The last
+/// line then gives up letters in its middle, so that the extension survives.
+///
+/// It is in the [`LIST`] style. Draw each line by itself, without wrapping. The name runs from left to right as a whole,
+/// also when it is Hebrew, as in [`Label`](crate::Label).
+///
+/// GPUI wraps text by itself too, but shortens only one line in the middle, and puts the end of a Hebrew name first.
+pub fn name_lines(
+    name: &str,
+    most: usize,
+    width: Pixels,
+    fonts: &Fonts,
+    window: &Window,
+) -> (Vec<NameLine>, bool) {
+    // A name on another system can have a line break in it.
+    let name = name.replace(['\n', '\r'], " ");
+    let style = LIST.scaled(fonts.scale);
+    let measure = |text: SharedString| text_width(&text, &fonts.small, style, window);
+    let is_plain = name.is_ascii();
+    let drawn = |row: Row| match is_plain {
+        true => NameLine {
+            text: row.text[row.in_front..].to_owned().into(),
+            in_front: 0,
+            letters: row.letters,
+        },
+        false => NameLine {
+            text: row.text,
+            in_front: row.in_front,
+            letters: row.letters,
+        },
+    };
+    let whole = drawn(cut(&name, []).remove(0));
+    if measure(whole.text.clone()) <= width {
+        return (vec![whole], false);
+    }
+    let font = Font {
+        weight: style.weight,
+        ..fonts.small.clone()
+    };
+    let mut wrapper = window.text_system().line_wrapper(font, style.size);
+    let words = [LineFragment::text(&name)];
+    let cuts = wrapper.wrap_line(&words, width, IndentAdjustment::NoIndent);
+    let cuts: Vec<_> = cuts.map(|cut| cut.ix).collect();
+    let mut lines: Vec<_> = cut(&name, cuts.iter().copied())
+        .into_iter()
+        .map(drawn)
+        .collect();
+    if lines.len() <= most {
+        return (lines, false);
+    }
+    let start = most.checked_sub(2).map_or(0, |last| cuts[last]);
+    lines.truncate(most.saturating_sub(1));
+    // Where letters begin in what is left of the name.
+    let rest = &name[start..];
+    let places: Vec<_> = rest.char_indices().map(|(at, _)| at).collect();
+    // The extension, with its dot, stays whole where there is room for a bit of the name as well.
+    let extension = rest.rfind('.').map_or(0, |dot| rest[dot..].chars().count());
+    let extension = if extension <= LONGEST_EXTENSION {
+        extension
+    } else {
+        0
+    };
+    let shortened = |kept: usize| {
+        let tail = match kept > extension {
+            true => extension.max(kept / 3),
+            false => kept / 3,
+        };
+        let (head, tail) = (places[kept - tail], places.len() - tail);
+        let tail = places.get(tail).copied().unwrap_or(rest.len());
+        let letters = format!(
+            "{}\u{2026}{}",
+            rest[..head].trim_end(),
+            rest[tail..].trim_start()
+        );
+        // The direction of what stands in front decides where digits at the start of this line go.
+        let text = format!("{}{letters}", &name[..start]);
+        let row = cut(&text, (start > 0).then_some(start)).pop()?;
+        let line = drawn(row);
+        let head = start..start + rest[..head].trim_end().len();
+        Some(NameLine {
+            letters: head,
+            ..line
+        })
+    };
+    // Every letter more makes it wider, near enough: the widest that has room is found by halving.
+    let (mut fits, mut too_many) = (1, places.len().min(MOST_LETTERS));
+    while fits + 1 < too_many {
+        let half = (fits + too_many) / 2;
+        let has_room = shortened(half).is_some_and(|line| measure(line.text) <= width);
+        match has_room {
+            true => fits = half,
+            false => too_many = half,
+        }
+    }
+    lines.extend(shortened(fits.min(places.len() - 1)));
+    (lines, true)
+}
+
+/// What follows a dot after more letters than this, the dot included, is hardly an extension.
+const LONGEST_EXTENSION: usize = 6;
+
+/// More letters than any line of a name has room for.
+const MOST_LETTERS: usize = 400;
 
 /// The look of the text around an element. Measuring happens after the elements around it have been left, so it is kept.
 struct Look {
@@ -557,6 +680,65 @@ mod tests {
             cx.update(|window, cx| Look::now(window).rows(&marked, None, window, cx));
         assert!(!wraps);
         assert_eq!(rows.len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_name_below_a_picture_takes_two_lines_and_keeps_its_extension(cx: &mut TestAppContext) {
+        struct Empty;
+        impl Render for Empty {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        cx.update(|cx| crate::Theme::init(crate::ThemeChoice::Dark, cx));
+        let window = cx.add_window(|_, _| Empty);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let marks = [LEFT_TO_RIGHT, RIGHT_TO_LEFT];
+        for name in [
+            "a.txt",
+            "Quarterly report for the northern region final version 12.xlsx",
+            "IMG_20261230_112233_a_long_name_without_any_space_in_it_at_all.jpeg",
+            "חוזה שכירות דירה ברחוב הרצל תל אביב קומה שלישית סופי.docx",
+            "a\nb.txt",
+            "日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語.txt",
+            "",
+        ] {
+            for width in [px(60.), px(96.), px(250.)] {
+                let (lines, shortened) = cx.update(|window, cx| {
+                    let fonts = crate::ActiveTheme::theme(cx).fonts.clone();
+                    let (lines, shortened) = name_lines(name, 2, width, &fonts, window);
+                    for line in &lines {
+                        let wide = text_width(&line.text, &fonts.small, LIST, window);
+                        // In tests a mark is as wide as a letter. It has no width on Windows.
+                        let marks = line.text.matches(marks).count() as f32 * px(12.);
+                        assert!(wide - marks <= width, "{line:?} is {wide:?} in {width:?}");
+                    }
+                    (lines, shortened)
+                });
+                assert!((1..=2).contains(&lines.len()), "{lines:?}");
+                let text = |line: &NameLine| line.text.replace(marks, "");
+                let all: Vec<_> = lines.iter().map(text).collect();
+                if shortened {
+                    let last = all.last().expect("a line");
+                    assert!(last.contains('\u{2026}'), "{all:?}");
+                    let (_, end) = last.rsplit_once('\u{2026}').expect("its end");
+                    assert!(name.ends_with(end), "{all:?}");
+                    if width > px(60.) {
+                        let extension = name.rsplit('.').next().unwrap_or_default();
+                        assert!(end.ends_with(&format!(".{extension}")), "{all:?}");
+                    }
+                } else {
+                    let squeezed = |text: &str| text.replace([' ', '\n'], "");
+                    assert_eq!(squeezed(&all.concat()), squeezed(name));
+                }
+                let first = name.chars().next().map_or(0, char::len_utf8);
+                let marked = &lines[0].text[lines[0].start_of_name(first)];
+                assert!(
+                    name.starts_with(marked) && marked.len() == first,
+                    "{marked}"
+                );
+            }
+        }
     }
 
     #[test]
