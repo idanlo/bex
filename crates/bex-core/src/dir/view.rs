@@ -2,6 +2,7 @@
 
 use memchr::memmem;
 
+use super::group::Grouping;
 use crate::{entry::Attrs, name::NameRef, wtf8};
 
 /// The column that decides the order.
@@ -70,6 +71,8 @@ impl Default for Sort {
 pub struct ViewOptions {
     /// The order.
     pub sort: Sort,
+    /// Rows under headers. Each group is in the order of `sort`.
+    pub group: Option<Grouping>,
     /// Show only names that contain every word of this text, in any order, ignoring case and accents. A word with `*`
     /// or `?` must match the whole name instead, so `*.pdf` finds PDF files. Empty: no filter.
     pub filter: String,

@@ -30,6 +30,7 @@ use crate::{Ahead, BrowserServices, FilesTab, listing::Listing};
 
 mod archives;
 mod grid;
+mod groups;
 mod kept;
 mod objects;
 mod pins;

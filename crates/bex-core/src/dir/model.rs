@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use super::{
     Change,
     entries::{Arena, CHUNK_SLOTS, Entries, Slot},
+    group::{Group, GroupBy, Letters, of_size},
     snapshot::{FileType, LoadState, Snapshot, Timing},
     view::{Matcher, SortBy, ViewOptions},
 };
@@ -316,7 +317,10 @@ impl Model {
                 if view == self.view {
                     return Urgency::None;
                 }
-                if view.sort != self.view.sort || view.filter != self.view.filter {
+                if view.sort != self.view.sort
+                    || view.group != self.view.group
+                    || view.filter != self.view.filter
+                {
                     self.release();
                 }
                 if view.filter != self.view.filter {
@@ -1117,6 +1121,86 @@ impl Model {
         }
     }
 
+    /// Puts the rows of a group together, each group in the order that the rows have now.
+    fn group(&mut self, order: &mut Vec<Slot>) -> Vec<Group> {
+        let Some(grouping) = self.view.group else {
+            return Vec::new();
+        };
+        let start = Instant::now();
+        let letters = Letters::new(|text| {
+            let mut key = Vec::new();
+            self.keyer.push_key(NameRef::new(text), &mut key);
+            key
+        });
+        let e = &self.entries;
+        let group_of = |&slot: &Slot| {
+            let held = if self.held.is_empty() {
+                None
+            } else {
+                self.held(slot)
+            };
+            let group = match grouping.by {
+                // The key of a held item is the one of the name it was held with.
+                GroupBy::Name => letters.group(self.keys.get(slot)),
+                GroupBy::Modified(_) => {
+                    let time = held.map_or_else(|| e.modified(slot), |held| held.was.modified);
+                    grouping.by.of_time(time)
+                }
+                GroupBy::Type => {
+                    let file_type = held.map_or_else(|| e.file_type(slot), |held| held.file_type);
+                    self.type_ranks[file_type as usize] as usize
+                }
+                GroupBy::Size => {
+                    let size = held.map_or_else(|| e.size(slot), |held| held.size);
+                    of_size(size.filter(|_| !e.kind(slot).is_container()))
+                }
+            };
+            group as u32
+        };
+        let groups: Vec<u32> = order.iter().map(group_of).collect();
+        // There are few groups, so counting is quicker than sorting.
+        let mut counts = vec![0; groups.iter().max().map_or(0, |&last| last as usize + 1)];
+        groups.iter().for_each(|&group| counts[group as usize] += 1);
+        let mut headers = Vec::new();
+        let mut next = vec![0; counts.len()];
+        let mut row = 0;
+        for at in 0..counts.len() {
+            let group = if grouping.descending {
+                counts.len() - 1 - at
+            } else {
+                at
+            };
+            if counts[group] == 0 {
+                continue;
+            }
+            next[group] = row;
+            headers.push((group, row..row + counts[group]));
+            row += counts[group];
+        }
+        let mut grouped = order.clone();
+        for (&slot, &group) in order.iter().zip(&groups) {
+            let row = &mut next[group as usize];
+            grouped[*row] = slot;
+            *row += 1;
+        }
+        let headers = headers
+            .into_iter()
+            .map(|(group, rows)| Group {
+                name: match grouping.by.name(group) {
+                    Some(name) => name.into(),
+                    None => {
+                        let file_type = self.type_ranks.iter().position(|&r| r as usize == group);
+                        file_type.map_or_else(Default::default, |at| self.types[at].name.clone())
+                    }
+                },
+                rows,
+            })
+            .collect();
+        *order = grouped;
+        self.timing.sorting += start.elapsed();
+        headers
+    }
+
     /// The rows to show, and how many of them are leading folders.
     fn build_order(&mut self) -> (Vec<Slot>, usize) {
         let start = Instant::now();
@@ -1185,8 +1269,15 @@ impl Model {
             SortBy::Folder => self.rank_places(),
             _ => {}
         }
+        if matches!(self.view.group.map(|group| group.by), Some(GroupBy::Type)) {
+            self.rank_types();
+        }
         self.make_plain_names();
-        let (order, folders) = self.build_order();
+        let (mut order, mut folders) = self.build_order();
+        let groups = self.group(&mut order);
+        if !groups.is_empty() {
+            folders = 0;
+        }
         let hidden = self
             .by_name
             .iter()
@@ -1207,6 +1298,7 @@ impl Model {
             types: self.types.clone(),
             order,
             folders,
+            groups,
             view: self.view.clone(),
             state: self.state.clone(),
             total: self.live,
@@ -1223,7 +1315,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::{
-        dir::{Selection, Sort},
+        dir::{Date, Days, Grouping, Selection, Sort},
         entry::{Attrs, Time},
         error::Error,
         sort::NaturalKeyer,
@@ -1272,6 +1364,129 @@ mod tests {
         model.handle(Message::Batch(1, items));
         model.handle(Message::Finished(1, Ok(false)));
         model
+    }
+
+    fn grouped(by: GroupBy, descending: bool, sort: Sort) -> ViewOptions {
+        ViewOptions {
+            sort,
+            group: Some(Grouping { by, descending }),
+            ..Default::default()
+        }
+    }
+
+    /// Every header with what is under it.
+    fn groups(snapshot: &Snapshot) -> Vec<(String, Vec<String>)> {
+        let names = names(snapshot);
+        let groups = snapshot.groups().iter();
+        groups
+            .map(|group| (group.name.to_string(), names[group.rows.clone()].to_vec()))
+            .collect()
+    }
+
+    fn shown(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        let owned = |names: &[&str]| names.iter().map(|&name| name.into()).collect();
+        let groups = groups.iter();
+        groups
+            .map(|(name, rows)| ((*name).into(), owned(rows)))
+            .collect()
+    }
+
+    #[test]
+    fn groups_keep_the_order_of_the_rows() {
+        let items = || {
+            vec![
+                Entry::file("10.txt", 5),
+                Entry::file("apple.pdf", 0),
+                Entry::file("Quince.txt", 20_000),
+                Entry::folder("house"),
+                Entry::file("banana.txt", 7),
+                Entry::file("_first.txt", 5),
+                Entry::file("\u{5d0}.pdf", 5),
+                Entry::file("igloo.txt", 5),
+            ]
+        };
+        let by_name = Sort::new(SortBy::Name);
+        let of = |view: ViewOptions| groups(&filled(items(), view).snapshot());
+        assert_eq!(
+            of(grouped(GroupBy::Name, false, by_name)),
+            shown(&[
+                ("0 \u{2013} 9", &["10.txt"]),
+                ("A \u{2013} H", &["house", "apple.pdf", "banana.txt"]),
+                ("I \u{2013} P", &["igloo.txt"]),
+                ("Q \u{2013} Z", &["Quince.txt"]),
+                ("Other", &["_first.txt", "\u{5d0}.pdf"]),
+            ])
+        );
+        assert_eq!(
+            of(grouped(GroupBy::Size, true, by_name.reversed())),
+            shown(&[
+                ("Unspecified", &["house"]),
+                ("Small (16 KB - 1 MB)", &["Quince.txt"]),
+                (
+                    "Tiny (0 - 16 KB)",
+                    &[
+                        "\u{5d0}.pdf",
+                        "igloo.txt",
+                        "banana.txt",
+                        "10.txt",
+                        "_first.txt"
+                    ]
+                ),
+                ("Empty (0 KB)", &["apple.pdf"]),
+            ])
+        );
+        let of_types = of(grouped(GroupBy::Type, false, Sort::new(SortBy::Size)));
+        assert_eq!(of_types[0], shown(&[("File folder", &["house"])])[0]);
+        assert_eq!(
+            of_types[1],
+            shown(&[("PDF File", &["\u{5d0}.pdf", "apple.pdf"])])[0]
+        );
+        assert_eq!(of_types[2].1[..2], ["Quince.txt", "banana.txt"]);
+    }
+
+    #[test]
+    fn groups_come_and_go_with_their_items() {
+        let mut model = filled(
+            vec![Entry::file("a", 1), Entry::file("b", 0)],
+            grouped(GroupBy::Size, false, Sort::default()),
+        );
+        let count = |snapshot: &Snapshot| snapshot.groups().len();
+        let before = model.snapshot();
+        assert_eq!(count(&before), 2);
+        assert_eq!((before.group_of(1), before.group_of(2)), (Some(1), None));
+        model.handle(changes(vec![Change::Removed("b".into(), None)]));
+        assert_eq!(
+            groups(&model.snapshot()),
+            shown(&[("Tiny (0 - 16 KB)", &["a"])])
+        );
+        model.handle(changes(vec![Change::Added(Entry::file("c", 2 << 20))]));
+        let after = model.snapshot();
+        assert_eq!(
+            groups(&after),
+            shown(&[
+                ("Tiny (0 - 16 KB)", &["a"]),
+                ("Medium (1 - 128 MB)", &["c"])
+            ])
+        );
+        assert_eq!(count(&after.without_rows()), 0);
+        model.handle(Message::View(ViewOptions::default()));
+        assert_eq!(count(&model.snapshot()), 0);
+    }
+
+    #[test]
+    fn a_held_item_stays_in_its_group() {
+        let mut model = filled(
+            vec![Entry::file("a", 1), Entry::file("z", 1)],
+            grouped(GroupBy::Name, false, Sort::default()),
+        );
+        let slot = model.snapshot().slot(0).unwrap();
+        model.handle(Message::Hold(slot));
+        model.handle(changes(vec![renamed("a", Entry::file("zz", 1))]));
+        let of = |model: &mut Model| groups(&model.snapshot());
+        let held = shown(&[("A \u{2013} H", &["zz"]), ("Q \u{2013} Z", &["z"])]);
+        assert_eq!(of(&mut model), held);
+        model.handle(Message::Release);
+        assert_eq!(of(&mut model), shown(&[("Q \u{2013} Z", &["z", "zz"])]));
     }
 
     #[test]
@@ -1949,8 +2164,27 @@ mod tests {
         let filter = prop_oneof![
             3 => Just(""), 1 => Just("a"), 1 => Just("e"), 1 => Just("b 1"), 1 => Just("*b"),
         ];
-        (by, any::<[bool; 4]>(), filter).prop_map(
-            |(by, [descending, folders_first, hidden, protected], filter)| ViewOptions {
+        // The entries are from the first 60 steps after 1601, so some borders have to be there.
+        let days = Days::new(
+            Date {
+                year: 1601,
+                month: 1,
+                day: 1,
+            },
+            0,
+            |date| Time::from_filetime(i64::from(date.day + date.month)),
+        );
+        let group = prop_oneof![
+            Just(GroupBy::Name),
+            Just(GroupBy::Modified(days)),
+            Just(GroupBy::Type),
+            Just(GroupBy::Size),
+        ];
+        let group = (group, any::<bool>()).prop_map(|(by, descending)| Grouping { by, descending });
+        let group = proptest::option::of(group);
+        (by, any::<[bool; 4]>(), filter, group).prop_map(
+            |(by, [descending, folders_first, hidden, protected], filter, group)| ViewOptions {
+                group,
                 sort: Sort {
                     by,
                     descending,
@@ -2054,6 +2288,25 @@ mod tests {
                     value
                 })
                 .then(by_name)
+            });
+            let grouped = |(e, size): &(Entry, Option<u64>)| {
+                let grouping = view.group?;
+                let group = match grouping.by {
+                    GroupBy::Name => {
+                        let letters = Letters::new(|text| key(text));
+                        (letters.group(&key(&e.name.display())), Vec::new())
+                    }
+                    GroupBy::Modified(_) => (grouping.by.of_time(e.modified), Vec::new()),
+                    GroupBy::Type => (0, key(&type_text(e))),
+                    GroupBy::Size => (of_size(size.filter(|_| e.kind == Kind::File)), Vec::new()),
+                };
+                Some(group)
+            };
+            rows.sort_by(|a, b| match view.group {
+                Some(Grouping {
+                    descending: true, ..
+                }) => grouped(b).cmp(&grouped(a)),
+                _ => grouped(a).cmp(&grouped(b)),
             });
             rows.iter()
                 .map(|(e, _)| e.name.display().into_owned())

@@ -7,11 +7,11 @@ use std::{
 
 use bex_core::{
     Location, Name,
-    dir::{LoadState, Selection, Sort, SortBy, ViewOptions},
+    dir::{GroupBy, Grouping, LoadState, Selection, Sort, SortBy, ViewOptions},
     entry::Kind,
     error::ErrorKind,
 };
-use bex_platform::{DriveKind, IconOf, KnownFolder};
+use bex_platform::{DriveKind, Format, IconOf, KnownFolder};
 use bex_settings::{FolderView, NewTab, Settings, perf};
 use bex_ui::{IconName, IconSource};
 use bex_workbench::{
@@ -338,8 +338,12 @@ impl FilesTab {
     pub fn neighbour(&self, offset: isize) -> Option<SelectedItem> {
         let listing = self.ready()?;
         let snapshot = &listing.snapshot;
-        let row = listing.selection.focused_row(snapshot)?;
-        let item = snapshot.row(row.checked_add_signed(offset)?)?;
+        let mut row = listing.selection.focused_row(snapshot)?;
+        // As Quick Look walks: not into groups that are closed.
+        for _ in 0..offset.unsigned_abs() {
+            row = listing.plan.next_shown(row, offset > 0)?;
+        }
+        let item = snapshot.row(row)?;
         Some(SelectedItem {
             location: snapshot.location_of(item.slot)?,
             entry: item.to_entry(),
@@ -400,6 +404,7 @@ impl FilesTab {
 
     /// Reads the place again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.group_by_today(cx);
         if let Some(search) = &self.results {
             search.folder.dir.refresh();
             return self.search_again(true, cx);
@@ -576,7 +581,7 @@ impl FilesTab {
         };
         let options = self.options(&view, None, cx);
         let kept = &self.history[self.current].kept;
-        let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
+        let restore = kept.is_something().then(|| kept.clone());
         if let Some(mut listing) = self.take_kept(&location, &view, &options, cx) {
             listing.come_back(restore, self.lines_for(&view, cx), cx);
             self.listing = Some(listing);
@@ -914,6 +919,7 @@ impl FilesTab {
         if let Some(listing) = &mut self.listing {
             listing.fresh = false;
             listing.restore = None;
+            listing.header = None;
         }
         if self.behind.is_none() {
             self.look_ahead_soon(cx);
@@ -939,6 +945,9 @@ impl FilesTab {
 
     /// The window came to the front: a folder that nobody watches may have changed, or one on a server that doesn't tell.
     fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.active {
+            self.group_by_today(cx);
+        }
         if self.active {
             // For all folders of all tabs, so once is enough. Those in the back are read when they come to the front.
             Shared::of(cx).services.platform.watcher.check();
@@ -1026,6 +1035,10 @@ impl FilesTab {
         };
         if listing.view == view {
             return;
+        }
+        if listing.view.group != view.group {
+            // Other groups, which nobody has closed yet.
+            (listing.closed, listing.header) = Default::default();
         }
         if listing.tally.is_some() {
             // The order of results is not the order of the folder.
@@ -1174,22 +1187,36 @@ pub(crate) fn folder_view(location: &Location, cx: &App) -> FolderView {
         } else {
             SortBy::Name
         }),
+        group: is_downloads.then_some(SortBy::Modified),
         ..FolderView::default()
     }
 }
 
 pub(crate) fn view_options(view: &FolderView, search: Option<&str>, cx: &App) -> ViewOptions {
-    let settings = Shared::of(cx).services.settings.get();
-    options_for(view, search, &settings)
+    let services = &Shared::of(cx).services;
+    let format = &*services.platform.format;
+    options_for(view, search, &services.settings.get(), format)
 }
 
 pub(crate) fn options_for(
     view: &FolderView,
     search: Option<&str>,
     settings: &Settings,
+    format: &dyn Format,
 ) -> ViewOptions {
+    let by = match view.group {
+        Some(SortBy::Name) => Some(GroupBy::Name),
+        Some(SortBy::Modified) => Some(GroupBy::Modified(format.days())),
+        Some(SortBy::Type) => Some(GroupBy::Type),
+        Some(SortBy::Size) => Some(GroupBy::Size),
+        _ => None,
+    };
     ViewOptions {
         sort: view.sort,
+        group: by.map(|by| Grouping {
+            by,
+            descending: view.group_descending(),
+        }),
         filter: search.unwrap_or_default().to_owned(),
         show_hidden: settings.show_hidden,
         show_protected: settings.show_protected,
@@ -1414,6 +1441,7 @@ impl TabItem for FilesTab {
             None => {}
         }
         if active {
+            self.group_by_today(cx);
             self.seek_again();
             cx.notify();
         } else {

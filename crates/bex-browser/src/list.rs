@@ -36,17 +36,27 @@ pub(crate) struct Look {
     /// Of a row.
     width: Pixels,
     /// A list that is narrower than this scrolls sideways.
-    needed: Pixels,
+    pub needed: Pixels,
     /// The list has the keyboard and the window is in front.
-    active: bool,
+    pub active: bool,
     /// The focused item shows its ring.
-    ring: bool,
+    pub ring: bool,
     /// Somebody reads the elements: a screen reader or a test. The cells are only described then.
     pub described: bool,
     row_count: usize,
 }
 
 impl Look {
+    /// The same with the columns as they are now.
+    pub fn with_columns(self, columns: &header::Columns) -> Self {
+        Self {
+            columns: columns.shown(),
+            width: columns.width(),
+            needed: columns.needed(),
+            ..self
+        }
+    }
+
     /// The element of an item, with what a screen reader is told about it. Who draws it says where it is.
     pub fn item(&self, row: &Row, state: RowState, cx: &App) -> Stateful<Div> {
         let colors = cx.theme().colors;
@@ -85,21 +95,28 @@ impl Look {
     /// What is drawn over an item, so that it takes no room: that files would be dropped into it, and the focus ring.
     pub fn frames(&self, item: Stateful<Div>, state: RowState, cx: &App) -> Stateful<Div> {
         let colors = cx.theme().colors;
-        let frame = |color: Hsla| {
-            let frame = div()
-                .absolute()
-                .inset_0()
-                .rounded(metrics::CONTROL_CORNER_RADIUS);
-            frame.border_1().border_color(color)
-        };
         item.when(state.drop, |item| {
             item.bg(colors.bex_selection_fill_hover)
                 .child(frame(colors.accent_fill_color_default))
         })
         .when(state.focused && self.ring, |item| {
-            item.child(frame(colors.focus_stroke_color_outer))
+            item.child(self.ring_frame(cx))
         })
     }
+
+    /// The focus ring.
+    pub fn ring_frame(&self, cx: &App) -> Div {
+        frame(cx.theme().colors.focus_stroke_color_outer)
+    }
+}
+
+fn frame(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(metrics::CONTROL_CORNER_RADIUS)
+        .border_1()
+        .border_color(color)
 }
 
 impl FilesTab {
@@ -121,6 +138,7 @@ impl FilesTab {
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
         let handle = scroll.0.borrow().base_handle.clone();
         let is_grid = listing.lines.cells.is_some();
+        let is_grouped = listing.plan.is_grouped();
         let sideways = !is_grid && handle.max_offset().x > px(0.);
         let message = self
             .ready()
@@ -140,6 +158,9 @@ impl FilesTab {
         };
         let has_list = message.is_none();
         let list = has_list.then(|| {
+            if is_grouped {
+                return self.render_groups(look, cx).into_any_element();
+            }
             if is_grid {
                 return self.render_grid(look, cx).into_any_element();
             }
@@ -148,12 +169,7 @@ impl FilesTab {
                 rows,
                 cx.processor(move |tab: &mut Self, range: Range<usize>, _, cx| {
                     // The header has found out since how much room there is.
-                    let look = Look {
-                        columns: tab.columns.shown(),
-                        width: tab.columns.width(),
-                        needed: tab.columns.needed(),
-                        ..look.clone()
-                    };
+                    let look = look.clone().with_columns(&tab.columns);
                     tab.render_rows(range, &look, cx)
                 }),
             )
@@ -254,7 +270,11 @@ impl FilesTab {
     }
 
     /// Makes the texts of rows that have come into view, and asks for their icons.
-    pub(crate) fn prepare(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Rc<Row>> {
+    pub(crate) fn prepare(
+        &mut self,
+        ranges: &[Range<usize>],
+        cx: &mut Context<Self>,
+    ) -> Vec<Rc<Row>> {
         let shared = Shared::of(cx);
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
@@ -281,7 +301,8 @@ impl FilesTab {
             };
             let row =
                 |item| RowCache::get(rows, snapshot, item, |item| preparing.row(item)).clone();
-            let ready: Vec<_> = snapshot.rows(range.clone()).map(row).collect();
+            let items = ranges.iter().flat_map(|range| snapshot.rows(range.clone()));
+            let ready: Vec<_> = items.map(row).collect();
             // Made before the drives were known, and it turns out that they are on this computer.
             if network_drives.is_some() && !is_on_network {
                 icons.fetch_now(&ready);
@@ -289,7 +310,7 @@ impl FilesTab {
             icons.only_for(tab, &ready);
             ready
         });
-        listing.fetch_icons_later(range, &ready, cx);
+        listing.fetch_icons_later(ranges, &ready, cx);
         ready
     }
 
@@ -316,44 +337,53 @@ impl FilesTab {
                 .h(cx.theme().sizes.row_height);
             return vec![row.into_any_element()];
         }
-        let in_view = self.rows_in_view(range, cx);
+        let in_view = self.rows_in_view(&[range], cx);
         let rows = in_view.iter();
         rows.map(|(row, state, renaming)| render_row(row, *state, *renaming, look, cx))
             .collect()
     }
 
-    /// The items at these places, which are on the screen now, and how each of them looks.
+    /// The items at these places, which are on the screen now, and how each of them looks. No range goes beyond a group.
     pub(crate) fn rows_in_view(
         &mut self,
-        range: Range<usize>,
+        ranges: &[Range<usize>],
         cx: &mut Context<Self>,
     ) -> Vec<(Rc<Row>, RowState, Option<&Renaming>)> {
         if let Some(listing) = self.ready()
             && *listing.snapshot.state() == LoadState::Partial
-            && range.end + NEAR_END >= listing.snapshot.len()
+            && ranges
+                .last()
+                .is_some_and(|range| range.end + NEAR_END >= listing.snapshot.len())
         {
             listing.dir.load_more();
         }
-        let prepared = self.prepare(range.clone(), cx);
+        let prepared = self.prepare(ranges, cx);
         let Some(listing) = self.shown() else {
             return Vec::new();
         };
         let slot = |row: usize| listing.snapshot.slot(row);
         let selected = |row: usize| slot(row).is_some_and(|slot| listing.selection.contains(slot));
-        let focus = listing.selection.focus();
+        let on_header = listing.focused_header().is_some();
+        let focus = listing.selection.focus().filter(|_| !on_header);
         let renaming = self.renaming.as_ref();
         let drop = self.drop_row(cx);
         let on_clipboard = Shared::of(cx).clipboard.read(cx);
         let cut = on_clipboard.cut_in(listing.location());
-        range
+        // Selected rows join, but not with those of another group.
+        let sections = listing.plan.sections();
+        let places = ranges.iter().flat_map(|range| {
+            let group = sections[listing.plan.section_of(range.start)].rows.clone();
+            range.clone().map(move |index| (index, group.clone()))
+        });
+        places
             .zip(prepared)
-            .map(|(index, row)| {
+            .map(|((index, group), row)| {
                 let focused = focus.is_some() && slot(index) == focus;
                 let state = RowState {
                     index,
                     selected: selected(index),
-                    above: index > 0 && selected(index - 1),
-                    below: selected(index + 1),
+                    above: index > group.start && selected(index - 1),
+                    below: index + 1 < group.end && selected(index + 1),
                     focused,
                     drop: drop.is_some() && slot(index) == drop,
                     matched: if focused { self.typed.matched } else { 0 },
@@ -385,7 +415,7 @@ pub(crate) struct RowState {
     drop: bool,
 }
 
-fn render_row(
+pub(crate) fn render_row(
     row: &Row,
     state: RowState,
     renaming: Option<&Renaming>,

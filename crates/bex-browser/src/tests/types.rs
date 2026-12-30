@@ -162,7 +162,7 @@ impl Fixture {
                 let listing = tab.listing.as_ref().expect("a folder");
                 let (first, last) = crate::keys::visible_rows(listing);
                 let end = listing.snapshot.len().min(last + 1);
-                tab.prepare(first..end, cx)
+                tab.prepare(std::slice::from_ref(&(first..end)), cx)
             })
         });
         let width = |icon| match icon {

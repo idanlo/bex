@@ -120,6 +120,10 @@ Below Pinned, the navigation pane has "Recent": the last five folders you worked
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
 knows as recent. Bex only reads File Explorer's lists.
 
+A folder can be grouped by name, date modified, type or size, as in File Explorer: "Group by" is in the Sort and View
+menus and in the menu of the empty space. Bex remembers it for each folder, and Downloads starts grouped by date. A click
+on the arrow in front of a group closes it, and a right-click on its header closes or opens all of them.
+
 The rest is where File Explorer has it: the address bar with its path, the search box, Home, pinned folders and drives
 on the left, and Windows' own menu behind "Show more options".
 
@@ -650,7 +654,7 @@ These are only in the way:
 
 Bex is young. These parts do not exist yet:
 
-- **Grouping, the sizes of folders, and the views Small icons, List and Tiles.** The list has columns (Details) or icons
+- **The sizes of folders, and the views Small icons, List and Tiles.** The list has columns (Details) or icons
   with thumbnails, from 48 to 256 pixels: Ctrl and the mouse wheel changes between them, as does the View menu.
 - **Sound and video** in previews; animated pictures stand still. The old formats `.doc` and `.ppt`, and Office files
   with a password, have no preview.

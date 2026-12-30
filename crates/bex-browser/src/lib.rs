@@ -39,6 +39,7 @@ mod drops;
 mod elsewhere;
 mod extract;
 mod grid;
+mod groups;
 mod header;
 mod home;
 mod icons;

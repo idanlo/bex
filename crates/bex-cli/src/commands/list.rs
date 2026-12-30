@@ -53,6 +53,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     let filter = args.option("--filter")?.unwrap_or_default();
     let view = ViewOptions {
         sort,
+        group: None,
         filter,
         show_hidden: hidden,
         show_protected: hidden,

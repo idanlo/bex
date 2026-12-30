@@ -32,6 +32,7 @@
 //! ```
 
 mod entries;
+mod group;
 mod model;
 mod notices;
 mod select;
@@ -53,6 +54,7 @@ use std::{
 use parking_lot::Mutex;
 
 pub use entries::Slot;
+pub use group::{Date, Days, Group, GroupBy, Grouping};
 pub use model::TypeNames;
 pub use select::{Selection, SelectionSummary};
 pub use snapshot::{FileType, Item, LoadState, RowCache, ScrollAnchor, Snapshot, Timing};

@@ -193,9 +193,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
   open: only two threads close files, and closing waits for the server too.
 
-- **Grouping is not built** (`bex-browser`): `ux-spec.md` promises "Group by" in the Sort and View menus, group headers and
-  `files.group:` ids; the setting of a folder has a place for it (`group` in `folders.rs`), and no list shows it. Nor are the
-  buttons "Details" and "Large icons" at the right end of the status bar (`status.details`, `status.icons`). Found on 30 Dec 2026.
+- **Two buttons are not built** (`bex-browser`): `ux-spec.md` promises "Details" and "Large icons" at the right end of the status bar
+  (`status.details`, `status.icons`), and no status bar has them. Found on 30 Dec 2026.
 - **`bex-preview`: a thumbnail from Windows may be drawn with too light edges** (read in the code on 30 Dec 2026, not tried):
   `pipeline/session.rs` hands it to `from_premultiplied_bgra`, while `bex-platform` gives it with straight alpha. The icon
   grid takes it as straight. Only a picture that is partly see-through would show it.

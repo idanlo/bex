@@ -328,7 +328,7 @@ fn the_menu_has_the_views_there_are(cx: &mut TestAppContext) {
     });
     let views = ["extralargeicons", "largeicons", "mediumicons", "details"];
     assert_eq!(ids[..4], views);
-    assert_eq!(ids[4..6], ["extensions", "hiddenitems"]);
+    assert_eq!(ids[4..7], ["group", "extensions", "hiddenitems"]);
     let marked = |f: &Fixture| f.tab.read_with(&f.cx, |tab, _| tab.view().menu_mode());
     assert_eq!(marked(&f), ViewMode::Details);
     f.keys("ctrl-shift-1");
