@@ -341,7 +341,7 @@ impl Launch {
                     // Its profile goes to the home folder otherwise.
                     set("CHERE_INVOKING", "1".into());
                 }
-                // What Git Bash's own window says. The programs in it would otherwise take this for an old console.
+                // So that programs from Unix know what this terminal can do, whatever they would guess themselves.
                 set("TERM", "xterm-256color".into());
                 set("PROMPT_COMMAND", "__bex".into());
                 // How bash hands functions to a bash that it starts.

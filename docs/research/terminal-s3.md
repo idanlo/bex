@@ -256,6 +256,28 @@ Neither has been run. The parser for these sequences is tested, including sequen
 
 **Treat reported folders as untrusted.** Any program can print one. Never touch a reported `\\server\share` automatically: merely checking whether it exists can send the user's credentials to that server.
 
+### Git Bash
+
+Measured on 31 Dec 2026 in lane 5 (Windows 11 24H2, ARM64) with Git for Windows 2.56.1.2 for ARM64 and a debug build of Bex. Not seen: Windows 10, an x64 PC, a Git installed for one person only, a portable Git.
+
+**Finding it.** The first of these that has `bin\bash.exe`: `InstallPath` in `SOFTWARE\GitForWindows` (HKLM, then HKCU, each in the 64-bit and the 32-bit view); `%ProgramFiles%\Git`, `%ProgramFiles(x86)%\Git`, `%LocalAppData%\Programs\Git`; a folder above a `git.exe` on `PATH` that also has `cmd\git.exe`. Only files and the registry are looked at; all shells together took 0.4 ms. A `bash.exe` on `PATH` is never taken: the one in System32 starts Linux. MinGit, which the VM has on its `PATH`, has no bash and is passed over.
+
+**Starting it.** `bin\bash.exe --login -i` in the folder, with `CHERE_INVOKING=1` (its profile goes to the home folder otherwise) and `TERM=xterm-256color`. `MSYSTEM`, colours, prompt and title are left to Git. The title is the prompt's: `MINGW64:/c/Users/me`, and `CLANGARM64:…` on ARM64.
+
+**Following it.** A login shell takes no `--rcfile`, so Bex's part comes in as an exported function (`BASH_FUNC___bex%%`) that `PROMPT_COMMAND` names. It runs before the first prompt, after the person's own files, and sets up the rest: a last entry of `PROMPT_COMMAND` for the exit code, the prompt and the folder, `PS0` for "a command starts", and a mark in `PS1`, because Ctrl+L shows the prompt again without `PROMPT_COMMAND` and "Clear" waits for it. `/c/x` and `//server/x` are turned into Windows' paths by Bex. Others, such as `/tmp`, need `pwd -W` in a process of its own (26 ms), asked only when the folder has changed.
+
+| `.bashrc` | What is left |
+| --- | --- |
+| adds to `PROMPT_COMMAND`, before or after, or makes a new `PS1` each time | Everything seen: folder, and `$?` in the person's prompt |
+| replaces `PROMPT_COMMAND` | The folder still follows, from the title. Bex doesn't know when a command runs, so "Clear" empties only the history |
+| `set -u`, `alias printf=…` | Everything |
+
+**What does not work.** The names of running programs: MSYS starts a program through a process that ends at once, so nothing leads from `sleep.exe` to its shell. The question at closing says "A command is still running." without the name.
+
+**Time to the first prompt** (`bex-cli term bench`, 8 rounds in turn): Git Bash 419 ms (382 to 449), Command Prompt 47 ms (23 to 51). Bex's part of a prompt takes 2 ms or less. The same login bash started inside a tab without Bex's part took 620 to 720 ms with its end, so the wait is Git Bash's own.
+
+Closing a tab with `sleep 200 & sleep 100` in it left no `bash.exe` and no `sleep.exe`.
+
 ### Environment
 
 - Bex runs for days, so its own environment goes stale. Build a fresh one with `CreateEnvironmentBlock` for each terminal.
