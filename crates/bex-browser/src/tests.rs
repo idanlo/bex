@@ -32,6 +32,7 @@ mod archives;
 mod grid;
 mod kept;
 mod objects;
+mod pin_order;
 mod pins;
 mod places;
 mod recents;

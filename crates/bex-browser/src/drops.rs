@@ -14,7 +14,8 @@ use bex_platform::{
 };
 use bex_ui::ActiveTheme as _;
 use bex_workbench::{
-    DropPart, DropTarget, PathTaker, TabItem as _, Workbench, path_taker, register_drop_targets,
+    DropPart, DropTarget, NavGap, PathTaker, TabItem as _, Workbench, nav_gap, path_taker,
+    register_drop_targets,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId,
@@ -22,7 +23,7 @@ use gpui::{
     Styled as _, Task, WeakEntity, Window, point, px,
 };
 
-use crate::{commands::owner_of, elsewhere, shared::Shared, tab::FilesTab, work::Then};
+use crate::{commands::owner_of, elsewhere, pins, shared::Shared, tab::FilesTab, work::Then};
 
 /// Resting on a tab for so long brings it to the front.
 const REST_ON_TAB: Duration = Duration::from_millis(500);
@@ -39,11 +40,21 @@ struct Dragging {
     taker: Option<PathTaker>,
     /// What is known about the place under the pointer, because thousands of files can be dragged.
     checked: Option<Checked>,
+    /// The pointer is between two pinned folders, and what is dragged can be pinned there.
+    pin: Option<NavGap>,
+    /// Whether everything that is dragged is a folder. Only asked when the pointer gets to such a place.
+    folders: Option<Folders>,
     /// The tab the pointer rests on, until it comes to the front.
     rest: Option<(EntityId, Task<()>)>,
 }
 
 impl Global for Dragging {}
+
+/// What the disk says about what is dragged.
+enum Folders {
+    Asking { _answer: Task<()> },
+    Known(bool),
+}
 
 /// What of S3 is being dragged out of a list, until Windows says that the drag is over.
 #[derive(Default)]
@@ -158,9 +169,12 @@ pub(crate) fn dragged(event: DropEvent, window: &mut Window, cx: &mut App) -> Dr
                 tab.upgrade()
             });
             let taker = cx.global_mut::<Dragging>().taker.take();
+            let pin = cx.global_mut::<Dragging>().pin.take();
             let Dragging { paths, ours, .. } = over(window, cx);
             if let Some(taker) = taker {
                 (taker.take)(&paths, window, cx);
+            } else if let Some(gap) = pin {
+                pins::place(&dragged_places(&paths, &ours), gap.before.as_ref(), cx);
             } else if let Some(into) = into.filter(|_| !answer.effect.is_empty()) {
                 let paths = paths.iter().cloned().map(Location::Local);
                 let from = ours.iter().cloned().chain(paths).collect();
@@ -180,9 +194,21 @@ fn look(
 ) -> (DropAnswer, Option<Location>) {
     cx.global_mut::<Dragging>().over = None;
     path_taker(cx);
+    nav_gap(cx);
     window.dispatch_event(PlatformInput::FileDrop(event), cx);
     let taker = path_taker(cx);
+    if let Some(gap) = nav_gap(cx) {
+        let answer = look_at_gap(cx);
+        let takes = !answer.effect.is_empty();
+        gap.show(takes, cx);
+        let dragging = cx.global_mut::<Dragging>();
+        // The row under the pointer has said that it takes them, too.
+        (dragging.over, dragging.taker) = (None, None);
+        dragging.pin = takes.then_some(gap);
+        return (answer, None);
+    }
     let dragging = cx.global_mut::<Dragging>();
+    dragging.pin = None;
     // Always "copy": after that no program deletes its files.
     let takes = !dragging.paths.is_empty() && dragging.allowed.contains(DropEffects::COPY);
     dragging.taker = taker.filter(|_| takes && dragging.over.is_none());
@@ -241,6 +267,61 @@ fn look(
         DropAnswer::NO
     };
     (answer, Some(Location::Local(into)))
+}
+
+fn dragged_places(paths: &[LocalPath], ours: &[Location]) -> Vec<Location> {
+    let paths = paths.iter().cloned().map(Location::Local);
+    ours.iter().cloned().chain(paths).collect()
+}
+
+/// What dropping something between two pinned folders does: folders are pinned there, and nothing else is taken. Nothing
+/// happens to the folders, so it is a link for the program they come from, or a copy where it allows no link. Never a move:
+/// after that it might delete them.
+fn look_at_gap(cx: &mut App) -> DropAnswer {
+    let dragging = cx.global::<Dragging>();
+    let effects = [DropEffects::LINK, DropEffects::COPY];
+    let effect = effects
+        .into_iter()
+        .find(|effect| dragging.allowed.contains(*effect));
+    let Some(effect) = effect else {
+        return DropAnswer::NO;
+    };
+    let places = dragged_places(&dragging.paths, &dragging.ours);
+    match &dragging.folders {
+        Some(Folders::Known(true)) => {}
+        // Windows asks again and again, also while the pointer rests.
+        Some(_) => return DropAnswer::NO,
+        None => return ask_for_folders(places, cx),
+    }
+    let name = match &places[..] {
+        [] => return DropAnswer::NO,
+        [folder] => Shared::of(cx).places.read(cx).title(folder).to_string(),
+        folders => format!("{} folders", folders.len()),
+    };
+    DropAnswer::new(effect, "Pin %1", name)
+}
+
+/// Finds out on a worker whether all of these are folders. Until then nothing can be dropped.
+fn ask_for_folders(places: Vec<Location>, cx: &mut App) -> DropAnswer {
+    let backends = Shared::of(cx).services.backends.clone();
+    let looked = cx.background_spawn(async move {
+        places.iter().all(|at| match at {
+            Location::S3 { key, .. } => key.is_empty() || key.ends_with('/'),
+            Location::Local(path) if path.is_server() => false,
+            Location::Local(path) if path.is_root() => true,
+            _ => backends
+                .for_location(at)
+                .and_then(|disk| disk.stat(at))
+                .is_ok_and(|entry| entry.kind.is_container()),
+        })
+    });
+    let answer = cx.spawn(async move |cx| {
+        let all = looked.await;
+        // The drag is still the same: this task goes with it.
+        cx.update(|cx| cx.global_mut::<Dragging>().folders = Some(Folders::Known(all)));
+    });
+    cx.global_mut::<Dragging>().folders = Some(Folders::Asking { _answer: answer });
+    DropAnswer::NO
 }
 
 /// What dropping things from S3 does: a copy, wherever that is.
@@ -338,7 +419,11 @@ fn accept(
         return element;
     }
     element.drag_over::<ExternalPaths>(|style, _, _, cx| {
-        style.bg(cx.theme().colors.bex_selection_fill_hover)
+        // Close to its edge the pointer is between two pinned folders, and this one gets nothing.
+        match cx.global::<Dragging>().over {
+            Some(_) => style.bg(cx.theme().colors.bex_selection_fill_hover),
+            None => style,
+        }
     })
 }
 

@@ -110,6 +110,8 @@ pub(crate) struct Places {
     /// The names of drives that were here and are not any more.
     gone: Vec<(LocalPath, SharedString)>,
     pinned: Vec<Pinned>,
+    /// They stand in another order than without the person's own.
+    is_rearranged: bool,
     /// The section "Recent" of the navigation pane.
     recent: Vec<Recent>,
     outside: [Outside; 2],
@@ -188,6 +190,7 @@ impl Places {
             arrivals: 0,
             gone: Vec::new(),
             pinned: Vec::new(),
+            is_rearranged: false,
             recent: Vec::new(),
             outside,
             wrong: HashMap::new(),
@@ -459,6 +462,11 @@ impl Places {
         location.title().into()
     }
 
+    /// Whether the person's own order shows.
+    pub fn is_rearranged(&self) -> bool {
+        self.is_rearranged
+    }
+
     pub fn is_pinned(&self, location: &Location) -> bool {
         self.pinned.iter().any(|pin| pin.location.is_same(location))
     }
@@ -703,6 +711,87 @@ impl Places {
         keeper
     }
 
+    /// Puts folders before one of the rows of the section, or behind the last one. Those without a row there become Bex's
+    /// own pins.
+    pub fn place_pins(
+        &mut self,
+        folders: &[Location],
+        before: Option<&Location>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.pinned.iter().filter(|pin| pin.movable);
+        let shown: Vec<Location> = rows.map(|pin| pin.location.clone()).collect();
+        let has = |list: &[Location], at: &Location| list.iter().any(|known| known.is_same(at));
+        let state = self.services.state.get();
+        let known: Vec<Location> = state.pin_order.iter().map(|at| at.0.clone()).collect();
+        let known = if known.is_empty() { &shown } else { &known };
+        let order = pins::with_moved(known, &shown, folders, before);
+        let new: Vec<&Location> = folders.iter().filter(|at| !has(&shown, at)).collect();
+        let on_screen = order.iter().filter(|at| has(&shown, at));
+        if new.is_empty() && on_screen.zip(&shown).all(|(now, then)| now.is_same(then)) {
+            return;
+        }
+        let mut own = self.own_pins();
+        for at in &new {
+            if !has(&own, at) {
+                own.push((*at).clone());
+            }
+        }
+        self.services.state.update(|state| {
+            state.pin_order = order.into_iter().map(Into::into).collect();
+            if !new.is_empty() {
+                state.pinned = Some(own.into_iter().map(Into::into).collect());
+                let is_new = |place: &Place| new.iter().any(|at| at.is_same(&place.0));
+                state.hidden_pins.retain(|place| !is_new(place));
+            }
+        });
+        self.pins_changed(cx);
+        self.look_at_pins(cx);
+        cx.notify();
+    }
+
+    /// The pinned folders stand as without the person's own order again.
+    pub fn forget_order(&mut self, cx: &mut Context<Self>) {
+        self.services.state.update(|state| state.pin_order.clear());
+        self.pins_changed(cx);
+        cx.notify();
+    }
+
+    /// Puts the rows into the person's order, if there is one. Those inside the rows of Clover come after them.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        pins::find_movable(&mut self.pinned);
+        let was_rearranged = std::mem::take(&mut self.is_rearranged);
+        let state = self.services.state.get();
+        if !state.pin_order.is_empty() {
+            let known: Vec<Location> = state.pin_order.iter().map(|at| at.0.clone()).collect();
+            let rows = self.pinned.iter().filter(|pin| pin.movable);
+            let rows: Vec<_> = rows.map(|pin| (pin.location.clone(), pin.part)).collect();
+            let order = pins::with_new(&known, &rows);
+            // Kept at once: where a new one stands must not change with what is before it in its own list later.
+            if order.len() > known.len() {
+                self.services.state.update(|state| {
+                    state.pin_order = order.iter().cloned().map(Into::into).collect();
+                });
+            }
+            let order = order.iter().enumerate();
+            let order: HashMap<_, _> = order
+                .map(|(at, folder)| (folder.folder_key(), at))
+                .collect();
+            let before: Vec<SharedString> = self.pinned.iter().map(|pin| pin.id.clone()).collect();
+            self.pinned.sort_by_cached_key(|pin| {
+                match pin.movable {
+                    true => order.get(&pin.location.folder_key()).copied(),
+                    false => None,
+                }
+                .unwrap_or(usize::MAX)
+            });
+            self.is_rearranged = self.pinned.iter().map(|pin| &pin.id).ne(&before);
+        }
+        if was_rearranged != self.is_rearranged {
+            cx.defer(settings_rows_changed);
+        }
+    }
+
     /// What the section "Recent" shows, from the top down.
     pub fn recent(&self) -> &[Recent] {
         &self.recent
@@ -845,9 +934,12 @@ impl Places {
                     source: line.source,
                     group: line.group,
                     unavailable,
+                    part: line.part,
+                    movable: false,
                 })
             })
             .collect();
+        self.arrange(cx);
         self.recent_changed(cx);
     }
 

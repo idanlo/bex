@@ -139,7 +139,7 @@ Alt+Shift+P is Explorer's details pane. Bex has one pane, so it does the same as
 ### In the navigation pane
 
 Up and Down move the focus without opening anything. Enter or Space opens. Right expands, or goes to the first child. Left collapses, or goes to the parent. Ctrl+Enter opens a new tab. On the number pad, + expands, - collapses, and * expands
-everything below. Letters do type-ahead over what is visible.
+everything below. Letters do type-ahead over what is visible. Alt+Shift+Up and Alt+Shift+Down move a pinned folder one place up or down.
 
 ### Esc
 
@@ -241,7 +241,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 
 - Changing the modifier during the drag changes the tag at once.
 - Dragging with the right button asks when dropped: "Copy here", "Move here", "Create shortcuts here", "Cancel".
-- Targets: folders in the list, empty space (this folder), breadcrumbs, navigation pane items, tabs, and the Pinned section, where the tag says "Pin releases".
+- Targets: folders in the list, empty space (this folder), breadcrumbs, navigation pane items, tabs, and the places between the rows under Pinned, where the tag says "Pin releases" or "Pin 3 folders" and a line shows the place ([section 8](#moving-and-dropping-under-pinned)).
 - Resting on a tab for 500 ms switches to it. Resting on a closed navigation pane item for 800 ms opens it. Folders in the list don't open by themselves.
 - Dropping a folder on itself or inside itself is not allowed. Dropping items where they already are does nothing, except with Ctrl, which makes copies.
 - Esc cancels. Dropping outside Bex gives the files to the other program, with real paths. What comes from S3 can be dropped on every folder, tab and place in Bex, and on nothing outside it yet: other programs refuse it.
@@ -385,7 +385,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 - A click opens in the current tab. The chevron only expands. Children are read when a node opens.
 - The highlighted item is the deepest one that contains the current folder. It never opens nodes by itself: Ctrl+Shift+E does.
-- **Pin:** "Pin to navigation pane" in a folder's menu, or drag into the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place.
+- **Pin:** "Pin to navigation pane" in a folder's menu, or drag between two rows of the section. **Unpin:** in its menu. **Reorder:** drag, with a 2 px accent line showing the place, or "Move up" and "Move down" in its menu. See [below](#moving-and-dropping-under-pinned).
 - A pinned folder that is gone stays, greyed. Clicking it says "“Vendor drops” isn't available." with "Unpin" and "Try again". Its tile on Home is greyed too and says "Not available" where the others say what they are in. Bex looks for those on the disks of this PC when it starts and when its window comes to the front. It never looks for one on another computer by itself: that turns grey when somebody opens it and it doesn't answer, and is normal again when it does.
 - Drives show "71 GB free". From 90% used, the meter is red. A drive that hasn't answered within a second shows its name only, and never blocks the rest.
 - Network drives that Windows remembers but has not connected show "Not connected" there. Opening one connects it.
@@ -394,7 +394,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 | Item | Menu |
 | --- | --- |
-| Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Copy as path — Properties |
+| Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Move up · Move down · Copy as path — Properties |
 | Recent folder | The same with "Pin to navigation pane" in place of "Unpin", and "Remove from Recent" after it |
 | Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
 | This PC header | Map network drive… · Hide drive usage |
@@ -429,12 +429,26 @@ Right below Pinned, at most five folders.
 
 Both this and the frequent folders are read with Explorer's pins, at the same moments, and are never written. The switch for Explorer's pins in Settings is for them too. Where Windows doesn't keep recent items, because of its setting or a company's policy, there are none, without a word.
 
+### Moving and dropping under Pinned
+
+- **Dragging a row** starts after 4 px. The row stays at its place, faded, and a picture of it goes up and down with the pointer. The 2 px accent line shows between which rows it lands. The other rows move only when it is let go.
+- Near the top or the bottom of the pane the pane scrolls, as far as the section goes. Esc, or letting go beside the section, changes nothing. The end of a drag is never a click. What is open inside a row goes with it.
+- **Folders from a list, File Explorer or the desktop** are pinned when they are dropped between two rows, that is in a quarter of a row's height on both sides of where they meet, or on the header, which is the first place. The line and the tag say so. Nothing happens to the folders themselves, and Ctrl and Shift make no difference. One that is pinned already moves to that place.
+- **On the half in the middle of a row** the row is filled, there is no line, and the files are moved or copied into that folder as everywhere else.
+- Between two rows only folders are taken. With a file among them the pointer says no, and there is no line.
+- "Move up" and "Move down", with Alt+Shift+Up and Alt+Shift+Down in the navigation pane, do the same one place at a time. They are greyed at the ends.
+
 ### Pins of File Explorer and Clover
 
 People who come to Bex have their folders pinned in File Explorer, or bookmarked in Clover, an add-on that gives File Explorer tabs and a bookmarks bar. Bex shows both from the first start, without a button or an import.
 
 - **One way, and read-only.** Bex never writes to Explorer's pins or to a file of Clover. Pinning back into Explorer is a later step.
-- **One list:** Explorer's pins, exactly in Explorer's order (decided by the owner on 28 Dec 2026), then Bex's own that Explorer doesn't have, in the order in which they were pinned, then Clover's in Clover's order. Bex's own start with Desktop, Downloads, Documents and Pictures. Where Explorer has them, or any other of Bex's own, they stand at Explorer's place. Without Explorer's pins, because the switch in Settings is off or they can't be read, Bex's own come first. The same folder is shown once, where it comes first. Upper and lower case, `/` and `\`, and a separator at the end make no difference. A drive letter and the share behind it count as two places, as in Explorer.
+- **One list, until the person moves a row:** Explorer's pins, exactly in Explorer's order (decided by the owner on 28 Dec 2026), then Bex's own that Explorer doesn't have, in the order in which they were pinned, then Clover's in Clover's order. Bex's own start with Desktop, Downloads, Documents and Pictures. Where Explorer has them, or any other of Bex's own, they stand at Explorer's place. Without Explorer's pins, because the switch in Settings is off or they can't be read, Bex's own come first. The same folder is shown once, where it comes first. Upper and lower case, `/` and `\`, and a separator at the end make no difference. A drive letter and the share behind it count as two places, as in Explorer.
+- **Bex's own order** (asked for by the owner on 31 Dec 2026). From the first row that is moved or folder that is dropped there on, the list stands as the person put it, whichever program a row comes from: in the navigation pane, on Home and in the command palette, in every window and after a restart. Explorer and Clover hear nothing of it and keep their own order.
+  - A folder that is new in a list goes right behind the row before it in that list, wherever that row is now, and stays there. The first of its list goes to the end. Sorting the pins in Explorer moves nothing in Bex.
+  - A folder that is unpinned, or whose program is switched off in Settings, leaves the list, and the others stay as they are. If it comes back, it comes back to its place. Bex remembers 100 such folders.
+  - Clover's bookmark folders, the row "Clover bookmarks" and what is in them can't be moved. They come after the other rows then, in Clover's order.
+  - Settings has "Use File Explorer's order" while the order is another one.
 - **Only folders.** Explorer's "frequent" folders are not pins (they are in [Recent](#recent)), and libraries, the Recycle Bin, searches, files, archives, web pages, and `shell:` and `javascript:` addresses are left out without a word.
 - **Clover's bookmark folders** are rows in the section, closed at first. One within another is a row of its own with both names, "Customers › Acme", so nothing is more than one level down. The rows stand as the bookmark folders do in Clover: "Customers" comes before "Customers › Acme", also when Acme is the first thing in it, and two bookmark folders with the same name are two rows. More than 10 bookmarks that are in no bookmark folder are in a row "Clover bookmarks", closed at first too, so that This PC and its network drives stay in view. A bookmark keeps the name it has in Clover, without the characters that turn text around. On Home and in the command palette there are no groups.
 - **Where one comes from** is the second line of its tooltip: "Pinned in File Explorer" or "Bookmarked in Clover". The first is its path. A screen reader says it after the name.
@@ -974,6 +988,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | Ask before moving items to the Recycle Bin | Off | "Deleting permanently always asks." |
 | | Show folders pinned in File Explorer | On | "With the files and folders used there last. Bex only reads them. Unpinning one in Bex leaves it in File Explorer." |
 | | Show Clover bookmarks, only where Clover's data is found | On | "The bookmarks that are folders. Bex never changes them." |
+| | Order of pinned folders, only while it is not the one of File Explorer, with "Use File Explorer's order" | | "You changed the order in Bex. File Explorer keeps its own." |
 | | Hidden pinned folders, only while there are some, with "Show again" | | "2 folders that you unpinned in Bex are still kept by File Explorer or Clover." |
 | Startup | Open new tabs to | Home · This PC · A folder… · Same as current tab | |
 | | Reopen tabs from last time | On | |
@@ -1318,6 +1333,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
 | `menu.copynetworkpath` | "Copy network path" | `MenuItem` | MenuItem |
+| `menu.moveup`, `menu.movedown` | "Move up", "Move down", for a pinned folder | `MenuItem` | MenuItem |
 | `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |
 | `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
 | `menu.loading`, `menu.empty` | "Loading…" after 150 ms, "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
@@ -1375,6 +1391,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `settings.theme`, `.background`, `.rowheight`, `.animation`, `.newtab`, `.shell` | The setting's name | `ComboBox` | ComboBox |
 | `settings.explorerpins`, `.cloverbookmarks` | The setting's name | `Switch`, toggled | Button |
 | `settings.s3.show`, `settings.s3.certificates`, `settings.s3.fetch` | "Show S3 in the navigation pane", "A certificate Windows doesn't know", "Fetch a missing issuer certificate" | `Switch`, `ComboBox`, `Switch` | Button, ComboBox, Button |
+| `settings.pinorder.reset` | "Use File Explorer's order" | `Button` | Button |
 | `settings.hiddenpins.show` | "Show again" | `Button` | Button |
 | `settings.extensions`, `.hidden`, `.foldersizes`, `.confirmdelete`, `.restore`, `.wine` | The setting's name | `Switch`, toggled | Button |
 | `settings.tabs.top`, `settings.tabs.side` | "Along the top", "Down the side" | `RadioButton` | RadioButton |

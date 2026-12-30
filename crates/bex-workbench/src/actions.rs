@@ -118,6 +118,10 @@ actions!(
         Collapse,
         /// `*` on the number pad: opens it and everything below.
         ExpandAll,
+        /// Alt+Shift+Up: puts the row of the tree one place up.
+        MoveRowUp,
+        /// Alt+Shift+Down: one place down.
+        MoveRowDown,
     ]
 );
 

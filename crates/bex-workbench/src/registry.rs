@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use crate::{
-    AddressResolver, CloseDecision, Command, Destination, NavSection, NewTabEntry, TabKind,
+    AddressResolver, CloseDecision, Command, Destination, NavGap, NavSection, NewTabEntry, TabKind,
     TabRequest, Workbench,
     address::PlainAddresses,
     addresses::AddressWords,
@@ -410,6 +410,22 @@ pub fn take_dropped_paths(
 /// is told only once, so ask after every move.
 pub fn path_taker(cx: &mut App) -> Option<PathTaker> {
     cx.default_global::<UnderPointer>().0.take()
+}
+
+#[derive(Default)]
+struct GapUnderPointer(Option<NavGap>);
+
+impl Global for GapUnderPointer {}
+
+pub(crate) fn set_nav_gap(gap: NavGap, cx: &mut App) {
+    cx.set_global(GapUnderPointer(Some(gap)));
+}
+
+/// The place between two rows of the navigation pane where a drag has just moved to, where the section takes folders. Like
+/// [`path_taker`], it is told only once. It comes before the row that the pointer is on as well. Answer with
+/// [`NavGap::show`].
+pub fn nav_gap(cx: &mut App) -> Option<NavGap> {
+    cx.default_global::<GapUnderPointer>().0.take()
 }
 
 /// Handles an action that belongs to the window rather than to a tab: opening the palette, a new terminal tab.
