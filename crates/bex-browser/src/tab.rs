@@ -13,7 +13,7 @@ use bex_core::{
 };
 use bex_platform::{DriveKind, IconOf, KnownFolder};
 use bex_settings::{FolderView, NewTab, Settings, perf};
-use bex_ui::{ActiveTheme as _, IconName, IconSource};
+use bex_ui::{IconName, IconSource};
 use bex_workbench::{
     Address, AppState, CommandBarLayout, History, HistoryEntry, MenuEntry, NavigateTo, Navigation,
     OpenIn, SearchScope, SearchState, SearchStep, SelectedItem, Spelling, StatusText, TabEvent,
@@ -22,7 +22,7 @@ use bex_workbench::{
 use gpui::{
     AnyWindowHandle, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Task, WeakEntity, Window,
-    div, px,
+    div,
 };
 use serde_json::{Value, json};
 
@@ -159,8 +159,10 @@ pub struct FilesTab {
     pub(crate) sought: Option<Sought>,
     /// The archive whose password was asked for when it was opened.
     pub(crate) asked_password: Option<Location>,
-    /// Of a row, when it was drawn last.
-    pub(crate) row_height: Pixels,
+    /// How wide the list was when icons were drawn last.
+    pub(crate) list_width: Pixels,
+    /// What Ctrl and the wheel have turned beyond the last whole step.
+    pub(crate) zoomed: f32,
     /// Physical pixels in one of ours, when it was drawn last.
     pub(crate) scale: f32,
     pub(crate) window: AnyWindowHandle,
@@ -269,7 +271,9 @@ impl FilesTab {
             results: None,
             sought: None,
             asked_password: None,
-            row_height: cx.theme().sizes.row_height,
+            // Until icons are drawn for the first time. They ask for their room themselves.
+            list_width: window.viewport_size().width,
+            zoomed: 0.,
             scale: window.scale_factor(),
             window: window.window_handle(),
             enters_results: false,
@@ -473,7 +477,7 @@ impl FilesTab {
         self.history[self.current].searched = self.search.clone();
         if let Some(search) = self.results.take() {
             // Back leads to the results, and Esc there to the folder as it was before the search.
-            self.history[self.current].kept = search.folder.keep(self.row_height);
+            self.history[self.current].kept = search.folder.keep();
             self.put_away(search.folder, cx);
             return;
         }
@@ -482,7 +486,7 @@ impl FilesTab {
         }
         let step = &mut self.history[self.current];
         match &self.listing {
-            Some(listing) => step.kept = listing.keep(self.row_height),
+            Some(listing) => step.kept = listing.keep(),
             None => (step.kept, step.thing) = (Kept::default(), self.page.selected()),
         }
     }
@@ -558,7 +562,7 @@ impl FilesTab {
         let kept = &self.history[self.current].kept;
         let restore = (kept.focus.is_some() || kept.top.is_some()).then(|| kept.clone());
         if let Some(mut listing) = self.take_kept(&location, &view, &options, cx) {
-            listing.come_back(restore, self.row_height, cx);
+            listing.come_back(restore, self.lines_for(&view, cx), cx);
             self.listing = Some(listing);
             self.drop_old(cx);
             self.follow_check(cx);
@@ -597,7 +601,8 @@ impl FilesTab {
                 Opened::start(&location, options, &services.dirs, watcher)
             }
         };
-        let (mut listing, mut wakes) = Listing::new(opened, view, restore);
+        let lines = self.lines_for(&view, cx);
+        let (mut listing, mut wakes) = Listing::new(opened, view, restore, lines);
         if unwatched {
             listing.check_later();
         }
@@ -714,7 +719,7 @@ impl FilesTab {
             return;
         }
         if let Some(search) = &mut self.results {
-            search.folder.take_snapshot(self.row_height);
+            search.folder.take_snapshot();
             if search.folder.is_finished() && search.folder.check == Check::Later {
                 search.folder.check_now(cx);
             }
@@ -733,7 +738,7 @@ impl FilesTab {
         let (was_finished, had_failed) = (listing.is_finished(), listing.has_failed());
         let was_checked = listing.check.is_old();
         let before = was_checked.then(|| listing.snapshot.clone());
-        let moved = listing.take_snapshot(self.row_height);
+        let moved = listing.take_snapshot();
         if before.is_some_and(|before| !looks_as_in(&before, listing)) {
             self.looks_new = Some(cx.background_executor().now());
         }
@@ -1411,7 +1416,6 @@ impl TabItem for FilesTab {
 
 impl Render for FilesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.row_height = cx.theme().sizes.row_height.max(px(1.));
         let scale = window.scale_factor();
         if self.scale != scale {
             self.scale = scale;

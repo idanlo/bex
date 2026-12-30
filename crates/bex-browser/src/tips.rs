@@ -118,7 +118,7 @@ impl FilesTab {
             });
         }
         let mut lines = Vec::new();
-        if self.name_width(row, window, cx)? > bounds.size.width {
+        if self.is_name_cut(row, bounds, window, cx)? {
             lines.push(item.name.display().into_owned());
         }
         lines.push(format!("Type: {}", item.file_type.name));

@@ -423,14 +423,13 @@ fn disconnect(
     };
     for tab in Shared::tabs(cx) {
         tab.update(cx, |tab, cx| {
-            let row_height = tab.row_height;
             if on_it(tab)
                 && let Some(listing) = &mut tab.listing
             {
                 listing.stop_watching();
                 listing.stale = true;
                 // So is a file in the preview. It is selected again if the drive stays.
-                listing.put_selection_away(row_height);
+                listing.put_selection_away();
                 cx.emit(TabEvent::Selection);
             }
         });

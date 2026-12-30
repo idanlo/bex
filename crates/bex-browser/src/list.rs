@@ -1,4 +1,4 @@
-//! The list itself: Details.
+//! The list itself, and its rows in Details. The icon views are in `grid.rs`.
 
 use std::{ops::Range, rc::Rc};
 
@@ -9,10 +9,10 @@ use bex_ui::{
 };
 use bex_workbench::context;
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ListHorizontalSizingBehavior, MouseButton, ParentElement as _, Pixels, Role, ScrollEvent,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px, uniform_list,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    anchored, deferred, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::{
@@ -29,9 +29,9 @@ use crate::{
 /// Rows from the end at which the next part of a large S3 folder is asked for.
 const NEAR_END: usize = 200;
 
-/// How a row looks besides its texts.
+/// How an item looks besides its texts.
 #[derive(Clone)]
-struct Look {
+pub(crate) struct Look {
     columns: Rc<[ColumnLayout]>,
     /// Of a row.
     width: Pixels,
@@ -42,8 +42,64 @@ struct Look {
     /// The focused item shows its ring.
     ring: bool,
     /// Somebody reads the elements: a screen reader or a test. The cells are only described then.
-    described: bool,
+    pub described: bool,
     row_count: usize,
+}
+
+impl Look {
+    /// The element of an item, with what a screen reader is told about it. Who draws it says where it is.
+    pub fn item(&self, row: &Row, state: RowState, cx: &App) -> Stateful<Div> {
+        let colors = cx.theme().colors;
+        let hover = match (state.selected, self.active) {
+            (false, _) => colors.subtle_fill_color_secondary,
+            (true, true) => colors.bex_selection_fill_hover,
+            (true, false) => colors.bex_selection_fill_inactive,
+        };
+        div()
+            .control(row.id(state.index), Role::ListItem, row.name.clone())
+            .aria_selected(state.selected)
+            .aria_position_in_set(state.index + 1)
+            .aria_size_of_set(self.row_count)
+            .when(self.described, |content| {
+                content.aria_description(if state.cut {
+                    format!("{}, cut", row.description()).into()
+                } else {
+                    row.description()
+                })
+            })
+            .when(state.focused, |content| content.aria_active_descendant())
+            .rounded(metrics::CONTROL_CORNER_RADIUS)
+            .hover(move |style| style.bg(hover))
+    }
+
+    /// Behind an item that is selected.
+    pub fn fill(&self, cx: &App) -> Hsla {
+        let colors = cx.theme().colors;
+        if self.active {
+            colors.bex_selection_fill
+        } else {
+            colors.bex_selection_fill_inactive
+        }
+    }
+
+    /// What is drawn over an item, so that it takes no room: that files would be dropped into it, and the focus ring.
+    pub fn frames(&self, item: Stateful<Div>, state: RowState, cx: &App) -> Stateful<Div> {
+        let colors = cx.theme().colors;
+        let frame = |color: Hsla| {
+            let frame = div()
+                .absolute()
+                .inset_0()
+                .rounded(metrics::CONTROL_CORNER_RADIUS);
+            frame.border_1().border_color(color)
+        };
+        item.when(state.drop, |item| {
+            item.bg(colors.bex_selection_fill_hover)
+                .child(frame(colors.accent_fill_color_default))
+        })
+        .when(state.focused && self.ring, |item| {
+            item.child(frame(colors.focus_stroke_color_outer))
+        })
+    }
 }
 
 impl FilesTab {
@@ -54,13 +110,18 @@ impl FilesTab {
     ) -> impl IntoElement + use<> {
         let fonts = cx.theme().fonts.clone();
         let row_height = cx.theme().sizes.row_height;
+        let lines = self.shown().map(|now| self.lines_for(&now.view, cx));
+        if let Some((listing, lines)) = self.shown_mut().zip(lines) {
+            listing.lay_out(lines);
+        }
         let path: SharedString = self.place().to_string().into();
         let Some(listing) = self.shown() else {
             return div().into_any_element();
         };
         let (scroll, rows) = (listing.scroll.clone(), listing.snapshot.len());
         let handle = scroll.0.borrow().base_handle.clone();
-        let sideways = handle.max_offset().x > px(0.);
+        let is_grid = listing.lines.cells.is_some();
+        let sideways = !is_grid && handle.max_offset().x > px(0.);
         let message = self
             .ready()
             .and_then(|listing| messages::message(listing, self.slow, self.search.as_deref(), cx));
@@ -76,6 +137,9 @@ impl FilesTab {
         };
         let has_list = message.is_none();
         let list = has_list.then(|| {
+            if is_grid {
+                return self.render_grid(look, cx).into_any_element();
+            }
             uniform_list(
                 "files.rows",
                 rows,
@@ -98,6 +162,7 @@ impl FilesTab {
             .pt(LIST_TOP)
             // The last row ends above the bar at the bottom.
             .when(sideways, |list| list.pb(metrics::SCROLLBAR_LANE))
+            .into_any_element()
         });
         let list = self
             .actions(div(), cx)
@@ -133,6 +198,7 @@ impl FilesTab {
                         }
                     }))
                     .on_scroll(cx.listener(|tab, _: &ScrollEvent, _, cx| tab.hide_tip(cx)))
+                    .children(self.render_wheel(cx))
                     .children(list)
                     .children(self.render_pointer(cx))
                     .when(waiting, |body| {
@@ -147,9 +213,10 @@ impl FilesTab {
                     })
                     // The handle still has the sizes of the rows that were there before a message.
                     .when(has_list, |body| {
-                        body.child(
-                            Scrollbar::horizontal("files.scroll.across", &handle).shares_corner(),
-                        )
+                        body.when(!is_grid, |body| {
+                            let across = Scrollbar::horizontal("files.scroll.across", &handle);
+                            body.child(across.shares_corner())
+                        })
                         .child(Scrollbar::for_list("files.scroll", &scroll).shares_corner())
                     }),
             );
@@ -159,7 +226,7 @@ impl FilesTab {
             .flex()
             .flex_col()
             .children(self.render_notice(cx))
-            .child(self.render_header(cx))
+            .when(!is_grid, |page| page.child(self.render_header(cx)))
             .child(
                 div()
                     .relative()
@@ -179,7 +246,8 @@ impl FilesTab {
         let shared = Shared::of(cx);
         let (services, icons) = (shared.services.clone(), shared.icons.clone());
         let show_extensions = services.settings.get().show_extensions;
-        let icon_size = (metrics::ICON_SIZE * self.scale).round();
+        let picture = self.shown().and_then(|listing| listing.lines.picture());
+        let icon_size = (picture.unwrap_or(metrics::ICON_SIZE) * self.scale).round();
         let network_drives = shared.places.read(cx).network_letters();
         let Some(listing) = self.shown_mut() else {
             return Vec::new();
@@ -219,7 +287,7 @@ impl FilesTab {
             return false;
         };
         let shown = listing.scroll.0.borrow().last_item_size;
-        let several = shown.is_some_and(|shown| shown.item.height > self.row_height * 2.);
+        let several = shown.is_some_and(|shown| shown.item.height > listing.lines.height * 2.);
         *range == (0..1) && listing.snapshot.len() > 1 && several
     }
 
@@ -236,6 +304,18 @@ impl FilesTab {
                 .h(cx.theme().sizes.row_height);
             return vec![row.into_any_element()];
         }
+        let in_view = self.rows_in_view(range, cx);
+        let rows = in_view.iter();
+        rows.map(|(row, state, renaming)| render_row(row, *state, *renaming, look, cx))
+            .collect()
+    }
+
+    /// The items at these places, which are on the screen now, and how each of them looks.
+    pub(crate) fn rows_in_view(
+        &mut self,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Rc<Row>, RowState, Option<&Renaming>)> {
         if let Some(listing) = self.ready()
             && *listing.snapshot.state() == LoadState::Partial
             && range.end + NEAR_END >= listing.snapshot.len()
@@ -271,24 +351,24 @@ impl FilesTab {
                     }),
                 };
                 let renaming = renaming.filter(|renaming| slot(index) == Some(renaming.slot));
-                render_row(&row, state, renaming, look, cx)
+                (row, state, renaming)
             })
             .collect()
     }
 }
 
 #[derive(Clone, Copy)]
-struct RowState {
-    index: usize,
-    selected: bool,
+pub(crate) struct RowState {
+    pub index: usize,
+    pub selected: bool,
     /// Whether the rows beside it are selected as well: they join.
     above: bool,
     below: bool,
     focused: bool,
     /// Letters at the start of the name that were typed.
-    matched: usize,
+    pub matched: usize,
     /// It is on the clipboard to be moved.
-    cut: bool,
+    pub cut: bool,
     /// Files are dragged over it, and would go into it.
     drop: bool,
 }
@@ -302,21 +382,7 @@ fn render_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let colors = theme.colors;
-    let RowState {
-        index, selected, ..
-    } = state;
-    let id = row.id(index);
-    let radius = metrics::CONTROL_CORNER_RADIUS;
-    let fill = if look.active {
-        colors.bex_selection_fill
-    } else {
-        colors.bex_selection_fill_inactive
-    };
-    let hover = match (selected, look.active) {
-        (false, _) => colors.subtle_fill_color_secondary,
-        (true, true) => colors.bex_selection_fill_hover,
-        (true, false) => colors.bex_selection_fill_inactive,
-    };
+    let id = row.id(state.index);
     let cells = look.columns.iter().map(|column| {
         let text = match column.id {
             "name" => &row.name,
@@ -332,7 +398,7 @@ fn render_row(
                 .gap(metrics::SPACE_S)
                 .child(icon(row, state.cut))
                 .map(|cell| match renaming {
-                    Some(renaming) => cell.child(name_field(renaming, cx)),
+                    Some(renaming) => cell.child(name_field(renaming, cx).flex_1()),
                     None => cell.child(name_text(text, state.matched, cx)),
                 })
         } else {
@@ -353,24 +419,8 @@ fn render_row(
             cell.into_any_element()
         }
     });
-    // Drawn over the row, so that neither takes room.
-    let frame = |color: gpui::Hsla| {
-        let frame = div().absolute().inset_0().rounded(radius);
-        frame.border_1().border_color(color)
-    };
-    let content = div()
-        .control(id.clone(), Role::ListItem, row.name.clone())
-        .aria_selected(selected)
-        .aria_position_in_set(index + 1)
-        .aria_size_of_set(look.row_count)
-        .when(look.described, |content| {
-            content.aria_description(if state.cut {
-                format!("{}, cut", row.description()).into()
-            } else {
-                row.description()
-            })
-        })
-        .when(state.focused, |content| content.aria_active_descendant())
+    let content = look
+        .item(row, state, cx)
         .absolute()
         .top_0()
         .left(ROW_MARGIN)
@@ -378,25 +428,16 @@ fn render_row(
         .w(look.width)
         .flex()
         .items_center()
-        .rounded(radius)
         .line_height(LIST.scaled(theme.fonts.scale).line_height)
         .text_color(colors.text_fill_color_primary)
-        .when(selected, |content| {
+        .when(state.selected, |content| {
             content
-                .bg(fill)
+                .bg(look.fill(cx))
                 .when(state.above, |content| content.rounded_t(px(0.)))
                 .when(state.below, |content| content.rounded_b(px(0.)))
         })
-        .hover(|style| style.bg(hover))
-        .children(cells)
-        .when(state.drop, |content| {
-            content
-                .bg(colors.bex_selection_fill_hover)
-                .child(frame(colors.accent_fill_color_default))
-        })
-        .when(state.focused && look.ring, |content| {
-            content.child(frame(colors.focus_stroke_color_outer))
-        });
+        .children(cells);
+    let content = look.frames(content, state, cx);
     // The list asks its first row how wide it wants to be. That is not the length of a name, so the content, which has a
     // place of its own, has no say in it.
     div()
@@ -422,11 +463,10 @@ fn icon(row: &Row, cut: bool) -> AnyElement {
 }
 
 /// The name while it is being typed.
-pub(crate) fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> impl IntoElement {
+pub(crate) fn name_field(renaming: &Renaming, cx: &Context<FilesTab>) -> Div {
     let problem = renaming.problem.clone();
     div()
         .min_w_0()
-        .flex_1()
         // A click in the field is not a click on the row.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())

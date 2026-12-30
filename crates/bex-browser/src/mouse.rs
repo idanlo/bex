@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{header::ROW_MARGIN, tab::FilesTab, tips::Part};
+use crate::{grid::Lines, header::ROW_MARGIN, tab::FilesTab, tips::Part};
 
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
@@ -80,7 +80,7 @@ struct Geometry {
     across: Pixels,
     /// Where the last column ends. What is right of it belongs to the folder.
     end: Pixels,
-    row_height: Pixels,
+    lines: Lines,
     rows: usize,
 }
 
@@ -99,15 +99,114 @@ impl Geometry {
         if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= self.end {
             return None;
         }
-        let row = (inside.y / self.row_height).floor() as usize;
+        let line = (inside.y / self.lines.height).floor() as usize;
+        let mut row = line * self.lines.per_line;
+        if let Some(cells) = &self.lines.cells {
+            // What is between the cells belongs to the folder.
+            row += ((inside.x - ROW_MARGIN) / cells.pitch()).floor() as usize;
+            let in_cell = inside - point(self.lines.left_of(row), self.lines.top_of(row));
+            if in_cell.x >= cells.size.width || in_cell.y >= cells.size.height {
+                return None;
+            }
+        }
         (row < self.rows).then_some(row)
     }
 
-    /// The rows between two heights.
-    fn rows_between(&self, a: Pixels, b: Pixels) -> Range<usize> {
-        let first = (a.min(b) / self.row_height).floor().max(0.) as usize;
-        let end = (a.max(b) / self.row_height).ceil().max(0.) as usize;
-        first.min(self.rows)..end.min(self.rows)
+    /// Where a row is in the window. In Details it is as wide as a menu that opens at it needs.
+    fn bounds_of(&self, row: usize) -> Bounds<Pixels> {
+        let origin = self.bounds.origin + point(self.across, LIST_TOP + self.offset);
+        Bounds::new(
+            origin + point(self.lines.left_of(row), self.lines.top_of(row)),
+            match &self.lines.cells {
+                Some(cells) => cells.size,
+                None => size(px(200.), self.lines.height),
+            },
+        )
+    }
+
+    /// The rows that a rectangle between two points touches, in one range for each line of a grid.
+    fn touched(&self, a: Point<Pixels>, b: Point<Pixels>) -> Touched {
+        let height = self.lines.height;
+        let (top, bottom) = (a.y.min(b.y), a.y.max(b.y));
+        let first = (top / height).floor().max(0.) as usize;
+        let end = (bottom / height).ceil().max(0.) as usize;
+        let per_line = self.lines.per_line;
+        let Some(cells) = &self.lines.cells else {
+            return Touched::new(first..end, 0..1, 1, self.rows);
+        };
+        // The space between cells is at the bottom and at the right of each.
+        let below = top - height * first as f32 >= cells.size.height;
+        let (left, right) = (a.x.min(b.x) - ROW_MARGIN, a.x.max(b.x) - ROW_MARGIN);
+        let first_beside = (left / cells.pitch()).floor().max(0.) as usize;
+        let beyond = left - cells.pitch() * first_beside as f32 >= cells.size.width;
+        let end_beside = (right / cells.pitch()).ceil().max(0.) as usize;
+        Touched::new(
+            first + usize::from(below)..end,
+            first_beside + usize::from(beyond)..end_beside.min(per_line),
+            per_line,
+            self.rows,
+        )
+    }
+}
+
+/// The cells that the selection rectangle touches: so many lines, and in each the same ones beside each other.
+#[derive(Debug, PartialEq, Eq)]
+struct Touched {
+    lines: Range<usize>,
+    beside: Range<usize>,
+    per_line: usize,
+    rows: usize,
+}
+
+impl Touched {
+    fn new(lines: Range<usize>, beside: Range<usize>, per_line: usize, rows: usize) -> Self {
+        let first = beside.start.min(per_line);
+        let beside = first..beside.end.max(first);
+        // Lines that end before the rectangle begins have nothing in it.
+        let end = lines.end.min(rows.saturating_sub(first).div_ceil(per_line));
+        Self {
+            lines: match beside.is_empty() {
+                true => 0..0,
+                false => lines.start.min(end)..end,
+            },
+            beside,
+            per_line,
+            rows,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// The rows, in as few pieces as possible: half a million files are one if whole lines are touched.
+    fn ranges(&self) -> impl Iterator<Item = Range<usize>> + use<> {
+        let (per_line, rows) = (self.per_line, self.rows);
+        let whole = self.beside.len() == per_line;
+        let (lines, beside) = match whole {
+            true => (
+                0..usize::from(!self.lines.is_empty()),
+                self.lines.start * per_line..self.lines.end * per_line,
+            ),
+            false => (self.lines.clone(), self.beside.clone()),
+        };
+        lines.map(move |line| {
+            let start = line * per_line;
+            start + beside.start..(start + beside.end).min(rows)
+        })
+    }
+
+    /// The one in a corner: where the pointer is.
+    fn corner(&self, at_end: bool, at_right: bool) -> Option<usize> {
+        let line = match at_end {
+            true => self.lines.end.checked_sub(1)?,
+            false => self.lines.start,
+        };
+        let beside = match at_right {
+            true => self.beside.end.checked_sub(1)?,
+            false => self.beside.start,
+        };
+        Some((line * self.per_line + beside).min(self.rows.checked_sub(1)?))
     }
 }
 
@@ -115,12 +214,16 @@ impl FilesTab {
     fn geometry(&self) -> Option<Geometry> {
         let listing = self.ready()?;
         let handle = listing.scroll.0.borrow().base_handle.clone();
+        let lines = listing.lines;
         Some(Geometry {
             bounds: handle.bounds(),
             offset: handle.offset().y,
             across: handle.offset().x,
-            end: ROW_MARGIN + self.columns.width(),
-            row_height: self.row_height,
+            end: match lines.cells {
+                Some(_) => lines.left_of(lines.per_line - 1) + lines.width(),
+                None => ROW_MARGIN + self.columns.width(),
+            },
+            lines,
             rows: listing.snapshot.len(),
         })
     }
@@ -137,22 +240,29 @@ impl FilesTab {
 
     /// Where a row is in the window, for a menu that opens at it.
     pub(crate) fn row_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
-        let geometry = self.geometry()?;
-        let top =
-            geometry.bounds.top() + LIST_TOP + geometry.offset + geometry.row_height * row as f32;
-        Some(Bounds::new(
-            point(geometry.bounds.left() + ROW_MARGIN, top),
-            size(px(200.), geometry.row_height),
-        ))
+        let mut geometry = self.geometry()?;
+        geometry.across = px(0.); // also of a list that is scrolled sideways
+        Some(geometry.bounds_of(row))
+    }
+
+    /// Whether the name of an item is shortened in the room it has: all of `bounds` in Details.
+    pub(crate) fn is_name_cut(
+        &self,
+        row: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<bool> {
+        let listing = self.ready()?;
+        if let Some(cells) = &listing.lines.cells {
+            let name = listing.snapshot.row(row)?.name.display().into_owned();
+            return Some(Self::is_cut_in_cell(&name, cells, window, cx));
+        }
+        Some(self.name_width(row, window, cx)? > bounds.size.width)
     }
 
     /// How wide the icon and the whole name of a row are.
-    pub(crate) fn name_width(
-        &self,
-        row: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Pixels> {
+    fn name_width(&self, row: usize, window: &Window, cx: &Context<Self>) -> Option<Pixels> {
         let item = self.ready()?.snapshot.row(row)?;
         let text = item.name.display().into_owned().into();
         let text = list_text_width(&text, &cx.theme().fonts, window);
@@ -160,7 +270,7 @@ impl FilesTab {
     }
 
     /// The part of a row at a point of the window, and where it is: the icon and the text of the name without the empty
-    /// part of the column, or the size.
+    /// part of the column, or the size. In a grid the whole cell is the name.
     pub(crate) fn part_at(
         &self,
         at: Point<Pixels>,
@@ -169,12 +279,14 @@ impl FilesTab {
     ) -> Option<(usize, Part, Bounds<Pixels>)> {
         let geometry = self.geometry()?;
         let row = geometry.row_at(at)?;
+        if geometry.lines.cells.is_some() {
+            return Some((row, Part::Name, geometry.bounds_of(row)));
+        }
         let x = geometry.inside(at).x;
-        let top =
-            geometry.bounds.top() + LIST_TOP + geometry.offset + geometry.row_height * row as f32;
+        let top = geometry.bounds_of(row).top();
         let part = |part, from: Pixels, to: Pixels| {
             let origin = point(geometry.bounds.left() + geometry.across + from, top);
-            let bounds = Bounds::new(origin, size(to - from, geometry.row_height));
+            let bounds = Bounds::new(origin, size(to - from, geometry.lines.height));
             (x >= from && x < to).then_some((row, part, bounds))
         };
         // The name is the first column, and a long one is cut at its end.
@@ -205,6 +317,15 @@ impl FilesTab {
     /// Whether a point is on the icon or the text of the name, and not in the empty part of the column.
     fn on_name(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
         matches!(self.part_at(at, window, cx), Some((_, Part::Name, _)))
+    }
+
+    /// Whether a second click there is about the name. In a grid that is the text, and not the picture above it.
+    fn on_text(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> bool {
+        let Some((_, Part::Name, bounds)) = self.part_at(at, window, cx) else {
+            return false;
+        };
+        let cells = self.ready().and_then(|listing| listing.lines.cells);
+        cells.is_none_or(|cells| at.y >= bounds.top() + cells.name_top())
     }
 
     pub(crate) fn left_down(
@@ -249,7 +370,7 @@ impl FilesTab {
             && !several
             && event.click_count == 1
             && self.focus_handle.is_focused(window)
-            && self.on_name(event.position, window, cx);
+            && self.on_text(event.position, window, cx);
         self.second_click = None;
         self.pointer.press = Some(Press {
             at: event.position,
@@ -349,7 +470,7 @@ impl FilesTab {
             return;
         };
         let end = geometry.inside(marquee.pointer);
-        let touched = geometry.rows_between(marquee.start.y, end.y);
+        let touched = geometry.touched(marquee.start, end);
         let toggles = marquee.modifiers.control;
         let before = marquee.before.clone();
         let near = scroll_speed(marquee.pointer.y, geometry.bounds) != px(0.);
@@ -362,19 +483,18 @@ impl FilesTab {
         };
         let mut selection = Selection::clone(&before);
         if toggles {
-            for row in touched.clone() {
+            for row in touched.ranges().flatten() {
                 let slot = listing.snapshot.slot(row);
                 let was = slot.is_some_and(|slot| before.contains(slot));
                 selection.set_rows(&listing.snapshot, row..row + 1, !was);
             }
         } else {
-            selection.set_rows(&listing.snapshot, touched.clone(), true);
+            for rows in touched.ranges() {
+                selection.set_rows(&listing.snapshot, rows, true);
+            }
         }
-        let to_row = if end.y >= marquee_start(&self.pointer) {
-            touched.end.checked_sub(1)
-        } else {
-            Some(touched.start)
-        };
+        let start = marquee_start(&self.pointer);
+        let to_row = touched.corner(end.y >= start.y, end.x >= start.x);
         let Some(listing) = self.ready_mut() else {
             return;
         };
@@ -524,11 +644,9 @@ impl FilesTab {
     }
 }
 
-fn marquee_start(pointer: &Pointer) -> Pixels {
-    pointer
-        .marquee
-        .as_ref()
-        .map_or(px(0.), |marquee| marquee.start.y)
+fn marquee_start(pointer: &Pointer) -> Point<Pixels> {
+    let marquee = pointer.marquee.as_ref();
+    marquee.map(|marquee| marquee.start).unwrap_or_default()
 }
 
 /// How far the list goes in one frame, down or up: the closer to the edge, the faster.
@@ -558,4 +676,74 @@ fn follow(tab: &Entity<FilesTab>, window: &mut Window) {
             up.update(cx, |tab, cx| tab.left_up(event, window, cx));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three cells of 112 x 148 beside each other, and eight items.
+    fn grid() -> Geometry {
+        Geometry {
+            bounds: Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.))),
+            offset: px(0.),
+            across: px(0.),
+            end: px(4. + 3. * 116. - 4.),
+            lines: Lines::grid(px(96.), px(44. + 3. * 116.), 1.),
+            rows: 8,
+        }
+    }
+
+    #[test]
+    fn a_point_is_in_a_cell_or_in_the_folder() {
+        let grid = grid();
+        let at = |x: f32, y: f32| grid.row_at(point(px(100. + x), px(52. + y)));
+        assert_eq!((at(4., 0.), at(115., 147.)), (Some(0), Some(0)));
+        assert_eq!((at(3., 0.), at(117., 5.), at(5., 149.)), (None, None, None));
+        assert_eq!((at(120., 0.), at(240., 160.)), (Some(1), Some(5)));
+        assert_eq!(at(353., 5.), None, "beside the last one");
+        assert_eq!(
+            (at(130., 310.), at(240., 310.)),
+            (Some(7), None),
+            "after the last item"
+        );
+        for row in 0..8 {
+            assert_eq!(grid.row_at(grid.bounds_of(row).center()), Some(row));
+        }
+    }
+
+    #[test]
+    fn a_rectangle_takes_the_cells_it_touches() {
+        let grid = grid();
+        let rows = |a: (f32, f32), b: (f32, f32)| {
+            let at = |(x, y): (f32, f32)| point(px(x), px(y));
+            let all: Vec<_> = grid.touched(at(a), at(b)).ranges().flatten().collect();
+            let turned: Vec<_> = grid.touched(at(b), at(a)).ranges().flatten().collect();
+            assert_eq!(all, turned, "whichever corner it began in");
+            all
+        };
+        assert_eq!(
+            rows((117., 10.), (125., 20.)),
+            [1],
+            "from the space between two"
+        );
+        assert_eq!(rows((117., 10.), (119., 400.)), [0; 0], "only that space");
+        assert_eq!(rows((10., 149.), (300., 151.)), [0; 0]);
+        assert_eq!(rows((130., 100.), (300., 200.)), [1, 2, 4, 5]);
+        assert_eq!(rows((130., 100.), (300., 400.)), [1, 2, 4, 5, 7]);
+        assert_eq!(
+            rows((250., 310.), (400., 400.)),
+            [0; 0],
+            "after the last item"
+        );
+        assert_eq!(rows((-50., -50.), (900., 900.)), (0..8).collect::<Vec<_>>());
+        assert_eq!(rows((360., 0.), (400., 400.)), [0; 0], "beside them");
+        let all = grid.touched(point(px(0.), px(0.)), point(px(900.), px(900.)));
+        assert_eq!(all.ranges().count(), 1);
+        let some = grid.touched(point(px(130.), px(100.)), point(px(300.), px(400.)));
+        assert_eq!(
+            (some.corner(true, true), some.corner(false, false)),
+            (Some(7), Some(1))
+        );
+    }
 }

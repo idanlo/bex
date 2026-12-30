@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use bex_core::{Location, dir::Item, entry::Attrs, path::LocalPath};
 use bex_platform::{IconOf, Services};
-use gpui::SharedString;
+use bex_ui::NameLine;
+use gpui::{Pixels, SharedString};
 
 use crate::icons::{IconHandle, Icons};
 
@@ -21,6 +22,8 @@ pub(crate) struct Row {
     pub hidden: bool,
     /// The automation id goes by position, and the item can be in another row tomorrow.
     id: RefCell<Option<(usize, SharedString)>>,
+    /// The name below a picture, for one width and text size.
+    name_lines: RefCell<Option<(Pixels, f32, Rc<[NameLine]>)>>,
 }
 
 impl Row {
@@ -32,6 +35,23 @@ impl Row {
                 let made = SharedString::from(format!("files.row:{row}"));
                 id.insert((row, made)).1.clone()
             }
+        }
+    }
+
+    /// The name as it is drawn in a cell with so much room for it. `make` works it out once.
+    pub fn name_lines(
+        &self,
+        width: Pixels,
+        text_scale: f32,
+        make: impl FnOnce() -> Vec<NameLine>,
+    ) -> Rc<[NameLine]> {
+        match &mut *self.name_lines.borrow_mut() {
+            Some((for_width, for_scale, lines))
+                if (*for_width, *for_scale) == (width, text_scale) =>
+            {
+                lines.clone()
+            }
+            lines => lines.insert((width, text_scale, make().into())).2.clone(),
         }
     }
 
@@ -97,6 +117,7 @@ impl Preparing<'_> {
             icon,
             hidden: item.attrs.contains(Attrs::HIDDEN),
             id: RefCell::default(),
+            name_lines: RefCell::default(),
         })
     }
 }

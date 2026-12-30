@@ -38,6 +38,7 @@ mod drag_out;
 mod drops;
 mod elsewhere;
 mod extract;
+mod grid;
 mod header;
 mod home;
 mod icons;

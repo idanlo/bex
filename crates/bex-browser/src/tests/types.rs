@@ -160,7 +160,7 @@ impl Fixture {
         let rows = self.cx.update(|_, cx| {
             tab.update(cx, |tab, cx| {
                 let listing = tab.listing.as_ref().expect("a folder");
-                let (first, last) = crate::keys::visible_rows(listing, tab.row_height);
+                let (first, last) = crate::keys::visible_rows(listing);
                 let end = listing.snapshot.len().min(last + 1);
                 tab.prepare(first..end, cx)
             })

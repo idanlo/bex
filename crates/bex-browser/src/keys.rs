@@ -68,7 +68,15 @@ impl TypeAhead {
 }
 
 /// The rows that are completely visible, the last one included.
-pub(crate) fn visible_rows(listing: &Listing, row_height: Pixels) -> (usize, usize) {
+pub(crate) fn visible_rows(listing: &Listing) -> (usize, usize) {
+    let (first, last) = visible_lines(listing);
+    let per_line = listing.lines.per_line;
+    (first * per_line, last * per_line + per_line - 1)
+}
+
+/// The same for lines, of which each is a row in Details.
+fn visible_lines(listing: &Listing) -> (usize, usize) {
+    let row_height = listing.lines.height;
     let state = listing.scroll.0.borrow();
     let scrolled = -state.base_handle.offset().y;
     let height = state.last_item_size.map_or(px(0.), |size| size.item.height);
@@ -78,28 +86,38 @@ pub(crate) fn visible_rows(listing: &Listing, row_height: Pixels) -> (usize, usi
 }
 
 /// The row a key leads to. `None` when it leads nowhere.
-fn target(step: ListStep, listing: &Listing, row_height: Pixels) -> Option<usize> {
+fn target(step: ListStep, listing: &Listing) -> Option<usize> {
     let last = listing.snapshot.len().checked_sub(1)?;
     let Some(focus) = listing.selection.focused_row(&listing.snapshot) else {
         return Some(if step == ListStep::Last { last } else { 0 });
     };
-    let (first_visible, last_visible) = visible_rows(listing, row_height);
+    let per_line = listing.lines.per_line;
+    let (first_visible, last_visible) = visible_lines(listing);
     let page = (last_visible - first_visible).max(1);
+    let line = focus / per_line;
+    let last_line = last / per_line;
+    // The item above or below in another line. The last line may end before it gets there.
+    let in_line = |line: usize| (line * per_line + focus % per_line).min(last);
     Some(match step {
         // The first press chooses what the keyboard is on already.
-        ListStep::Up | ListStep::Down if listing.fresh => focus,
-        ListStep::Up => focus.saturating_sub(1),
-        ListStep::Down => (focus + 1).min(last),
-        // These scroll sideways, see `move_in_list`.
-        ListStep::Left | ListStep::Right => return None,
+        ListStep::Up | ListStep::Down | ListStep::Left | ListStep::Right if listing.fresh => focus,
+        ListStep::Up if line == 0 => focus,
+        ListStep::Up => in_line(line - 1),
+        ListStep::Down if line == last_line => focus,
+        ListStep::Down => in_line(line + 1),
+        // In Details these scroll sideways, see `move_in_list`.
+        ListStep::Left => focus.saturating_sub(1),
+        ListStep::Right => (focus + 1).min(last),
         ListStep::First => 0,
         ListStep::Last => last,
-        ListStep::PageDown if focus >= first_visible && focus < last_visible => {
-            last_visible.min(last)
+        ListStep::PageDown if line >= first_visible && line < last_visible => {
+            in_line(last_visible.min(last_line))
         }
-        ListStep::PageDown => (focus + page).min(last),
-        ListStep::PageUp if focus > first_visible && focus <= last_visible => first_visible,
-        ListStep::PageUp => focus.saturating_sub(page),
+        ListStep::PageDown if line == last_line => last,
+        ListStep::PageDown => in_line((line + page).min(last_line)),
+        ListStep::PageUp if line > first_visible && line <= last_visible => in_line(first_visible),
+        ListStep::PageUp if line == 0 => 0,
+        ListStep::PageUp => in_line(line.saturating_sub(page)),
     })
 }
 
@@ -114,11 +132,11 @@ impl FilesTab {
             return self.page_move(action, window, cx);
         }
         self.typed.forget();
-        let row_height = self.row_height;
         let Some(listing) = self.ready() else {
             return;
         };
-        if matches!(action.to, ListStep::Left | ListStep::Right) {
+        let is_sideways = matches!(action.to, ListStep::Left | ListStep::Right);
+        if is_sideways && listing.lines.cells.is_none() {
             let handle = listing.scroll.0.borrow().base_handle.clone();
             let step = if action.to == ListStep::Left {
                 SIDEWAYS
@@ -130,7 +148,7 @@ impl FilesTab {
             handle.set_offset(point(across, handle.offset().y));
             return cx.notify();
         }
-        let Some(row) = target(action.to, listing, row_height) else {
+        let Some(row) = target(action.to, listing) else {
             return;
         };
         self.change_selection(cx, |selection, snapshot| match action.how {
@@ -145,7 +163,7 @@ impl FilesTab {
     /// Scrolls just as far as it takes to see a row.
     pub(crate) fn show_row(&self, row: usize) {
         if let Some(listing) = &self.listing {
-            listing.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            listing.scroll_to_row(row, ScrollStrategy::Nearest);
         }
     }
 
@@ -159,8 +177,8 @@ impl FilesTab {
             return;
         };
         let handle = listing.scroll.0.borrow().base_handle.clone();
-        let top = self.row_height * row as f32 + handle.offset().y;
-        if top + self.row_height > px(0.) && top < handle.bounds().size.height {
+        let top = listing.lines.top_of(row) + handle.offset().y;
+        if top + listing.lines.height > px(0.) && top < handle.bounds().size.height {
             self.show_row(row);
         }
     }

@@ -15,7 +15,7 @@ fn many(disk: &MemBackend) {
 }
 
 impl Fixture {
-    fn goes(&mut self, place: &str) {
+    pub(super) fn goes(&mut self, place: &str) {
         let (tab, place) = (self.tab.clone(), at(place));
         self.cx
             .update(|_, cx| tab.update(cx, |tab, cx| tab.go(place, None, cx)));
@@ -24,7 +24,7 @@ impl Fixture {
     }
 
     /// Goes back without waiting for anything.
-    fn back(&mut self) {
+    pub(super) fn back(&mut self) {
         let tab = self.tab.clone();
         self.cx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.navigate(NavigateTo::Back, window, cx));
@@ -60,7 +60,7 @@ impl Fixture {
         panic!("the list is never compared with its folder");
     }
 
-    fn top(&mut self) -> Pixels {
+    pub(super) fn top(&mut self) -> Pixels {
         self.listing(|listing| listing.scroll.0.borrow().base_handle.offset().y)
     }
 
@@ -458,7 +458,7 @@ fn who_scrolls_meanwhile_stays_there(cx: &mut TestAppContext) {
     let handle = f.listing(|listing| listing.scroll.0.borrow().base_handle.clone());
     handle.set_offset(gpui::point(px(0.), px(-2000.)));
     f.settle();
-    let row = f.tab.read_with(&f.cx, |tab, _| tab.row_height);
+    let row = f.listing(|list| list.lines.height);
     gate.release();
     f.compared();
     assert_eq!(f.selected(), ["later"]);

@@ -455,7 +455,8 @@ impl FilesTab {
             tally: tally.clone(),
             told: Mutex::default(),
         };
-        let mut results = Listing::found(dir, view, tally, wake);
+        let lines = self.lines_for(&view, cx);
+        let mut results = Listing::found(dir, view, tally, wake, lines);
         results.task = Some(cx.spawn(async move |this, cx| {
             while let Some(wakes) = next_wakes(&mut wakes).await {
                 let arrived = this.update(cx, |tab, cx| {
@@ -508,12 +509,11 @@ impl FilesTab {
     /// would be left: then all of them stand there for a moment longer, and [`follow_search`](Self::follow_search) ends
     /// that.
     fn old_results_arrived(&mut self) {
-        let row_height = self.row_height;
         let Some(old) = self.old.as_mut().filter(|old| old.tally.is_some()) else {
             return;
         };
         if !old.dir.snapshot().is_empty() {
-            old.take_snapshot(row_height);
+            old.take_snapshot();
         }
     }
 

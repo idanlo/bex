@@ -101,6 +101,7 @@ impl FilesTab {
             .and_then(|row| self.row_bounds(row))
             .filter(|row| row.bottom() > bounds.top() && row.top() < bounds.bottom());
         self.menu_at = match row {
+            Some(row) if listing.lines.cells.is_some() => row.center(),
             Some(row) => point(row.left() + px(36.), row.bottom()),
             None => point(bounds.left() + px(12.), bounds.top() + px(12.)),
         };
