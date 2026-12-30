@@ -313,18 +313,16 @@ fn tab_in_words(text: &str, base: Option<&Location>, cx: &mut App) -> Option<Ans
     Some(Task::ready(Ok(Destination::Tab(request))))
 }
 
-/// `s3://bucket/folder/`, which doesn't say whose bucket. If no saved location has it, "Add S3 location" opens with the
-/// bucket filled in, and what is added opens then.
-fn saved_location(text: &str, _: Option<&Location>, cx: &mut App) -> Option<Answer> {
-    let address = Location::parse(text.trim()).ok()?;
-    if !matches!(&address, Location::S3 { conn, .. } if conn.is_unresolved()) {
-        return None;
-    }
+/// `s3://bucket/folder/`, which doesn't say whose bucket, or `https://server/bucket/folder/` on the server of a saved
+/// location. If no saved location has it, "Add S3 location" opens with what the address says filled in, and what is added
+/// opens then.
+fn saved_location(text: &str, base: Option<&Location>, cx: &mut App) -> Option<Answer> {
+    let address = bex_s3_ui::typed_address(text, base, cx)?;
     let window = cx.active_window()?;
     let text = SharedString::from(text.to_owned());
     Some(cx.spawn(async move |cx| {
         let found = window.update(cx, |_, window, cx| {
-            bex_s3_ui::open_address(&address, window, cx)
+            bex_s3_ui::open_address(address, window, cx)
         });
         match found {
             Ok(Some(location)) => Ok(Destination::Place {
@@ -547,11 +545,22 @@ pub mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let elsewhere = ask("s3://nobody-has-this/", cx).await;
-        assert!(
-            matches!(elsewhere, Ok(Destination::Elsewhere)),
-            "the dialog asks for it"
-        );
-        assert!(cx.update(|cx| saved_location(r"C:\", None, cx)).is_none());
+        // "Copy S3 URI" names the server.
+        match ask("http://127.0.0.1:1/logs/2026/a%20b.txt", cx).await {
+            Ok(Destination::Place { location, .. }) => {
+                let saved = Location::parse("s3://logs/2026/a b.txt").unwrap();
+                assert_eq!(location, saved.with_conn(&ConnId::new("1")));
+            }
+            other => panic!("{other:?}"),
+        }
+        for unsaved in ["s3://nobody-has-this/", "https://s3.example/logs/2026/"] {
+            assert!(
+                matches!(ask(unsaved, cx).await, Ok(Destination::Elsewhere)),
+                "the dialog asks for {unsaved}"
+            );
+        }
+        for other in [r"C:\", "https://example.com/news/today"] {
+            assert!(cx.update(|cx| saved_location(other, None, cx)).is_none());
+        }
     }
 }

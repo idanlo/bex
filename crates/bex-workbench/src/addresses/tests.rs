@@ -436,6 +436,21 @@ async fn shells_and_other_words(cx: &mut TestAppContext) {
         go(&addresses, "s3://logs", r"C:\work", cx).await,
         "No connection has logs."
     );
+    // Who owns a web address is asked before the browser gets it.
+    cx.update(|cx| {
+        register_address_words(
+            |text, _, _| {
+                text.starts_with("https://s3.example/")
+                    .then(|| Task::ready(Err("Mine.".into())))
+            },
+            cx,
+        );
+    });
+    let own = go(&addresses, "https://s3.example/logs/", r"C:\work", cx).await;
+    assert_eq!((own, cx.platform().opened_url()), ("Mine.".into(), None));
+    let page = "https://example.com/news";
+    assert_eq!(go(&addresses, page, r"C:\work", cx).await, "elsewhere");
+    assert_eq!(cx.platform().opened_url().as_deref(), Some(page));
 }
 
 /// Only its type is needed.

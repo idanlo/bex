@@ -22,7 +22,7 @@ use gpui::{
 };
 
 use crate::{
-    add_location, edit_location, properties, remove_location,
+    add_location, edit_location, properties, remove_location, servers,
     state::{on_thread, places},
     trouble,
 };
@@ -36,7 +36,7 @@ actions!(
         EditLocation,
         /// Asks, and then forgets the location the tab shows.
         RemoveLocation,
-        /// Puts `s3://bucket/key` of what is selected on the clipboard, or of the folder.
+        /// Puts the address of what is selected on the clipboard, or of the folder: `https://server/bucket/key`.
         CopyAddress,
         /// Puts a link on the clipboard that works for an hour.
         CopyLinkForHour,
@@ -211,9 +211,14 @@ fn link(time: Duration, workbench: &Entity<Workbench>, window: &mut Window, cx: 
     }
 }
 
-/// Puts addresses on the clipboard, one to a line: `s3://bucket/key`.
+/// Puts addresses on the clipboard, one to a line: `https://server/bucket/key`. They name the server, so that the address bar
+/// finds it again. They are no links: whoever opens one has to sign in. See [`copy_link`].
 pub fn copy_addresses(locations: &[Location], cx: &mut App) {
-    let addresses: Vec<String> = locations.iter().map(ToString::to_string).collect();
+    let addresses = {
+        let places = places(cx).read(cx);
+        let resolved = locations.iter().map(|location| places.s3.resolve(location));
+        servers::addresses(resolved, &places.connections())
+    };
     if !addresses.is_empty() {
         cx.write_clipboard(
             ClipboardKind::Standard,

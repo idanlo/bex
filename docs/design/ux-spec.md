@@ -312,10 +312,11 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 | `%APPDATA%`, `%TEMP%\logs` | Expanded, then as a path |
 | `shell:downloads`, `shell:startup` | The folder. If it isn't a real folder, such as `shell:appsfolder`, it opens in File Explorer |
 | `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
-| `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. If there is none, "Add S3 location" opens with the bucket filled in |
+| `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. In an S3 tab, a location on the same server comes first. If there is none, "Add S3 location" opens with the bucket filled in |
+| `https://s3.dc1.example.internal/backups-prod/nightly/` | What "Copy S3 URI" copies. An S3 tab, on that server and never on another one: see [Addresses of places in S3](#addresses-of-places-in-s3) |
 | `cmd`, `powershell`, `pwsh`, `wsl` | A new terminal tab in this folder. The address stays |
 | `notepad notes.txt`, `code .`, `services.msc` | Runs the program with this folder as its working directory. If Windows refuses: "Windows can't start “code”." and Windows' reason. Nothing when the person said no to the administrator prompt |
-| `https://…` | The default browser |
+| Any other `https://…` | The default browser |
 | Anything else | "Bex can't find “dowloads”. Check the spelling and try again." appears under the field, and the text stays for correction |
 
 ## 6. Search and the command palette
@@ -343,7 +344,7 @@ Opens with Ctrl+Shift+P, 44 px from the top. Typing filters commands, open tabs,
 
 - Empty, it shows the five last used commands.
 - Commands have the same names as in menus, with their shortcut. Those that can't run now are left out.
-- Text with a `\` or that starts with `s3://` or `~` is a path: the first row is "Go to C:\Users\sam" with folder suggestions below.
+- Text with a `\` or that starts with `s3://`, `https://`, `http://` or `~` is a path: the first row is "Go to C:\Users\sam" with folder suggestions below.
 - No match: "No commands or folders match “trm”."
 
 ## 7. Tabs
@@ -784,6 +785,15 @@ Files extracted from an archive that came from the internet keep that mark.
 - The search box filters by prefix on the server. "Nothing in nightly/ starts with “db-”."
 - Refresh is manual. S3 doesn't report changes.
 - Objects in Glacier or Deep Archive show a clock on their icon. Opening or downloading one says "“2024.tar.zst” is archived. Restoring it takes hours and may cost money." with "Restore…" and "Cancel".
+
+### Addresses of places in S3
+
+- "Copy S3 URI" copies a web address that names the server, because the same bucket can be on several: `https://s3.dc1.example.internal/backups-prod/nightly/plan%20b.docx`. It is the endpoint as it was typed, with its port and path, then the bucket, then the key with everything encoded that chats and mail would cut or change. A folder ends in `/`. The bucket is in the path, also where Bex itself asks for it in front of the server's name. Several items are one to a line.
+- It isn't signed and lets nobody in. "Copy link" makes the links that do.
+- The address bar and the palette open such an address in a saved location of that server: the one that starts closest to it, or else one that shows all buckets. `https://backups-prod.s3.dc1.example.internal/nightly/` is understood too. Whether it says http or https makes no difference: Bex asks the endpoint that was saved.
+- If that server has no location for the bucket, or the server isn't saved, "Add S3 location" opens with endpoint, bucket and prefix filled in. It never opens the same bucket on another server.
+- Bex asks no server that isn't saved, so for one of those it goes by the look of the address: a part of the server's name begins with "s3" or contains "minio", or the port is 9000, there is a bucket, and nothing begins with `?` or `#`. Every other web address goes to the browser.
+- While the address bar is edited, it says `s3://backups-prod/nightly/`.
 
 ### Changing
 

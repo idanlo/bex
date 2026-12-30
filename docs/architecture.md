@@ -316,7 +316,8 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
   calls each crate's `init(.., cx)`: `main.rs` the window and the Files tab, `tabs.rs` the other kinds of tab and what
   the address bar, the menus and the status bar say about them.
 - An address resolver replaces the one before it. A crate that only knows a few words of its own ("Storage", `cmd`, a
-  saved S3 address) calls `register_address_words`; those are asked first, and every crate's stay.
+  saved S3 address) calls `register_address_words`; those are asked first, also before a web address goes to the browser,
+  and every crate's stay.
 - What the person chose is `AppSettings`, what Bex remembers by itself `AppState`: globals of the workbench over the
   files of section 8. Changing them applies at once and saves later. `ShellLayout` is the arrangement all windows share.
 

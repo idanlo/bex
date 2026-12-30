@@ -32,7 +32,7 @@ mod win;
 mod wire;
 mod xml;
 
-pub use address::Pasted;
+pub use address::{OnServer, Pasted, WebServer};
 pub use certificate::{Fault as CertificateFault, ServerCertificate, fingerprint};
 pub use decide::{Decided, Rules, same_server};
 pub use evidence::{Cause, Evidence, Found, Step, by_itself, details};

@@ -442,15 +442,16 @@ impl AddressResolver for Addresses {
         cx: &mut App,
     ) -> Task<Result<Destination, SharedString>> {
         let text = text.trim().to_owned();
-        if is_web(&text) {
-            cx.open_url(&text);
-            return Task::ready(Ok(Destination::Elsewhere));
-        }
         let base = base.cloned();
+        // Before the browser: the address can be that of a bucket on a server that the person has saved.
         if text.contains("://")
             && let Some(answer) = ask_words(&text, base.as_ref(), cx)
         {
             return answer;
+        }
+        if is_web(&text) {
+            cx.open_url(&text);
+            return Task::ready(Ok(Destination::Elsewhere));
         }
         let recent = AppState::get(cx);
         let guessing = cx.background_spawn({
