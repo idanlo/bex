@@ -43,6 +43,8 @@ struct Shown {
     queued: Cell<bool>,
     /// The size that `source` was made for, in physical pixels.
     made_for: Cell<u32>,
+    /// `source` is what the shell answered, and not what stands in for it.
+    arrived: Cell<bool>,
 }
 
 impl IconHandle {
@@ -52,6 +54,7 @@ impl IconHandle {
             later: RefCell::default(),
             queued: Cell::default(),
             made_for: Cell::default(),
+            arrived: Cell::default(),
         }))
     }
 
@@ -91,6 +94,8 @@ pub(crate) struct Icons {
     icons: HashMap<Key, IconHandle>,
     /// Files that show the icon of their type until their own is here.
     stand_ins: HashSet<Key>,
+    /// Icons that nobody holds and that have to be here before somebody asks: see [`Icons::keep`].
+    kept: HashSet<Key>,
     /// Icons to fetch from other computers, and the tab that shows them.
     queue: VecDeque<(EntityId, IconHandle)>,
     /// Those that are being fetched.
@@ -130,6 +135,7 @@ impl Icons {
             platform: platform.clone(),
             icons: HashMap::new(),
             stand_ins: HashSet::new(),
+            kept: HashSet::new(),
             queue: VecDeque::new(),
             fetching: HashSet::new(),
             gathered: Vec::new(),
@@ -158,6 +164,19 @@ impl Icons {
         icon
     }
 
+    /// Asks for an icon that a menu will show, and keeps it: a menu is drawn once, when it opens, and waits for nothing.
+    /// [`arrived_icon`](Self::arrived_icon) has it from then on, also after the types of files have changed.
+    pub fn keep(&mut self, of: IconOf, size: u32) {
+        self.kept.insert((of.clone(), size));
+        self.get(of, size);
+    }
+
+    /// The icon if the shell has answered, and never one that stands in for it. Asks for nothing.
+    pub fn arrived_icon(&self, of: &IconOf, size: u32) -> Option<IconSource> {
+        let icon = self.icons.get(&(of.clone(), size))?;
+        icon.0.arrived.get().then(|| icon.source())
+    }
+
     /// The same for something on another computer. What an item there looks like by itself is only asked for by
     /// [`fetch`](Self::fetch); until then it shows the icon of its type. Icons of types come at once.
     pub fn get_later(&mut self, of: IconOf, size: u32) -> IconHandle {
@@ -166,7 +185,9 @@ impl Icons {
             return icon.clone();
         }
         if self.icons.len() >= MOST {
-            self.icons.retain(|_, icon| Rc::strong_count(&icon.0) > 1);
+            let kept = &self.kept;
+            self.icons
+                .retain(|key, icon| Rc::strong_count(&icon.0) > 1 || kept.contains(key));
             self.stand_ins.retain(|key| self.icons.contains_key(key));
         }
         if let Some(extension) = own_icon(&key.0) {
@@ -292,9 +313,9 @@ impl Icons {
         if self.large_before.is_empty() {
             return;
         }
-        let sizes = &self.large_before;
+        let (sizes, kept) = (&self.large_before, &self.kept);
         let mut dropped = Vec::new();
-        self.icons.retain(|(_, size), icon| {
+        self.icons.retain(|key, icon| {
             let is_free = || {
                 Rc::strong_count(&icon.0) == 1
                     && match &*icon.0.source.borrow() {
@@ -303,7 +324,7 @@ impl Icons {
                         IconSource::Glyph(_) => true,
                     }
             };
-            let stays = !sizes.contains(size) || !is_free();
+            let stays = !sizes.contains(&key.1) || kept.contains(key) || !is_free();
             if !stays && let IconSource::Image(image) = icon.source() {
                 dropped.push(image);
             }
@@ -329,7 +350,12 @@ impl Icons {
                     }
                 }
                 // Too many were waiting: whoever shows it asks again.
-                Err(error) if error.is_cancelled() => _ = self.icons.remove(&key),
+                Err(error) if error.is_cancelled() => {
+                    self.icons.remove(&key);
+                    if self.kept.contains(&key) {
+                        self.get(key.0, key.1);
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => log::debug!("no icon for {:?}: {error}", key.0),
             }
@@ -364,6 +390,7 @@ impl Icons {
             return false;
         };
         icon.show(image.clone(), key.1);
+        icon.0.arrived.set(true);
         if let (IconOf::Extension(extension), size) = key {
             for waiting in &self.stand_ins {
                 if waiting.1 == *size
@@ -383,13 +410,16 @@ impl Icons {
         all.fold(false, |any, (key, image)| self.show(&key, image) | any)
     }
 
-    /// Forgets everything: file associations changed.
+    /// Forgets everything: file associations changed. Asks again for what is kept.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.icons.clear();
         self.stand_ins.clear();
         self.queue.clear();
         self.gathered.clear();
         self.platform.icons.clear();
+        for (of, size) in self.kept.clone() {
+            self.get(of, size);
+        }
         cx.notify();
     }
 }

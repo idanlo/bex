@@ -1,8 +1,8 @@
 //! The context menus of the list (ux-spec.md, section 12), and Windows' own behind "Show more options".
 
 use bex_core::{Location, entry::Kind, path::LocalPath};
-use bex_platform::{MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
-use bex_ui::IconName;
+use bex_platform::{IconOf, MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
+use bex_ui::{IconName, IconSource};
 use bex_workbench::{
     Command, CommandScope, MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, SelectedItem,
     TabItem as _, Workbench, actions::ShowContextMenu, show_menu,
@@ -13,7 +13,7 @@ use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, po
 use crate::{
     commands::{command_entries, owner_of, sort_menu, view_menu},
     network::disconnect_entry,
-    shared::Shared,
+    shared::{Shared, menu_icon_size},
     tab::{FilesTab, is_archive_file},
     work::Then,
 };
@@ -676,16 +676,29 @@ fn new_folder(scope: &CommandScope, cx: &App) -> Option<MenuItem> {
     Some(item.on_choose(move |window, cx| Workbench::run(command.action(), window, cx)))
 }
 
+/// What Windows shows for such a file, or the drawn icon as long as it has not answered. [`Shared::fetch_new_icons`] has
+/// asked for it.
+pub(crate) fn new_icon(of: &IconOf, drawn: IconName, scale: f32, cx: &App) -> IconSource {
+    let icons = Shared::of(cx).icons.read(cx);
+    let known = icons.arrived_icon(of, menu_icon_size(scale));
+    known.unwrap_or_else(|| drawn.into())
+}
+
 /// "New": a folder, and every type of file that Windows offers.
 pub(crate) fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
-    let mut entries: Vec<MenuEntry> = new_folder(scope, cx).map(Into::into).into_iter().collect();
-    let Some(tab) = scope.tab_as::<FilesTab>() else {
-        return entries;
-    };
+    let folder = new_folder(scope, cx);
     // Windows' templates are files on this PC, for folders on it.
-    if tab.read(cx).writable().and_then(Location::local).is_none() {
-        return entries;
-    }
+    let on_this_pc = |tab: &gpui::Entity<FilesTab>| {
+        let place = tab.read(cx).writable();
+        place.and_then(Location::local).is_some()
+    };
+    let Some(tab) = scope.tab_as::<FilesTab>().filter(on_this_pc) else {
+        return folder.map(Into::into).into_iter().collect();
+    };
+    let scale = tab.read(cx).scale;
+    let icon = |of, drawn| new_icon(&of, drawn, scale, cx);
+    let folder = folder.map(|item| item.icon(icon(IconOf::Folder, IconName::NewFolder)));
+    let mut entries: Vec<MenuEntry> = folder.map(Into::into).into_iter().collect();
     separator(&mut entries);
     for item in Shared::of(cx).new_items.iter() {
         let (tab, made) = (tab.downgrade(), item.clone());
@@ -694,7 +707,10 @@ pub(crate) fn new_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
                 format!("new:{}", item.extension),
                 item.type_name.to_string(),
             )
-            .icon(IconName::Appearance)
+            .icon(icon(
+                IconOf::Extension(item.extension.clone()),
+                IconName::Appearance,
+            ))
             .on_choose(move |window, cx| {
                 tab.update(cx, |tab, cx| tab.new_file(&made, window, cx))
                     .ok();

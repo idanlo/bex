@@ -469,7 +469,7 @@ Enabled when:
 | Download | A selection in S3 |
 | Stop | A scan is running |
 
-- **New:** Folder (Ctrl+Shift+N) · Shortcut — the file types Windows registers, such as Text Document.
+- **New:** Folder (Ctrl+Shift+N) · Shortcut — the file types Windows registers, such as Text Document. On this PC, Folder and each type have the icon that Windows shows for them; until Windows has given it, a drawn one.
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · Details — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each. At a size between the three, none of the first group is marked.
 - **Group by:** None · Name · Date modified · Type · Size.

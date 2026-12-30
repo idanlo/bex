@@ -4,8 +4,9 @@ use std::{rc::Rc, sync::Arc};
 
 use bex_archive::Archives;
 use bex_core::{Location, backend::Backends, dir::DirEngine};
-use bex_platform::{NewItem, Services};
+use bex_platform::{IconOf, NewItem, Services};
 use bex_settings::{FolderViews, Settings, State, Store};
+use bex_ui::metrics;
 use bex_workbench::{AppSettings, MenuEntry, Workbench};
 use gpui::{App, AppContext as _, Entity, Global, WeakEntity, Window};
 
@@ -76,8 +77,33 @@ impl Shared {
     pub fn add_tab(tab: WeakEntity<FilesTab>, cx: &mut App) {
         let tabs = &mut cx.global_mut::<Self>().tabs;
         tabs.retain(|tab| tab.upgrade().is_some());
-        tabs.push(tab);
+        tabs.push(tab.clone());
+        if let Some(tab) = tab.upgrade() {
+            Self::fetch_new_icons(tab.read(cx).scale, cx);
+        }
     }
+
+    /// Asks for the icons of the "New" menu on a screen with this scale, so that they are here before it opens. Does
+    /// nothing for those that were asked for already.
+    pub fn fetch_new_icons(scale: f32, cx: &mut App) {
+        let shared = Self::of(cx);
+        if shared.new_items.is_empty() {
+            return; // Windows has not said yet what is in it
+        }
+        let (items, icons) = (shared.new_items.clone(), shared.icons.clone());
+        let size = menu_icon_size(scale);
+        icons.update(cx, |icons, _| {
+            icons.keep(IconOf::Folder, size);
+            for item in items.iter() {
+                icons.keep(IconOf::Extension(item.extension.clone()), size);
+            }
+        });
+    }
+}
+
+/// An icon in a menu, in physical pixels.
+pub(crate) fn menu_icon_size(scale: f32) -> u32 {
+    f32::from(metrics::ICON_SIZE * scale).round() as u32
 }
 
 pub(crate) fn install(services: BrowserServices, cx: &mut App) {
@@ -161,7 +187,12 @@ pub(crate) fn install(services: BrowserServices, cx: &mut App) {
             shell.new_items(Box::new(move |items| _ = reply.send(items)));
         });
         match items.await {
-            Ok(Ok(items)) => cx.update(|cx| cx.global_mut::<Shared>().new_items = items.into()),
+            Ok(Ok(items)) => cx.update(|cx| {
+                cx.global_mut::<Shared>().new_items = items.into();
+                for tab in Shared::tabs(cx) {
+                    Shared::fetch_new_icons(tab.read(cx).scale, cx);
+                }
+            }),
             Ok(Err(error)) => log::debug!("no types for the New menu: {error}"),
             Err(_) => {}
         }
