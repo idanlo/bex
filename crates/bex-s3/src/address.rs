@@ -1,5 +1,6 @@
 //! What people paste where a bucket is asked for, and how servers are addressed.
 
+use bex_settings::Connection;
 use percent_encoding::percent_decode_str;
 
 /// What a pasted address says. See [`Pasted::parse`].
@@ -202,6 +203,119 @@ impl Server {
     }
 }
 
+/// The server of a saved connection, for addresses that name it: `https://server:9000/bucket/key`. Such an address isn't
+/// signed. It says where something is, and lets nobody in.
+#[derive(Clone, Debug)]
+pub struct WebServer {
+    /// As the person typed it, with `https://` in front if they left that out, and without a slash behind.
+    endpoint: String,
+    is_https: bool,
+    authority: String,
+    /// With a slash in front, or empty.
+    path: String,
+}
+
+/// What an address says about a place on a [`WebServer`]. See [`WebServer::read`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnServer {
+    /// Empty for the address of the server itself.
+    pub bucket: String,
+    /// The key of an object, or a prefix.
+    pub key: String,
+    /// How closely the server fits the address. If several do, the greatest is the one that is meant: a bucket in the path
+    /// before one in the host, then the longer path of the endpoint, then the same scheme.
+    pub closeness: (bool, usize, bool),
+}
+
+impl WebServer {
+    /// `None` if the endpoint makes no sense, or holds something that doesn't belong into an address, such as a password.
+    pub fn of(connection: &Connection) -> Option<Self> {
+        let typed = connection.endpoint.as_deref().map(str::trim);
+        let endpoint = match typed.filter(|typed| !typed.is_empty()) {
+            Some(typed) if typed.contains("://") => typed.trim_end_matches('/').to_owned(),
+            Some(typed) => format!("https://{}", typed.trim_end_matches('/')),
+            None => {
+                let (host, _) = Server::Amazon.place(&connection.region, None, "", false);
+                format!("https://{host}")
+            }
+        };
+        let odd = |c: char| c.is_whitespace() || c == '?' || c == '#';
+        match Server::parse(Some(&endpoint)) {
+            Ok(Server::Own {
+                is_https,
+                authority,
+                path,
+            }) if !endpoint.contains(odd) => Some(Self {
+                endpoint,
+                is_https,
+                authority,
+                path,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The address of a place, always with the bucket in the path: that form works for every bucket, and [`Self::read`]
+    /// gives the same bucket and key back. The key is encoded, so that chats and mail leave it whole.
+    pub fn address(&self, bucket: &str, key: &str) -> String {
+        let encode = crate::sign::encode_path;
+        format!("{}/{}/{}", self.endpoint, encode(bucket), encode(key))
+    }
+
+    /// Reads an address that starts with `http://` or `https://`, with the bucket in the path or in front of the host.
+    /// `None` if it is on another server. `http` and `https` are the same here, because what is asked is the endpoint
+    /// that was saved, and never the address.
+    pub fn read(&self, address: &str) -> Option<OnServer> {
+        let address = address.trim().split(['?', '#']).next()?;
+        let (scheme, rest) = address.split_once("://")?;
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let Ok(Server::Own {
+            is_https,
+            authority,
+            ..
+        }) = Server::parse(Some(&format!("{scheme}://{authority}")))
+        else {
+            return None;
+        };
+        let below = match self.path.strip_prefix('/') {
+            None => path,
+            Some(own) => match path.strip_prefix(own)? {
+                "" => "",
+                below => below.strip_prefix('/')?,
+            },
+        };
+        let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+        let is_path = authority == self.authority;
+        let (bucket, key) = if is_path {
+            let (bucket, key) = below.split_once('/').unwrap_or((below, ""));
+            if bucket.is_empty() && !key.is_empty() {
+                return None;
+            }
+            (decode(bucket), key)
+        } else {
+            let bucket = authority.strip_suffix(&self.authority)?.strip_suffix('.')?;
+            (bucket.to_owned(), below)
+        };
+        if !is_path && bucket.is_empty() {
+            return None;
+        }
+        Some(OnServer {
+            bucket,
+            key: decode(key),
+            closeness: (
+                is_path,
+                self.authority.len() + self.path.len(),
+                is_https == self.is_https,
+            ),
+        })
+    }
+
+    /// Whether two endpoints are the same server, however they were typed.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.authority == other.authority && self.path == other.path
+    }
+}
+
 /// Old buckets can have names that no host can have. And a certificate for `*.s3.region.amazonaws.com` doesn't cover
 /// `a.b.s3.region.amazonaws.com`.
 fn can_be_in_host(bucket: &str, is_https: bool) -> bool {
@@ -285,6 +399,122 @@ mod tests {
         ] {
             assert_eq!(Pasted::parse(text), None, "{text}");
         }
+    }
+
+    fn server(endpoint: Option<&str>) -> Option<WebServer> {
+        let mut connection: Connection = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "n", "region": "eu-west-1", "sign_in": "none",
+        }))
+        .unwrap();
+        connection.endpoint = endpoint.map(Into::into);
+        WebServer::of(&connection)
+    }
+
+    #[test]
+    fn an_address_names_the_server_and_comes_back() {
+        let shalom = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+        for (endpoint, bucket, key, address) in [
+            (
+                Some("https://s3.example"),
+                "logs",
+                "",
+                "https://s3.example/logs/",
+            ),
+            (
+                Some("http://10.0.0.7:9000/"),
+                "logs",
+                "a/b c.txt",
+                "http://10.0.0.7:9000/logs/a/b%20c.txt",
+            ),
+            (
+                Some("https://Gateway.example/s3/v1/"),
+                "logs",
+                "x/",
+                "https://Gateway.example/s3/v1/logs/x/",
+            ),
+            (
+                Some("s3.example"),
+                "logs",
+                "#?%+&=\"'%20",
+                "https://s3.example/logs/%23%3F%25%2B%26%3D%22%27%2520",
+            ),
+            (
+                Some("http://[::1]:7070"),
+                "logs",
+                shalom,
+                "http://[::1]:7070/logs/%D7%A9%D7%9C%D7%95%D7%9D",
+            ),
+            (
+                Some("https://s3.example"),
+                "Old_one",
+                "/a//b/",
+                "https://s3.example/Old_one//a//b/",
+            ),
+            (
+                None,
+                "logs",
+                "k",
+                "https://s3.eu-west-1.amazonaws.com/logs/k",
+            ),
+        ] {
+            let server = server(endpoint).unwrap();
+            assert_eq!(server.address(bucket, key), address);
+            let back = server.read(address).unwrap();
+            assert_eq!((&*back.bucket, &*back.key), (bucket, key), "{address}");
+        }
+        for odd in [
+            "https://user:secret@s3.example",
+            "https://s3.example/a?b",
+            "ftp://s3.example",
+        ] {
+            assert!(server(Some(odd)).is_none(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_on_a_server_or_not() {
+        let read = |endpoint: &str, address: &str| {
+            let found = server(Some(endpoint)).unwrap().read(address)?;
+            Some((found.bucket, found.key))
+        };
+        let at = |bucket: &str, key: &str| Some((bucket.to_owned(), key.to_owned()));
+        let own = "https://s3.example";
+        assert_eq!(read(own, "HTTPS://S3.Example:443/b/K%2B+"), at("b", "K++"));
+        assert_eq!(read(own, "http://s3.example/b/k"), at("b", "k"));
+        assert_eq!(read(own, "https://s3.example"), at("", ""));
+        assert_eq!(read(own, "https://s3.example/b?x=1#y"), at("b", ""));
+        assert_eq!(
+            read(own, "https://a.b.s3.example/x/y%20z"),
+            at("a.b", "x/y z")
+        );
+        for other in [
+            "https://s3.example:9000/b/k",
+            "https://s3.example.com/b/k",
+            "https://news3.example/b/k",
+            "https://.s3.example/b/k",
+            "https://me@s3.example/b/k",
+            "https://s3.example//k",
+            "https://",
+            "https://wiki.example/b/k",
+        ] {
+            assert_eq!(read(own, other), None, "{other}");
+        }
+        let nas = "http://nas:9000";
+        assert_eq!(read(nas, "https://nas:9000/b/k"), at("b", "k"));
+        assert_eq!(read(nas, "http://logs.nas:9000/k"), at("logs", "k"));
+        assert_eq!(read(nas, "http://nas/b/k"), None);
+        let gateway = "https://gw.example/s3";
+        assert_eq!(read(gateway, "https://gw.example/s3/b/k"), at("b", "k"));
+        assert_eq!(
+            read(gateway, "https://logs.gw.example/s3/k"),
+            at("logs", "k")
+        );
+        assert_eq!(read(gateway, "https://gw.example/s3x/b/k"), None);
+        assert_eq!(read(gateway, "https://gw.example/wiki"), None);
+        let is_same = |a, b| server(Some(a)).unwrap().is_same(&server(Some(b)).unwrap());
+        assert!(is_same(own, "S3.EXAMPLE:443/"));
+        assert!(!is_same(own, "https://s3.example/x"));
+        assert!(!is_same(own, "https://s3.example:9000"));
     }
 
     #[test]

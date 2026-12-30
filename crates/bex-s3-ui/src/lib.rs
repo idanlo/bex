@@ -37,7 +37,7 @@
 //! - [`title`] and [`address`]: what a tab and its address bar call a place. A saved location has a name of its own.
 //! - [`menu_entries`]: "Copy S3 URI", "Copy link" and "Properties", for the context menu.
 //! - [`storage_class_name`]: what the column "Storage class" says.
-//! - [`open_address`]: finds the saved location for an address somebody typed.
+//! - [`typed_address`] and [`open_address`]: find the saved location for an address somebody typed.
 //! - [`PlacesEvent`]: a location has other settings now, so its tabs have to read again, maybe somewhere else:
 //!   [`Saved::place_for`]. Or somebody got through to it, and a tab that shows an error can try again: [`is_back`]. Or a
 //!   certificate is being fetched for it, and its tabs have something else to say.
@@ -53,6 +53,7 @@ mod fetch_tests;
 mod form;
 mod properties;
 mod section;
+mod servers;
 mod state;
 mod watched;
 
@@ -80,6 +81,7 @@ pub use commands::{
 };
 pub use explain::Remedy;
 pub use properties::show as show_properties;
+pub use servers::TypedAddress;
 pub use state::{PlacesEvent, S3Places, Saved, Setup, places};
 pub use watched::{Reach, storage_class_name};
 
@@ -116,17 +118,6 @@ pub fn init(setup: Setup, cx: &mut App) {
 /// Opens "Add S3 location". What is added opens in a new tab.
 pub fn add_location(window: &mut Window, cx: &mut App) {
     add_with(form::Form::default(), window, cx);
-}
-
-/// The same with the fields filled as far as an address says: `s3://bucket/prefix`.
-pub fn add_location_for(address: &Location, window: &mut Window, cx: &mut App) {
-    let mut form = form::Form::default();
-    if let Location::S3 { bucket, key, .. } = address {
-        form.bucket = bucket.to_string();
-        // A location starts in a folder. What is behind the last slash can be an object.
-        form.prefix = key[..key.rfind('/').map_or(0, |slash| slash + 1)].to_owned();
-    }
-    add_with(form, window, cx);
 }
 
 fn add_with(form: form::Form, window: &mut Window, cx: &mut App) {
@@ -684,34 +675,30 @@ fn address_in(at: &Location, connection: &bex_settings::Connection) -> Address {
     }
 }
 
-/// Finds the saved location for an address that somebody typed, `s3://bucket/key`, and returns the place in it.
+/// What somebody typed into the address bar of a tab at `from`, if it is an address in S3: `s3://bucket/key`, or the address of
+/// a bucket or object on the server of a saved location, as "Copy S3 URI" makes it. Quick, and asks no server.
 ///
-/// `None` if no saved location has the bucket. Then "Add S3 location" is open, with the bucket filled in.
-pub fn open_address(address: &Location, window: &mut Window, cx: &mut App) -> Option<Location> {
-    let found = locate(address, &places(cx).read(cx).connections());
-    if found.is_none() {
-        add_location_for(address, window, cx);
+/// `None` for everything else, such as the address of a web page.
+pub fn typed_address(text: &str, from: Option<&Location>, cx: &App) -> Option<TypedAddress> {
+    let places = places(cx).read(cx);
+    let mut from = from;
+    while let Some(Location::Archive { file, .. }) = from {
+        from = Some(&**file);
     }
-    found
+    let here = from.and_then(|at| places.connection_of(at));
+    servers::read(text, here.as_ref(), &places.connections())
 }
 
-/// The location that starts closest to the address, or else one that shows every bucket of its account.
-fn locate(address: &Location, saved: &bex_settings::Connections) -> Option<Location> {
-    let Location::S3 { conn, bucket, key } = address else {
-        return None;
-    };
-    if !conn.is_unresolved() {
-        return Some(address.clone());
+/// Returns the place that an address means. `None` if no saved location has it. Then "Add S3 location" is open, with what
+/// the address says filled in.
+pub fn open_address(address: TypedAddress, window: &mut Window, cx: &mut App) -> Option<Location> {
+    match address.0 {
+        servers::Typed::Saved(location) => Some(location),
+        servers::Typed::Unsaved(form) => {
+            add_with(*form, window, cx);
+            None
+        }
     }
-    let own = saved
-        .connections
-        .iter()
-        .filter(|c| c.bucket == **bucket && key.starts_with(&c.prefix))
-        .max_by_key(|c| c.prefix.len())
-        // One that starts deeper in the bucket has the keys for it all the same.
-        .or_else(|| saved.connections.iter().find(|c| c.bucket == **bucket))
-        .or_else(|| saved.connections.iter().find(|c| c.bucket.is_empty()));
-    own.map(|connection| address.with_conn(&connection.conn_id()))
 }
 
 #[cfg(test)]
@@ -753,22 +740,5 @@ mod tests {
         // Typed, and outside of what was saved.
         assert_eq!(crumbs(("logs", "a/"), "s3://logs/c/"), "S3 > logs > c");
         assert_eq!(crumbs(("logs", "a/"), "s3://logs/"), "S3 > logs");
-    }
-
-    #[test]
-    fn typed_addresses_find_their_location() {
-        let find = |text: &str, places: &[(&str, &str)]| {
-            let address = Location::parse(text).unwrap();
-            match locate(&address, &saved(places))? {
-                Location::S3 { conn, .. } => conn.as_str().parse::<usize>().ok(),
-                _ => None,
-            }
-        };
-        let all = [("logs", ""), ("logs", "2026/"), ("", ""), ("media", "raw/")];
-        assert_eq!(find("s3://logs/2026/x", &all), Some(1));
-        assert_eq!(find("s3://logs/2025/x", &all), Some(0));
-        assert_eq!(find("s3://media/", &all), Some(3));
-        assert_eq!(find("s3://other/", &all), Some(2));
-        assert_eq!(find("s3://other/", &all[..2]), None);
     }
 }

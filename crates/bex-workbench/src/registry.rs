@@ -306,7 +306,7 @@ pub fn register_diagnostics(lines: impl Fn(&App) -> String + 'static, cx: &mut A
 /// Gives text in the address bar a meaning that [`crate::init_addresses`] doesn't know. For the crate that owns `s3://`, or
 /// the names of the shells that are installed.
 ///
-/// `words` is asked on the main thread when Enter is pressed: at once for text with `://` in it, for other text after it
+/// `words` is asked on the main thread when Enter is pressed: at once for text with `://` in it, web addresses too, for other text after it
 /// turned out to be no file and no folder. Return `None` for text that isn't yours. The error is a whole sentence for the
 /// person.
 pub fn register_address_words(

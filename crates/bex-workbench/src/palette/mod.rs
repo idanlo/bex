@@ -104,13 +104,16 @@ impl Focusable for Palette {
     }
 }
 
-/// Whether what is typed is a path and no name of anything.
+/// Whether what is typed is a path or an address, and no name of anything.
 fn is_path(text: &str) -> bool {
     let text = text.trim_start();
     let mut letters = text.chars();
     let is_drive =
         letters.next().is_some_and(|c| c.is_ascii_alphabetic()) && letters.next() == Some(':');
-    text.contains('\\') || text.starts_with("s3://") || text.starts_with('~') || is_drive
+    let is_address = ["s3://", "https://", "http://"]
+        .iter()
+        .any(|scheme| text.starts_with(scheme));
+    text.contains('\\') || is_address || text.starts_with('~') || is_drive
 }
 
 impl Palette {
