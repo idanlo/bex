@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use bex_core::Location;
-use bex_platform::{IconOf, PinGroup, PinSource};
+use bex_platform::{IconOf, PinGroup};
 use bex_ui::IconName;
 use bex_workbench::{
-    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, nav_key,
+    AppState, MenuEntry, MenuItem, NavNode, NavSection, OpenIn, Workbench, keymap, nav_key,
     register_nav_section,
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, Window};
@@ -93,11 +93,7 @@ const GROUP: &str = "nav.pinned.group:";
 /// How the automation id of a recent folder starts.
 const RECENT: &str = "nav.recent:";
 
-/// With more bookmarks than this outside of all bookmark folders, they get a closed row of their own. Otherwise This PC and
-/// its network drives would only show after scrolling.
-const MOST_LOOSE: usize = 10;
-
-/// The name of that row.
+/// The name of the row for many bookmarks that are in no bookmark folder.
 const LOOSE: SharedString = SharedString::new_static("Clover bookmarks");
 
 impl Kind {
@@ -137,10 +133,8 @@ impl Section {
         let mut rows: Vec<(Option<&PinGroup>, NavNode)> = Vec::new();
         let mut names: HashSet<SharedString> = HashSet::new();
         let mut loose_at = None;
-        let is_loose = |pin: &Pinned| pin.source == Some(PinSource::Clover) && pin.group.is_none();
-        let loose = places.pinned().iter().filter(|pin| is_loose(pin)).count();
-        let has_loose_row = loose > MOST_LOOSE;
-        if has_loose_row {
+        let is_loose = |pin: &Pinned| pin.group.is_none() && !pin.movable;
+        if places.pinned().iter().any(is_loose) {
             names.insert(LOOSE); // a bookmark folder can have that name too
         }
         for pinned in places.pinned() {
@@ -149,6 +143,7 @@ impl Section {
                 let mut node = NavNode::new(id, pinned.name.clone(), pinned.icon.source())
                     .location(pinned.location.clone());
                 node.unavailable = pinned.unavailable;
+                node.movable = pinned.movable;
                 if let Some(source) = pinned.source {
                     node.source = Some(pins::source_text(source).into());
                     node.description = Some(pinned.location.to_string().into());
@@ -179,7 +174,7 @@ impl Section {
                     rows.insert(at, (Some(group), node));
                     at
                 })
-            } else if has_loose_row && is_loose(pinned) {
+            } else if is_loose(pinned) {
                 *loose_at.get_or_insert_with(|| {
                     rows.push((None, closed_row(&LOOSE, LOOSE)));
                     rows.len() - 1
@@ -207,6 +202,38 @@ impl Section {
             })
         }
         within(self.nodes(cx), id)
+    }
+
+    /// "Move up" and "Move down" for a pinned folder that has a row of its own.
+    fn moves(&self, id: &SharedString, cx: &App) -> Vec<MenuEntry> {
+        let rows = self.places.read(cx).pinned().iter();
+        let rows: Vec<&Pinned> = rows.filter(|pin| pin.movable).collect();
+        let is_it = |pin: &&Pinned| id.strip_prefix("nav.pinned:") == Some(&*pin.id);
+        let Some(at) = rows.iter().position(is_it) else {
+            return Vec::new();
+        };
+        let entry = |id: &'static str, name: &'static str, key, before: usize, possible: bool| {
+            let moved = rows[at].location.clone();
+            let before = rows.get(before).map(|pin| pin.location.clone());
+            MenuItem::new(id, name)
+                .shortcut(keymap::shortcut(key, cx))
+                .disabled(!possible)
+                .on_choose(move |_, cx| {
+                    pins::place(std::slice::from_ref(&moved), before.as_ref(), cx);
+                })
+                .into()
+        };
+        let (up, down) = (at.saturating_sub(1), at + 2);
+        vec![
+            entry("moveup", "Move up", "nav.move_up", up, at > 0),
+            entry(
+                "movedown",
+                "Move down",
+                "nav.move_down",
+                down,
+                at + 1 < rows.len(),
+            ),
+        ]
     }
 
     fn open_branch(&mut self, location: Location, cx: &mut Context<Self>) {
@@ -239,12 +266,10 @@ impl NavSection for Section {
                 vec![NavNode::new("nav.home", "Home", IconName::Home).location(Location::Home)]
             }
             Kind::Pinned => {
-                vec![NavNode::header(
-                    "nav.pinned",
-                    "Pinned",
-                    self.expanded,
-                    self.pinned_rows(places),
-                )]
+                let rows = self.pinned_rows(places);
+                let mut header = NavNode::header("nav.pinned", "Pinned", self.expanded, rows);
+                header.takes_folders = true;
+                vec![header]
             }
             Kind::Recent => {
                 let rows = places.recent().iter().map(|recent| {
@@ -340,6 +365,18 @@ impl NavSection for Section {
         }
     }
 
+    fn move_row(
+        &mut self,
+        id: &SharedString,
+        before: Option<&SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(moved) = self.find(id, cx) {
+            let before = before.and_then(|before| self.find(before, cx));
+            pins::place(&[moved], before.as_ref(), cx);
+        }
+    }
+
     fn reveal(&mut self, keys: &[SharedString], window: &mut Window, cx: &mut Context<Self>) {
         if self.kind != Kind::ThisPc {
             return;
@@ -394,6 +431,10 @@ impl NavSection for Section {
         ];
         let drives = self.places.read(cx).drives();
         entries.extend(network::disconnect_entry(&location, drives));
+        let moves = match self.kind {
+            Kind::Pinned => self.moves(id, cx),
+            _ => Vec::new(),
+        };
         let is_recent = id.starts_with(RECENT);
         let pinned = self.places.read(cx).is_pinned(&location);
         let at = location.clone();
@@ -409,6 +450,7 @@ impl NavSection for Section {
                 .on_choose(move |_, cx| pins::set_pinned(&at, !pinned, cx))
                 .into(),
         );
+        entries.extend(moves);
         if is_recent {
             let (places, at) = (self.places.clone(), location.clone());
             entries.push(

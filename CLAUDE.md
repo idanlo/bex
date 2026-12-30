@@ -169,10 +169,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   the file it began on. `bex-platform` can do both: `drops.rs` doesn't read `right_button` of the `DragState` at a drop, and says
   `right_button: false` in every `Drag` it starts. How the question is asked is in `win/drag_window.rs`, its test window.
 
-- **`bex-browser`: rows under Pinned can't be dragged, and a folder dropped into the section isn't pinned.** `ux-spec.md` section 8
-  promises both. A drag of a row does nothing (seen on 28 Dec 2026), and files dropped on a row go into that folder (from the
-  code). Since File Explorer's pins stand in its own order, only Bex's own pins that Explorer lacks could be moved.
-
 - **`bex-preview-ui`: the page counter of a PDF stays for one frame on the presentation after it** (0.1.8, ARM64 build in
   lane 5, 30 Dec 2026): walking down a list with the preview pane open, "1 of 6" of the PDF before is still drawn on the
   first frame of each `.pptx`. Seen in a recording of every frame, made for the launch video; not looked for in the code.

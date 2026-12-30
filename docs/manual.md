@@ -116,6 +116,12 @@ Pinned starts with the folders you pinned in File Explorer, in File Explorer's o
 come after them, and then the bookmarks of Clover, if you use it. Bex only reads the other two: unpinning one of theirs
 hides it in Bex and leaves it where it is.
 
+Drag a pinned folder up or down to put it elsewhere; a line shows where it lands. "Move up" and "Move down" in its menu,
+or Alt+Shift+Up and Alt+Shift+Down, do the same. From then on Bex keeps your order, and File Explorer keeps its own. To go
+back, choose "Use File Explorer's order" in Settings, Files and folders. To pin a folder, drag it between two pinned ones,
+where the line appears. Dropped **on** a pinned folder, it is moved or copied into it. The bookmark folders of Clover can't
+be moved.
+
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
 knows as recent. Bex only reads File Explorer's lists.
@@ -612,8 +618,6 @@ These are only in the way:
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
 - **Dragging with the right mouse button** never shows the menu "Copy here / Move here". Inside Bex it opens the menu of
   the file, and files dragged that way from File Explorer onto a list in Bex are moved at once, without a question.
-- **Rows under Pinned can't be dragged** to another place, and a folder dropped on that section is not pinned. Use "Pin to
-  navigation pane".
 - **A file of your own called `bex.exe.old` or `bex-new.exe`** beside `bex.exe` is deleted at some point by a Bex that
   updates itself: those two names are its own. On a FAT disk and on some network shares there is a short moment during
   an update in which no `bex.exe` is there.

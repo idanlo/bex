@@ -195,7 +195,7 @@ pub use command::{
 };
 pub use keymap::context;
 pub use layout::ShellLayout;
-pub use navigation_pane::{NavNode, NavSection, place_name};
+pub use navigation_pane::{NavGap, NavNode, NavSection, place_name};
 pub use offer::{
     Offer, init_offer, look as look_for_offer, look_again as look_for_offer_again, no_more_offers,
     offer_late, offer_update,
@@ -207,11 +207,11 @@ pub use overlay::{
 };
 pub use registry::has_tab_kind;
 pub use registry::{
-    DropPart, DropTarget, PathTaker, PreviewView, StatusItem, StatusSide, ViewFactory, path_taker,
-    register_action, register_address_resolver, register_address_words, register_close_guard,
-    register_command, register_diagnostics, register_drop_targets, register_nav_section,
-    register_new_tab_entries, register_pinned_places, register_preview, register_status_item,
-    register_tab_kind, set_default_tab, take_dropped_paths,
+    DropPart, DropTarget, PathTaker, PreviewView, StatusItem, StatusSide, ViewFactory, nav_gap,
+    path_taker, register_action, register_address_resolver, register_address_words,
+    register_close_guard, register_command, register_diagnostics, register_drop_targets,
+    register_nav_section, register_new_tab_entries, register_pinned_places, register_preview,
+    register_status_item, register_tab_kind, set_default_tab, take_dropped_paths,
 };
 pub use restart::restart;
 pub use saved::{AppSettings, AppState, SavedFiles, for_this_run, init_saved};
@@ -371,6 +371,8 @@ fn register_shell_commands(cx: &mut App) {
         Command::new("movement.expand", "Expand", Expand).internal(),
         Command::new("movement.collapse", "Collapse", Collapse).internal(),
         Command::new("movement.expand_all", "Expand all", ExpandAll).internal(),
+        Command::new("nav.move_up", "Move up", MoveRowUp).internal(),
+        Command::new("nav.move_down", "Move down", MoveRowDown).internal(),
     ];
     for command in commands {
         register_command(command, cx);

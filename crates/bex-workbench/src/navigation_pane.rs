@@ -1,5 +1,7 @@
 //! The navigation pane: a tree whose sections come from other crates.
 
+mod drag;
+
 use std::{ops::Range, rc::Rc, time::Instant};
 
 use bex_core::Location;
@@ -10,22 +12,25 @@ use bex_ui::{
 };
 use gpui::{
     App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, canvas, div,
+    point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     DropPart, MenuEntry, MenuOptions, OpenIn, OverlayStack, Placement, TabEvent,
     actions::{
         Activate, ActivateInNewTab, Collapse, Expand, ExpandAll, MoveDown, MoveFirst, MoveLast,
-        MoveLeft, MoveRight, MoveUp, ShowContextMenu,
+        MoveLeft, MoveRight, MoveRowDown, MoveRowUp, MoveUp, ShowContextMenu,
     },
     context, nav_key,
     registry::{Registry, accept_drops},
     show_menu,
     workbench::{Workbench, WorkbenchEvent},
 };
+
+pub use drag::NavGap;
 
 /// Extra space above a section header.
 const HEADER_SPACE: Pixels = px(6.);
@@ -36,6 +41,8 @@ const ASSUMED_HEIGHT: Pixels = px(1200.);
 /// What the name of a drive keeps, with text of the usual size, before "Not connected" gives way to it: its letter and
 /// the beginning.
 const DRIVE_NAME_MIN: Pixels = px(64.);
+/// What is left at its place of a row that is held with the mouse. As much as of an icon that is cut.
+const HELD_OPACITY: f32 = 0.5;
 
 /// One row of the navigation pane, with the rows inside it.
 ///
@@ -66,6 +73,10 @@ pub struct NavNode {
     pub meter: Option<f32>,
     /// What it opens is gone or does not answer. The row stays, greyed.
     pub unavailable: bool,
+    /// The person can put it at another place among the movable rows of its section: [`NavSection::move_row`].
+    pub movable: bool,
+    /// For a header: folders can be dropped between the movable rows of the section. See [`crate::nav_gap`].
+    pub takes_folders: bool,
     /// Whether the row can be opened, and whether it is.
     pub expanded: Option<bool>,
     /// The rows inside, when it is expanded.
@@ -90,6 +101,8 @@ impl NavNode {
             source: None,
             meter: None,
             unavailable: false,
+            movable: false,
+            takes_folders: false,
             expanded: None,
             children: Vec::new(),
         }
@@ -163,6 +176,15 @@ pub trait NavSection: Sized + 'static {
         cx: &mut Context<Self>,
     );
 
+    /// A row that is [movable](NavNode::movable) was put before another one, or behind the last of them.
+    fn move_row(
+        &mut self,
+        _id: &SharedString,
+        _before: Option<&SharedString>,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
     /// Ctrl+Shift+E: open the rows that lead to the first of `keys` this section knows, which are the current tab's
     /// [`crate::TabItem::nav_keys`]. Reading children can take a while; notify when they are there.
     fn reveal(&mut self, _keys: &[SharedString], _window: &mut Window, _cx: &mut Context<Self>) {}
@@ -192,6 +214,7 @@ pub(crate) trait NavSectionHandle {
         window: &mut Window,
         cx: &mut App,
     );
+    fn move_row(&self, id: &SharedString, before: Option<&SharedString>, cx: &mut App);
     fn reveal(&self, keys: &[SharedString], window: &mut Window, cx: &mut App);
     fn menu(
         &self,
@@ -229,6 +252,10 @@ impl<S: NavSection> NavSectionHandle for Entity<S> {
         self.update(cx, |section, cx| {
             section.activate(id, open_in, workbench, window, cx)
         });
+    }
+
+    fn move_row(&self, id: &SharedString, before: Option<&SharedString>, cx: &mut App) {
+        self.update(cx, |section, cx| section.move_row(id, before, cx));
     }
 
     fn reveal(&self, keys: &[SharedString], window: &mut Window, cx: &mut App) {
@@ -270,6 +297,10 @@ impl Row {
     fn indent(&self) -> Pixels {
         metrics::NAVPANE_INDENT * self.level as f32
     }
+
+    fn bottom(&self) -> Pixels {
+        self.top + self.height
+    }
 }
 
 /// The view.
@@ -294,6 +325,7 @@ pub(crate) struct NavigationPane {
     /// The current place was asked for and has no row yet, because its parents are still being read.
     revealing: bool,
     typed: TypeAhead,
+    dragging: drag::Dragging,
     _subscriptions: [Subscription; 2],
 }
 
@@ -313,6 +345,7 @@ impl NavigationPane {
             section_subscriptions: Vec::new(),
             revealing: false,
             typed: TypeAhead::default(),
+            dragging: drag::Dragging::default(),
             _subscriptions: [
                 cx.subscribe(workbench, |_, _, event, cx| match event {
                     WorkbenchEvent::ActiveTabChanged
@@ -625,6 +658,10 @@ impl NavigationPane {
         let colors = theme.colors;
         let node = &row.node;
         let focused = self.focused.as_ref() == Some(&node.id);
+        let is_dragging = self.is_dragging_row();
+        let now = cx.background_executor().now();
+        let slide = self.slide(&node.id, now);
+        let (away, settles) = slide.unwrap_or_default();
         let text = if node.unavailable {
             colors.text_fill_color_disabled
         } else {
@@ -655,7 +692,9 @@ impl NavigationPane {
                 .on_click(cx.listener(
                     move |pane, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        pane.set_expanded(index, !open, window, cx);
+                        if !pane.ends_drag() {
+                            pane.set_expanded(index, !open, window, cx);
+                        }
                     },
                 ))
             });
@@ -723,8 +762,15 @@ impl NavigationPane {
             .rounded(metrics::CONTROL_CORNER_RADIUS)
             .text_color(text)
             .when(selected, |item| item.bg(colors.subtle_fill_color_secondary))
-            .hover(|style| style.bg(colors.subtle_fill_color_secondary))
-            .active(|style| style.bg(colors.subtle_fill_color_tertiary))
+            .when(!is_dragging, |item| {
+                item.hover(|style| style.bg(colors.subtle_fill_color_secondary))
+                    .active(|style| style.bg(colors.subtle_fill_color_tertiary))
+            })
+            .when(self.is_held(&node.id), |item| item.opacity(HELD_OPACITY))
+            // Above the rows that make room for it.
+            .when(settles, |item| {
+                item.bg(colors.solid_background_fill_color_tertiary)
+            })
             .when(focused, |item| {
                 item.track_focus(&self.row_focus)
                     .probe_bounds(&self.focused_bounds)
@@ -757,10 +803,19 @@ impl NavigationPane {
                     .child(Meter::new(fraction).critical(fraction >= 0.9))
                     .into_any_element(),
             })
-            .when(!tip.is_empty(), |item| {
+            .when(!tip.is_empty() && !is_dragging, |item| {
                 item.tooltip_text(node.id.clone(), tip.join("\n"), TooltipPlacement::Right)
             })
+            .on_mouse_down(MouseButton::Left, {
+                let row = row.clone();
+                cx.listener(move |pane, event: &MouseDownEvent, _, _| {
+                    pane.press_row(&row, event.position);
+                })
+            })
             .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) && pane.ends_drag() {
+                    return;
+                }
                 let open_in = if event.modifiers().control {
                     OpenIn::Background
                 } else {
@@ -779,13 +834,9 @@ impl NavigationPane {
             .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default());
         div()
             .absolute()
-            .top(row.top)
+            .top(row.top + away)
             .left(metrics::SPACE_XS)
-            .right(if self.scrolls {
-                metrics::SCROLLBAR_LANE
-            } else {
-                metrics::SPACE_XS
-            })
+            .right(self.right_space())
             .child(accept_drops(
                 item,
                 node.location.clone(),
@@ -793,6 +844,14 @@ impl NavigationPane {
                 &self.workbench,
                 cx,
             ))
+    }
+
+    /// What the rows leave free at the right.
+    fn right_space(&self) -> Pixels {
+        match self.scrolls {
+            true => metrics::SCROLLBAR_LANE,
+            false => metrics::SPACE_XS,
+        }
     }
 
     /// Whether there are more rows than fit.
@@ -876,13 +935,21 @@ impl Render for NavigationPane {
             self.scroll_to(index, &rows);
         }
         let height = rows.last().map_or(Pixels::ZERO, |row| row.top + row.height);
+        self.go_on_dragging(&rows, window, cx);
         let visible = self.visible(&rows);
         // The focused row is always drawn, or the keyboard would lose its place while it is scrolled away.
         let focused = self
             .focused_index(&rows)
             .filter(|index| !visible.contains(index));
-        let drawn: Vec<_> = visible
-            .chain(focused)
+        let now = cx.background_executor().now();
+        let mut order: Vec<usize> = visible.chain(focused).collect();
+        // The row that has just been let go is drawn last, above the others.
+        order.sort_by_key(|index| {
+            let slide = self.slide(&rows[*index].node.id, now);
+            slide.is_some_and(|(_, was_held)| was_held)
+        });
+        let drawn: Vec<_> = order
+            .into_iter()
             .map(|index| {
                 self.render_row(index, &rows[index], current == Some(index), cx)
                     .into_any_element()
@@ -923,6 +990,8 @@ impl Render for NavigationPane {
                 pane.set_focused_expanded(false, window, cx);
             }))
             .on_action(cx.listener(|pane, _: &ExpandAll, window, cx| pane.expand_all(window, cx)))
+            .on_action(cx.listener(|pane, _: &MoveRowUp, _, cx| pane.move_focused(false, cx)))
+            .on_action(cx.listener(|pane, _: &MoveRowDown, _, cx| pane.move_focused(true, cx)))
             .on_action(cx.listener(|pane, _: &ShowContextMenu, window, cx| {
                 let rows = pane.rows(cx);
                 if let Some(index) = pane.focused_index(&rows) {
@@ -939,15 +1008,18 @@ impl Render for NavigationPane {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .on_drag_move(cx.listener(|pane, event, _, cx| pane.files_dragged(event, cx)))
                     .child(
                         div()
                             .relative()
                             .w_full()
                             .h(height + metrics::SPACE_S)
-                            .children(drawn),
+                            .children(drawn)
+                            .children(self.render_drag(&rows, cx)),
                     ),
             )
             .child(self.watch_overflow(cx))
+            .child(self.track_drag(cx))
             .child(Scrollbar::vertical("nav.scrollbar", &self.scroll))
     }
 }
