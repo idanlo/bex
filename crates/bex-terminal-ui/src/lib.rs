@@ -59,7 +59,7 @@ mod tests;
 use std::time::Duration;
 
 use bex_core::{Location, path::LocalPath};
-use bex_term::Shell;
+use bex_term::{Shell, ShellKind};
 use bex_ui::IconName;
 use bex_workbench::{
     Command, CommandScope, MenuEntry, MenuItem, NewTabEntry, OpenIn, TabKind, TabRequest,
@@ -226,7 +226,7 @@ pub fn request(folder: Option<LocalPath>, shell: Option<&str>) -> TabRequest {
     }
 }
 
-/// The terminal that a word in the address bar means: `cmd`, `powershell`, `pwsh`, `wsl`. `current` is where the tab is.
+/// The terminal that a word in the address bar means: `cmd`, `powershell`, `pwsh`, `bash`, `wsl`. `current` is where the tab is.
 pub fn request_for_address(text: &str, current: Option<&Location>, cx: &App) -> Option<TabRequest> {
     let word = text.trim().to_ascii_lowercase();
     let word = word.strip_suffix(".exe").unwrap_or(&word);
@@ -235,6 +235,12 @@ pub fn request_for_address(text: &str, current: Option<&Location>, cx: &App) -> 
         "wsl" => shells(cx)
             .iter()
             .find(|shell| shell.id.starts_with("wsl:"))?
+            .id
+            .clone(),
+        // Without Git for Windows it is a program like any other: Windows has a `bash.exe` that starts Linux.
+        "bash" => shells(cx)
+            .iter()
+            .find(|shell| shell.kind == ShellKind::GitBash)?
             .id
             .clone(),
         _ => return None,

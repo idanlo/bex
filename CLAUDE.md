@@ -192,6 +192,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
   open: only two threads close files, and closing waits for the server too.
 
+- **`bex-term`: in a Git Bash tab the names of running programs are not found** (seen on 31 Dec 2026): MSYS starts a program through a
+  process that ends at once, and `started_by` in `win/programs.rs` follows parents. The question at closing has no name then. For
+  somebody whose `.bashrc` replaces `PROMPT_COMMAND`, the tab closes without the question (from the code, not tried). A job object
+  for each shell would know them all.
+
 - **Grouping is not built** (`bex-browser`): `ux-spec.md` promises "Group by" in the Sort and View menus, group headers and
   `files.group:` ids; the setting of a folder has a place for it (`group` in `folders.rs`), and no list shows it. Nor are the
   buttons "Details" and "Large icons" at the right end of the status bar (`status.details`, `status.icons`). Found on 30 Dec 2026.

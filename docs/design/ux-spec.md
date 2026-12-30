@@ -314,7 +314,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 | `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
 | `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. In an S3 tab, a location on the same server comes first. If there is none, "Add S3 location" opens with the bucket filled in |
 | `https://s3.dc1.example.internal/backups-prod/nightly/` | What "Copy S3 URI" copies. An S3 tab, on that server and never on another one: see [Addresses of places in S3](#addresses-of-places-in-s3) |
-| `cmd`, `powershell`, `pwsh`, `wsl` | A new terminal tab in this folder. The address stays |
+| `cmd`, `powershell`, `pwsh`, `wsl`, `bash` | A new terminal tab in this folder. The address stays. `bash` is Git Bash; without Git for Windows it is a program like any other |
 | `notepad notes.txt`, `code .`, `services.msc` | Runs the program with this folder as its working directory. If Windows refuses: "Windows can't start “code”." and Windows' reason. Nothing when the person said no to the administrator prompt |
 | Any other `https://…` | The default browser |
 | Anything else | "Bex can't find “dowloads”. Check the spelling and try again." appears under the field, and the text stays for correction |
@@ -909,8 +909,8 @@ What a person can do. Two things can be done about it, both for one saved locati
 
 ## 16. Terminal tab
 
-- Opens in the current folder: Ctrl+`, "Open in terminal", the new-tab chevron, or `cmd` or `powershell` in the address bar.
-- Shells: PowerShell 7 if installed, Windows PowerShell, Command Prompt, each WSL distribution. The default is in Settings.
+- Opens in the current folder: Ctrl+`, "Open in terminal", the new-tab chevron, or `cmd`, `powershell` or `bash` in the address bar.
+- Shells: PowerShell 7 if installed, Windows PowerShell, Command Prompt, "Git Bash" if Git for Windows is installed, each WSL distribution. The default is in Settings. If the default is uninstalled, the first of them opens.
 - The address bar shows the shell's folder and follows it when the shell reports it. Going somewhere with the address bar or navigation pane opens a folder tab, and never types into the shell.
 - Because programs in a terminal need most keys, Bex keeps only these:
 
@@ -1000,7 +1000,7 @@ A tab, opened with "Settings" in See more or the palette. Every change applies a
 | | A certificate Windows doesn't know | Remember it the first time, and stop if it changes · Ask me first · Refuse | For the one that is chosen: "Bex connects and tells you once. Nobody has checked that certificate, but a different one later is refused, unless the same authority renewed it." · "Bex connects to a new server after you have looked at its certificate and trusted it. What it remembered before still counts." · "Bex connects only if Windows accepts the certificate, or a file you chose for the location does. What was trusted before doesn't count." |
 | | Fetch a missing issuer certificate | On | On: "If a server leaves it out, Bex asks for it over http at the address in the server's own certificate, once for each certificate." Off: "Nothing is fetched until you press the button for it." |
 | | The list, each with Edit… and Remove…, then Add S3 location… | | |
-| Terminal | Default shell | PowerShell, then the others found | |
+| Terminal | Default shell | PowerShell, then the others found, such as Command Prompt and Git Bash | |
 | | Text size | 13 | |
 | | Warn before pasting several lines | On | |
 | About | Version, "Copy diagnostic info", which says "Diagnostic info copied" until the page is left | | |
@@ -1335,6 +1335,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `menu.copynetworkpath` | "Copy network path" | `MenuItem` | MenuItem |
 | `menu.moveup`, `menu.movedown` | "Move up", "Move down", for a pinned folder | `MenuItem` | MenuItem |
 | `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |
+| `menu.new-powershell`, `menu.new-cmd`, `menu.new-git-bash`, … | The shell's name, in the menu for a new tab | `MenuItem` | MenuItem |
 | `menu.sub` | The name of the item it belongs to | `Menu` | Menu |
 | `menu.loading`, `menu.empty` | "Loading…" after 150 ms, "Nothing here", in a submenu that looks its items up | `MenuItem`, disabled | MenuItem |
 | `menu.history:0` and on | A place Back or Forward leads to, counted from the oldest | `MenuItem` | MenuItem |

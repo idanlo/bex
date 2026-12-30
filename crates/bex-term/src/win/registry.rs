@@ -15,12 +15,17 @@ use super::wide;
 
 /// A text value. An empty name is the key's default value.
 pub fn text(root: HKEY, key: &str, name: &str) -> Option<String> {
+    text_in(REG_ROUTINE_FLAGS(0), root, key, name)
+}
+
+/// The same in one of the two views of the registry: `RRF_SUBKEY_WOW6464KEY` or `RRF_SUBKEY_WOW6432KEY`.
+pub fn text_in(view: REG_ROUTINE_FLAGS, root: HKEY, key: &str, name: &str) -> Option<String> {
     let mut buffer = [0u16; 1024];
     let length = value(
         root,
         key,
         name,
-        RRF_RT_REG_SZ,
+        RRF_RT_REG_SZ | view,
         buffer.as_mut_ptr().cast(),
         size_of_val(&buffer),
     )?;
