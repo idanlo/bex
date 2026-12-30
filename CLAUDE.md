@@ -199,6 +199,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-preview`: a thumbnail from Windows may be drawn with too light edges** (read in the code on 30 Dec 2026, not tried):
   `pipeline/session.rs` hands it to `from_premultiplied_bgra`, while `bex-platform` gives it with straight alpha. The icon
   grid takes it as straight. Only a picture that is partly see-through would show it.
+- **`bex-browser`: a program that is installed while Bex runs is missing under "New"** until Bex is started again, and so is a
+  type that has gone. `install` in `shared.rs` asks for the types once, and `on_types_changed` clears the icons and the names
+  of types only (read in the code on 31 Dec 2026, not tried).
 
 Whoever finds another one writes it here.
 
