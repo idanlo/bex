@@ -146,6 +146,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-platform`: a USB hard disk counts as a place to stay.** `drive_kind` in `win/places.rs` asks `GetDriveTypeW`, which calls
   such a disk fixed (from the documentation, not tried). So the switch can be turned on for a `bex.exe` there, and other
   programs can't open folders once it is unplugged. Asking the disk for its bus (`IOCTL_STORAGE_QUERY_PROPERTY`) would tell.
+- **`bex-platform`: with "Open folders from other apps in Bex" on, File Explorer's menu shows Bex's icon beside "Open"**, though that
+  opens File Explorer (in 0.1.10 too; seen on 31 Dec 2026). The icon comes from the first verb of the default in `win_e.rs`; an `Icon`
+  value on either verb changed nothing. [`docs/research/windows-shell.md`](docs/research/windows-shell.md), "Folders from other programs".
 - **`bex-workbench`: of several files that another program shows, only the first is selected**; File Explorer selects all.
   `wait_for_selection` drops the others, and `TabRequest::select` has room for one name.
 - **`tools/installer`: on an ARM64 PC every run of `BexSetup.exe` leaves a small `ns*.tmp` folder** with NSIS's own DLLs in
