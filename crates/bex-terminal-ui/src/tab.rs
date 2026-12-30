@@ -346,7 +346,7 @@ impl TerminalTab {
         let own = match &self.shell {
             // The programs of Linux are none of Windows'.
             Some(shell) if matches!(shell.kind, ShellKind::Wsl(_)) => return,
-            Some(shell) if shell.kind == ShellKind::Other => {
+            Some(shell) if matches!(shell.kind, ShellKind::Other | ShellKind::GitBash) => {
                 let name = shell.program_name().to_ascii_lowercase();
                 Some(name.trim_end_matches(".exe").to_owned())
             }

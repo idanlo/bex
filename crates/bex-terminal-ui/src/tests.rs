@@ -819,7 +819,7 @@ fn enter_in_the_search_box_stays_there(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn words_in_the_address_bar_open_terminals(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(1, cx);
+    let mut fixture = Fixture::new(1, cx);
     fixture.cx.read(|cx| {
         let place = Location::parse(r"C:\code\a.zip\inside").expect("a place");
         let request = request_for_address("CMD.exe", Some(&place), cx).expect("a terminal");
@@ -830,5 +830,16 @@ fn words_in_the_address_bar_open_terminals(cx: &mut TestAppContext) {
             "it isn't installed"
         );
         assert!(request_for_address("cmdkey", None, cx).is_none());
+        assert!(
+            request_for_address("bash", None, cx).is_none(),
+            "then it is a program like any other"
+        );
+    });
+    fixture.cx.update(|_, cx| {
+        let git = Shell::custom("Git Bash", r"D:\Git\bin\bash.exe");
+        let id = git.id.clone();
+        shells::set(vec![Shell::custom("PowerShell", "pwsh.exe"), git], cx);
+        let request = request_for_address("bash", None, cx).expect("a terminal");
+        assert_eq!(request.state, Some(json!({ "shell": id })));
     });
 }

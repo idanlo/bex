@@ -196,8 +196,9 @@ you no longer need.
 
 ### Keep a terminal next to your folders
 
-**Ctrl+\`** opens PowerShell in the current folder, as a tab. Command Prompt is in the menu beside the new-tab button.
-You can also type `cmd` or `powershell` in the address bar.
+**Ctrl+\`** opens PowerShell in the current folder, as a tab. Command Prompt is in the menu beside the new-tab button,
+and so is Git Bash if Git for Windows is installed. You can also type `cmd`, `powershell` or `bash` in the address bar.
+Which one opens first is up to you: **Settings > Terminal > Default shell**.
 
 ![A PowerShell tab beside two folder tabs, listing the largest files of the folder.](screenshots/terminal.png)
 *PowerShell in a tab of its own, in the folder that the first tab shows.*

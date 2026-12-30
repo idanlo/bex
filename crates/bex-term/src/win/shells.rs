@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
+};
 
 use super::{environment::Environment, registry};
 use crate::shells::{Shell, ShellKind};
 
-/// PowerShell 7 if there is one, Windows PowerShell, Command Prompt, then the Linux distributions.
+/// PowerShell 7 if there is one, Windows PowerShell, Command Prompt, Git Bash, then the Linux distributions.
 pub fn installed() -> Vec<Shell> {
     let mut shells = Vec::new();
     let mut add = |id: &str, name: &str, kind, program: Option<PathBuf>| {
@@ -33,6 +35,7 @@ pub fn installed() -> Vec<Shell> {
         ShellKind::Cmd,
         there(system.join("cmd.exe")),
     );
+    add("git-bash", "Git Bash", ShellKind::GitBash, git_bash());
 
     const LINUX: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
     let wsl = there(system.join("wsl.exe"));
@@ -73,18 +76,63 @@ fn powershell_7() -> Option<PathBuf> {
         .or_else(|| usual().filter(|path| is_there(path)))
 }
 
+/// The `bash.exe` of Git for Windows, which its installer registers. Not any `bash.exe` on the PATH: the one in System32
+/// starts Linux.
+fn git_bash() -> Option<PathBuf> {
+    let bash = |git: PathBuf| Some(git.join(r"bin\bash.exe")).filter(|path| is_there(path));
+    let registered = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .flat_map(|root| {
+            [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY]
+                .map(|view| registry::text_in(view, root, r"SOFTWARE\GitForWindows", "InstallPath"))
+        })
+        .flatten()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let usual = [
+        ("ProgramFiles", "Git"),
+        ("ProgramFiles(x86)", "Git"),
+        ("LocalAppData", r"Programs\Git"),
+    ];
+    let usual = usual.into_iter().filter_map(|(variable, folder)| {
+        Some(PathBuf::from(std::env::var_os(variable)?).join(folder))
+    });
+    registered.chain(usual).find_map(bash).or_else(|| {
+        let path = std::env::var("PATH").ok()?;
+        folders_of(&path)
+            .filter(|folder| is_there(&folder.join("git.exe")))
+            // It is in `cmd`, `bin` or `mingw64\bin` of its folder. Cygwin has a git and a bash too, but no `cmd`.
+            .flat_map(|folder| {
+                folder
+                    .ancestors()
+                    .skip(1)
+                    .take(2)
+                    .map(PathBuf::from)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|git| is_there(&git.join(r"cmd\git.exe")))
+            .find_map(bash)
+    })
+}
+
 /// Without following links: programs from the Store are links that can be started but not opened.
 fn is_there(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|found| !found.is_dir())
 }
 
 fn on_path(name: &str, path: &str) -> Option<PathBuf> {
+    folders_of(path)
+        .map(|folder| folder.join(name))
+        .find(|path| is_there(path))
+}
+
+/// The folders of a PATH.
+fn folders_of(path: &str) -> impl Iterator<Item = &Path> {
     path.split(';')
         .map(|folder| folder.trim_matches('"'))
         // `.` on the PATH would run whatever is in the folder that somebody opens.
-        .filter(|folder| Path::new(folder).is_absolute())
-        .map(|folder| Path::new(folder).join(name))
-        .find(|path| is_there(path))
+        .map(Path::new)
+        .filter(|folder| folder.is_absolute())
 }
 
 /// The full path of a program. Windows' own search begins in Bex's folder and the current one, which is no place to

@@ -306,7 +306,7 @@ fn tell_storage(operations: &Engine, cx: &mut App) {
 
 type Answer = Task<Result<Destination, SharedString>>;
 
-/// `Storage`, `Storage > C:\Users`, `cmd`, `powershell`, `pwsh`, `wsl`.
+/// `Storage`, `Storage > C:\Users`, `cmd`, `powershell`, `pwsh`, `bash`, `wsl`.
 fn tab_in_words(text: &str, base: Option<&Location>, cx: &mut App) -> Option<Answer> {
     let request = bex_storage_ui::parse_address(text)
         .or_else(|| bex_terminal_ui::request_for_address(text, base, cx))?;

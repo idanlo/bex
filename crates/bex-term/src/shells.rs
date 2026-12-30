@@ -16,6 +16,8 @@ pub enum ShellKind {
     Cmd,
     /// A Linux distribution, by name.
     Wsl(String),
+    /// The bash of Git for Windows.
+    GitBash,
     /// Anything else. It gets no help from Bex.
     Other,
 }
@@ -23,9 +25,9 @@ pub enum ShellKind {
 /// A shell that a terminal can run. Shown in the "new tab" menu and in Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shell {
-    /// Stays the same between starts, for settings: `pwsh`, `powershell`, `cmd`, `wsl:Ubuntu`.
+    /// Stays the same between starts, for settings: `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl:Ubuntu`.
     pub id: String,
-    /// What people read: "PowerShell", "Windows PowerShell", "Command Prompt", "Ubuntu".
+    /// What people read: "PowerShell", "Windows PowerShell", "Command Prompt", "Git Bash", "Ubuntu".
     pub name: String,
     /// What it is.
     pub kind: ShellKind,
@@ -109,6 +111,7 @@ impl Shell {
         let kind = match file.to_ascii_lowercase().trim_end_matches(".exe") {
             "pwsh" | "powershell" => ShellKind::PowerShell,
             "cmd" => ShellKind::Cmd,
+            "bash" if is_of_git(program) => ShellKind::GitBash,
             _ => ShellKind::Other,
         };
         let arguments = arguments.trim();
@@ -156,14 +159,26 @@ impl Shell {
                 };
                 format!("'{}'", text.replace('\'', r"'\''"))
             }
+            // The way it writes folders itself. Programs of Windows get such a path as one of Windows'.
+            ShellKind::GitBash => {
+                let text = match (path.drive_letter(), text.get(2..)) {
+                    (Some(drive), Some(rest)) => {
+                        format!("/{}{rest}", drive.to_ascii_lowercase())
+                    }
+                    _ => text.into_owned(),
+                };
+                format!("'{}'", text.replace('\\', "/").replace('\'', r"'\''"))
+            }
             ShellKind::Cmd | ShellKind::Other => format!("\"{text}\""),
         }
     }
 
     /// A folder as the shell reported it. `None` if it isn't one on this computer or on a share.
     pub(crate) fn folder(&self, reported: &str) -> Option<LocalPath> {
-        let ShellKind::Wsl(distribution) = &self.kind else {
-            return LocalPath::parse(reported);
+        let distribution = match &self.kind {
+            ShellKind::Wsl(distribution) => distribution,
+            ShellKind::GitBash => return folder_of_git(reported),
+            _ => return LocalPath::parse(reported),
         };
         if !reported.starts_with('/') {
             return LocalPath::parse(reported);
@@ -177,10 +192,23 @@ impl Shell {
         LocalPath::parse(&format!(r"\\wsl.localhost\{distribution}{reported}"))
     }
 
+    /// The folder in a window title that Git Bash's prompt sets: `MINGW64:/c/Users/me`.
+    ///
+    /// For somebody whose `.bashrc` replaces `PROMPT_COMMAND`, and with it what Bex has put there.
+    pub(crate) fn folder_in_title(&self, title: &str) -> Option<LocalPath> {
+        if self.kind != ShellKind::GitBash {
+            return None;
+        }
+        let (system, folder) = title.split_once(':')?;
+        let is_system = |char: char| char.is_ascii_uppercase() || char.is_ascii_digit();
+        let is_prompt = !system.is_empty() && system.chars().all(is_system);
+        (is_prompt && folder.starts_with('/')).then(|| folder_of_git(folder))?
+    }
+
     /// The keys that empty the screen and leave the prompt, for a shell that waits at one.
     pub(crate) fn clear_keys(&self, modes: Modes) -> Option<Vec<u8>> {
         match self.kind {
-            ShellKind::PowerShell | ShellKind::Wsl(_) => Some(b"\x0c".into()),
+            ShellKind::PowerShell | ShellKind::Wsl(_) | ShellKind::GitBash => Some(b"\x0c".into()),
             // Escape first: what is on the line would become a part of the command. It has to come as a key event,
             // because ESC and a letter are Alt and that letter.
             ShellKind::Cmd if modes.contains(Modes::WINDOWS_KEYS) => {
@@ -194,6 +222,34 @@ impl Shell {
             ShellKind::Other => None,
         }
     }
+}
+
+/// Whether a `bash.exe` is the one of Git for Windows, by its path: this is asked where nobody may look at the disk.
+/// `System32\bash.exe` starts Linux, and those of Cygwin and MSYS2 call drives by other names or lack `pwd -W`.
+fn is_of_git(program: &str) -> bool {
+    let folders: Vec<_> = program.split(['\\', '/']).rev().skip(1).collect();
+    let is_bin = |folder: &&str| folder.eq_ignore_ascii_case("bin");
+    folders.first().is_some_and(is_bin)
+        && folders
+            .iter()
+            .any(|folder| folder.to_ascii_lowercase().contains("git"))
+}
+
+/// A folder as Git Bash calls it: `/c/Users/me`, `//server/share/x`, or `C:/Users/me` from `pwd -W`. `None` for those
+/// that only it knows, such as `/usr`.
+fn folder_of_git(reported: &str) -> Option<LocalPath> {
+    let path = match reported.strip_prefix('/') {
+        Some(rest) if !rest.starts_with('/') => {
+            let drive = rest.chars().next().filter(char::is_ascii_alphabetic)?;
+            let inside = &rest[1..];
+            if !inside.is_empty() && !inside.starts_with('/') {
+                return None;
+            }
+            format!("{drive}:\\{}", inside.trim_start_matches('/'))
+        }
+        _ => reported.to_owned(),
+    };
+    LocalPath::parse(&path.replace('/', "\\"))
 }
 
 impl Launch {
@@ -276,7 +332,23 @@ impl Launch {
                 let passed = "COLORTERM:TERM_PROGRAM".to_owned();
                 start.environment.push(("WSLENV".into(), Some(passed)));
             }
-            (ShellKind::Other, Some(command)) => {
+            (ShellKind::GitBash, None) if plain => {
+                start.arguments.extend(["--login", "-i"].map(exact));
+                let mut set = |name: &str, value: String| {
+                    start.environment.push((name.into(), Some(value)));
+                };
+                if self.folder.is_some() {
+                    // Its profile goes to the home folder otherwise.
+                    set("CHERE_INVOKING", "1".into());
+                }
+                // What Git Bash's own window says. The programs in it would otherwise take this for an old console.
+                set("TERM", "xterm-256color".into());
+                set("PROMPT_COMMAND", "__bex".into());
+                // How bash hands functions to a bash that it starts.
+                let prompt = BASH_PROMPT.replace("SECRET", secret);
+                set("BASH_FUNC___bex%%", prompt);
+            }
+            (ShellKind::GitBash | ShellKind::Other, Some(command)) => {
                 start.arguments.extend([exact("-c"), exact(command)]);
             }
             _ => {}
@@ -344,6 +416,48 @@ const POWERSHELL_PROMPT: &str = concat!(
     "if($null -ne $line){& $global:__bex.say ($e+']133;C'+$st)};",
     "$line}}",
 );
+
+/// A function for bash that is its `PROMPT_COMMAND` when it starts. So it runs before the first prompt, after all the
+/// person's own files, and then sets up what runs before every prompt:
+///
+/// - It is a command of its own, the last one, because others may make a new `PS1` each time. Before 5.1 bash knew only
+///   one, so there it is a line at the end.
+/// - It reports the last exit code, the prompt with the secret, and the folder. Bex understands `/c/x` and `//server/x`.
+///   Of others, such as `/tmp`, only `pwd -W` knows where they are. That starts a process, which takes long in Git Bash,
+///   so it is asked only when the folder has changed.
+/// - `PS1` gets a mark without the secret, because Ctrl+L shows the prompt again without running any of this.
+/// - `PS0` is what bash shows when a command starts.
+///
+/// `$?` stays what the last command left, for the prompt and for the other commands. What a program started from here
+/// inherits has nothing of this.
+const BASH_PROMPT: &str = r#"() {
+local code=$?
+__bex() { return $?; }
+export -nf __bex
+export -n PROMPT_COMMAND
+__bex_prompt() {
+local code=$? e=$'\e' st=$'\e\\' at=$PWD
+if [[ $at != /[a-zA-Z] && $at != /[a-zA-Z]/* && $at != //* ]]; then
+if [[ $at != "${__bex_from-}" ]]; then
+__bex_from=$at
+__bex_at=$(builtin pwd -W)
+fi
+at=$__bex_at
+fi
+builtin printf %s "$e]133;D;$code$st$e]133;A;aid=SECRET$st$e]9;9;$at$st"
+[[ ${PS1-} == *']133;A'* ]] || PS1='\[\e]133;A\e\\\]'${PS1-}
+[[ ${PS0-} == *']133;C'* ]] || PS0='\e]133;C\e\\'${PS0-}
+return $code
+}
+if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then
+PROMPT_COMMAND+=(__bex_prompt)
+else
+PROMPT_COMMAND+=$'\n__bex_prompt'
+fi
+__bex_code() { return $1; }
+__bex_code $code
+__bex_prompt
+}"#;
 
 /// Quotes one argument the way the C runtime and .NET take it apart again.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -496,7 +610,7 @@ mod tests {
         let git = Shell::custom("Git Bash", r#""C:\Program Files\Git\bin\bash.exe" -l -i"#);
         assert_eq!(
             (git.program.as_str(), &git.kind),
-            (r"C:\Program Files\Git\bin\bash.exe", &ShellKind::Other)
+            (r"C:\Program Files\Git\bin\bash.exe", &ShellKind::GitBash)
         );
         assert_eq!(line(&Launch::new(git.clone(), None).start("")), " -l -i");
         assert_eq!(git.program_name(), "bash.exe");
@@ -524,6 +638,10 @@ mod tests {
             shell(ShellKind::Wsl("U".into())).quote(&paths[..1]),
             r"'/mnt/c/it'\''s/a b.txt'"
         );
+        assert_eq!(
+            shell(ShellKind::GitBash).quote(&paths),
+            r"'/c/it'\''s/a b.txt' '//srv/s/x'"
+        );
     }
 
     #[test]
@@ -538,6 +656,70 @@ mod tests {
             shell(ShellKind::Cmd).folder(r"C:\x"),
             LocalPath::parse(r"C:\x")
         );
+    }
+
+    #[test]
+    fn git_bash() {
+        let git = Shell::custom("Git", r#""C:\Program Files\Git\bin\bash.exe""#);
+        let launch = Launch::new(git.clone(), Some(local(r"D:\a b")));
+        let start = launch.start("s3cret");
+        assert_eq!(line(&start), " --login -i");
+        assert_eq!(start.folder, launch.folder);
+        let variable = |start: &Start, name: &str| {
+            let mut all = start.environment.iter();
+            all.find(|(other, _)| other == name)?.1.clone()
+        };
+        assert_eq!(variable(&start, "CHERE_INVOKING").as_deref(), Some("1"));
+        let prompt = variable(&start, "BASH_FUNC___bex%%").unwrap();
+        assert!(prompt.starts_with("() {") && prompt.ends_with('}'));
+        assert!(prompt.contains("aid=s3cret") && !prompt.contains("SECRET"));
+        let start = Launch::new(git, None).start("");
+        assert_eq!(variable(&start, "CHERE_INVOKING"), None);
+
+        for other in [
+            r"C:\Windows\System32\bash.exe",
+            r"C:\cygwin64\bin\bash.exe",
+            r"C:\Git\bash.exe",
+            "bash",
+        ] {
+            assert_eq!(Shell::custom("x", other).kind, ShellKind::Other, "{other}");
+        }
+        for git in [
+            r"D:\PortableGit\bin\bash.exe",
+            r"C:\scoop\apps\git\current\usr\bin\BASH",
+        ] {
+            assert_eq!(Shell::custom("x", git).kind, ShellKind::GitBash, "{git}");
+        }
+    }
+
+    #[test]
+    fn folders_in_git_bash() {
+        let git = shell(ShellKind::GitBash);
+        for (reported, folder) in [
+            ("/c/Users/me", Some(r"C:\Users\me")),
+            ("/d", Some(r"D:\")),
+            ("/z/שלום עולם", Some(r"Z:\שלום עולם")),
+            ("//server/share/x", Some(r"\\server\share\x")),
+            (
+                "C:/Program Files/Git/usr",
+                Some(r"C:\Program Files\Git\usr"),
+            ),
+            ("/usr/bin", None),
+            ("/", None),
+            ("", None),
+            ("/שלום", None),
+        ] {
+            assert_eq!(git.folder(reported), folder.map(local), "{reported}");
+        }
+        assert_eq!(
+            git.folder_in_title("MINGW64:/c/x y"),
+            Some(local(r"C:\x y"))
+        );
+        for title in ["MINGW64:/usr", "vim: /c/x", "/c/x", "MINGW64:x", ":/c/x"] {
+            assert_eq!(git.folder_in_title(title), None, "{title}");
+        }
+        let cmd = shell(ShellKind::Cmd);
+        assert_eq!(cmd.folder_in_title("MINGW64:/c/x"), None);
     }
 
     #[test]
@@ -560,6 +742,6 @@ mod tests {
         assert_eq!(id(None), "pwsh");
         assert_eq!(id(Some("cmd.exe")), "cmd");
         assert_eq!(id(Some("command prompt")), "cmd");
-        assert_eq!(id(Some("gone")), "pwsh");
+        assert_eq!(id(Some("git-bash")), "pwsh", "it was uninstalled");
     }
 }
