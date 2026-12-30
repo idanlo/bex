@@ -108,7 +108,8 @@ Folders that other apps open can open in Bex too: "Show in folder" in a browser'
 a folder that another program opens. The switch is under Settings, Startup, "Open folders from other apps in Bex", and
 it is off until you turn it on there or in the installer. Like Win+E it is for you only, needs no administrator rights,
 and turning it off puts back exactly what was there. Folders that you double-click on the desktop or inside File
-Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with File Explorer. **Turn it off before you
+Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with File Explorer. So do folders from the few
+apps that ask Windows for its "open" command by name, because File Explorer's own menu uses the same one. **Turn it off before you
 delete a `bex.exe` that you use without the installer:** otherwise other apps can't open folders until a copy of Bex is
 started again.
 
@@ -609,6 +610,9 @@ These are only in the way:
   app can hang for half a minute; start any copy of Bex, or run `bex.exe --restore-windows`. It was tried with Edge and
   with test programs, not with Chrome and not on Windows 10, where folders that you double-click on the desktop may
   open in Bex too.
+  With 0.1.10 and older, a double-click on a folder in File Explorer could do something else while the switch was on, such as
+  add the folder to VLC's playlist. Newer versions repair that when they start. If you had changed Windows' settings for
+  that by hand, they stay as they are and the switch is off: turn it on again.
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
 - **Dragging with the right mouse button** never shows the menu "Copy here / Move here". Inside Bex it opens the menu of
   the file, and files dragged that way from File Explorer onto a list in Bex are moved at once, without a question.

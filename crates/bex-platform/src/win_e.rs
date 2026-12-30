@@ -23,16 +23,24 @@ use crate::DriveKind;
 struct Verb {
     /// From the first that may have to be made down to the one with the command.
     keys: &'static [&'static str],
-    /// What the command line has behind the program.
-    arguments: &'static str,
+    runs: Runs,
     more: &'static [More],
 }
 
-/// A text that belongs to a [`Verb`] and is not in the key of its command.
+/// What a [`Verb`] starts.
+enum Runs {
+    /// This program, with what the command line has behind it.
+    Bex(&'static str),
+    /// What Windows' own "open" of a folder does.
+    FileExplorer,
+}
+
+/// A value that belongs to a [`Verb`] and is not in the key of its command.
 struct More {
     key: &'static str,
     name: &'static str,
-    text: &'static str,
+    /// `None`: it must not be there.
+    text: Option<&'static str>,
     /// Under which name what was there before is kept, beside the command.
     before: &'static str,
 }
@@ -40,6 +48,20 @@ struct More {
 impl Verb {
     fn command(&self) -> &'static str {
         self.keys[self.keys.len() - 1]
+    }
+
+    /// The command line, and what goes into [`DELEGATE`] beside it.
+    fn values(&self, exe: &Path) -> Result<(Text, &'static str)> {
+        Ok(match self.runs {
+            Runs::Bex(arguments) => (Text::plain(command_line(exe, arguments)?), ""),
+            Runs::FileExplorer => {
+                let line = Text {
+                    text: r"%SystemRoot%\Explorer.exe".into(),
+                    expands: true,
+                };
+                (line, FILE_EXPLORER)
+            }
+        })
     }
 }
 
@@ -51,7 +73,7 @@ const WIN_E: [Verb; 1] = [Verb {
         r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow",
         r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command",
     ],
-    arguments: "",
+    runs: Runs::Bex(""),
     more: &[],
 }];
 
@@ -59,10 +81,16 @@ const WIN_E: [Verb; 1] = [Verb {
 /// [`crate::show_in_folder`].
 pub const FROM_WINDOWS: &str = "--from-windows";
 
-/// `ProgrammaticAccessOnly` leaves out what is clicked in File Explorer, which would otherwise not get into any folder
-/// without Bex.
+/// The verb of Bex's own, for programs that name none.
+///
+/// File Explorer doesn't see a verb with `ProgrammaticAccessOnly`, so that a click there gets into any folder without Bex. But
+/// when the default names no verb that it sees, it takes the first one that it does see, whoever's that is: with 0.1.10, whose
+/// default was such an "open", a double-click on a folder added it to VLC's playlist. So the second name of the default is
+/// [`explorer_verb`].
+const DEFAULT: &str = "bex,open";
+
 macro_rules! folder_verb {
-    ($class:literal, $verb:literal $(, $default:expr)?) => {
+    ($class:literal, $verb:literal, $runs:expr, $($more:expr),*) => {
         Verb {
             keys: &[
                 concat!(r"Software\Classes\", $class),
@@ -70,38 +98,81 @@ macro_rules! folder_verb {
                 concat!(r"Software\Classes\", $class, r"\shell\", $verb),
                 concat!(r"Software\Classes\", $class, r"\shell\", $verb, r"\command"),
             ],
-            arguments: r#" --from-windows "%1""#,
-            more: &[
-                More {
-                    key: concat!(r"Software\Classes\", $class, r"\shell\", $verb),
-                    name: "ProgrammaticAccessOnly",
-                    text: "",
-                    before: "Bex.BeforeProgrammaticAccessOnly",
-                },
-                $($default)?
-            ],
+            runs: $runs,
+            more: &[$($more),*],
         }
     };
 }
 
-/// The verb for programs that name none. The one of Windows here is "none", which leads to the class `Folder`.
-macro_rules! default_verb {
+macro_rules! value {
+    ($class:literal, $verb:literal, $name:literal, $text:expr) => {
+        More {
+            key: concat!(r"Software\Classes\", $class, r"\shell\", $verb),
+            name: $name,
+            text: $text,
+            before: concat!("Bex.Before", $name),
+        }
+    };
+}
+
+/// A verb that opens Bex, and that File Explorer doesn't see.
+macro_rules! bex_verb {
+    ($class:literal, $verb:literal $(, $default:expr)?) => {
+        folder_verb!(
+            $class,
+            $verb,
+            Runs::Bex(r#" --from-windows "%1""#),
+            value!($class, $verb, "ProgrammaticAccessOnly", Some(""))
+            $(, $default)?
+        )
+    };
+}
+
+/// The same as Windows' own "open" of the class `Folder`, in whose place it is in the menu. File Explorer has to see it, so
+/// nothing that hides a verb may be left there by another program.
+macro_rules! explorer_verb {
     ($class:literal) => {
+        folder_verb!(
+            $class,
+            "open",
+            Runs::FileExplorer,
+            value!($class, "open", "MultiSelectModel", Some("Document")),
+            value!($class, "open", "ProgrammaticAccessOnly", None),
+            value!($class, "open", "LegacyDisable", None),
+            value!($class, "open", "Extended", None)
+        )
+    };
+}
+
+/// Which verb is taken when none is named. The one of Windows here is "none", which leads to the class `Folder`.
+macro_rules! default_verb {
+    ($class:literal, $text:expr) => {
         More {
             key: concat!(r"Software\Classes\", $class, r"\shell"),
             name: "",
-            text: "open",
+            text: Some($text),
             before: "Bex.BeforeDefault",
         }
     };
 }
 
 /// Only what is on a disk or a share. The class `Folder` would have Control Panel and the Recycle Bin in it too.
-const FOLDERS: [Verb; 4] = [
-    folder_verb!("Directory", "open", default_verb!("Directory")),
-    folder_verb!("Directory", "explore"),
-    folder_verb!("Drive", "open", default_verb!("Drive")),
-    folder_verb!("Drive", "explore"),
+///
+/// The default comes last, when both verbs that it names are there, and goes first.
+const FOLDERS: [Verb; 6] = [
+    explorer_verb!("Directory"),
+    bex_verb!("Directory", "explore"),
+    bex_verb!("Directory", "bex", default_verb!("Directory", DEFAULT)),
+    explorer_verb!("Drive"),
+    bex_verb!("Drive", "explore"),
+    bex_verb!("Drive", "bex", default_verb!("Drive", DEFAULT)),
+];
+/// What Bex wrote up to 0.1.10, to know it again and take it out: see [`DEFAULT`].
+const OLD_FOLDERS: [Verb; 4] = [
+    bex_verb!("Directory", "open", default_verb!("Directory", "open")),
+    bex_verb!("Directory", "explore"),
+    bex_verb!("Drive", "open", default_verb!("Drive", "open")),
+    bex_verb!("Drive", "explore"),
 ];
 /// Where the Files app registers itself for all folders.
 const ALL_FOLDERS: &str = r"Software\Classes\Folder\shell\open\command";
@@ -109,6 +180,8 @@ const ALL_FOLDERS: &str = r"Software\Classes\Folder\shell\open\command";
 /// The command line is the value without a name. Windows takes it only when this one is there and empty: its own has the
 /// class that opens File Explorer in it.
 const DELEGATE: &str = "DelegateExecute";
+/// The class that opens File Explorer.
+const FILE_EXPLORER: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
 /// The program that Bex put there.
 const EXE: &str = "Bex.Exe";
 /// How many of [`Verb::keys`] Bex made, counted from the last.
@@ -183,6 +256,8 @@ impl Switch {
 
     /// Call it at every start: when it opens a `bex.exe` that is gone, this one is taken for the same, moved or renamed, and
     /// is opened from now on. A copy that still exists stays, and so does one on a disk or a server that doesn't answer.
+    ///
+    /// What an older version of this `bex.exe` registered for folders becomes what [`Switch::turn_on`] writes now.
     ///
     /// Only a `bex.exe` in a good place takes over. From a share, a stick or a temporary folder it would soon be gone again,
     /// and then the next Bex could not even tell that this one is gone.
@@ -472,40 +547,75 @@ impl<R: Registry> Key<R> {
             |name| -> Result<_> { Ok(self.0.text(verb.command(), name)?.map(|value| value.text)) };
         let (command, delegate, exe) = (text("")?, text(DELEGATE)?, text(EXE)?);
         Ok(exe.map(PathBuf::from).filter(|exe| {
-            delegate.as_deref() == Some("") && command == command_line(exe, verb).ok()
+            verb.values(exe).is_ok_and(|(line, class)| {
+                delegate.as_deref() == Some(class) && command.as_ref() == Some(&line.text)
+            })
         }))
+    }
+
+    /// Those that are registered, or would be.
+    fn verbs(&self) -> Result<&'static [Verb]> {
+        Ok(match self.old_bex()? {
+            Some(_) => &OLD_FOLDERS,
+            None => self.1.verbs(),
+        })
+    }
+
+    /// Whose [`OLD_FOLDERS`] are registered.
+    fn old_bex(&self) -> Result<Option<PathBuf>> {
+        if self.1 == Switch::Folders {
+            // "explore" is the same in both, and says nothing.
+            for old in [&OLD_FOLDERS[0], &OLD_FOLDERS[2]] {
+                if let Some(exe) = self.bex(old)? {
+                    return Ok(Some(exe));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The first command that isn't this Bex's says who has it.
     fn opens(&self, this: &Path) -> Result<Opens> {
-        for verb in self.1.verbs() {
-            let opens = match self.other_default(verb)? {
-                Some(other) => other,
-                None => self.opens_with(verb, this)?,
-            };
-            if opens == Opens::FileExplorer && self.1 == Switch::Folders {
-                return self.program_of(ALL_FOLDERS, this);
-            }
-            if opens != Opens::ThisBex {
-                return Ok(opens);
+        let verbs = self.verbs()?;
+        let mut is_default = true;
+        for verb in verbs {
+            match self.other_default(verb)? {
+                Some(Opens::FileExplorer) => is_default = false,
+                Some(other) => return Ok(other),
+                None => {}
             }
         }
-        Ok(Opens::ThisBex)
+        let mut opens = Opens::ThisBex;
+        for verb in verbs {
+            opens = self.opens_with(verb, this)?;
+            if opens != Opens::ThisBex {
+                break;
+            }
+        }
+        if !is_default && !matches!(opens, Opens::Other(_)) {
+            opens = Opens::FileExplorer;
+        }
+        if opens == Opens::FileExplorer && self.1 == Switch::Folders {
+            return self.program_of(ALL_FOLDERS, this);
+        }
+        Ok(opens)
     }
 
-    /// Another program put a verb of its own before "open".
+    /// Somebody put another verb there, or took ours out. Then programs that name none don't come here.
     fn other_default(&self, verb: &Verb) -> Result<Option<Opens>> {
         for more in verb.more.iter().filter(|more| more.name.is_empty()) {
-            let default = self
-                .0
-                .text(more.key, "")?
-                .unwrap_or_else(|| Text::plain(""));
-            if !["", "none", more.text].contains(&default.text.to_lowercase().as_str()) {
-                let command = format!(r"{}\{}\command", more.key, default.text);
-                let command = self.0.text(&command, "")?;
-                let command = command.map(|value| value.text).unwrap_or_default();
-                return Ok(Some(Opens::Other(file_name(program(&command)).into())));
+            if self.is_ours(more)? {
+                continue;
             }
+            let default = self.0.text(more.key, "")?.map(|value| value.text);
+            let default = default.unwrap_or_default();
+            if ["", "none"].contains(&default.to_lowercase().as_str()) {
+                return Ok(Some(Opens::FileExplorer));
+            }
+            let command = format!(r"{}\{default}\command", more.key);
+            let command = self.0.text(&command, "")?;
+            let command = command.map(|value| value.text).unwrap_or_default();
+            return Ok(Some(Opens::Other(file_name(program(&command)).into())));
         }
         Ok(None)
     }
@@ -520,8 +630,9 @@ impl<R: Registry> Key<R> {
 
     fn program_of(&self, command: &str, this: &Path) -> Result<Opens> {
         // Without this value the one of Windows counts, and that is File Explorer whatever the command says.
-        if self.0.text(command, DELEGATE)?.is_none() {
-            return Ok(Opens::FileExplorer);
+        match self.0.text(command, DELEGATE)? {
+            Some(class) if !class.text.eq_ignore_ascii_case(FILE_EXPLORER) => {}
+            _ => return Ok(Opens::FileExplorer),
         }
         let command = self.0.text(command, "")?.unwrap_or_else(|| Text::plain(""));
         let program = program(&command.text);
@@ -534,6 +645,16 @@ impl<R: Registry> Key<R> {
 
     /// All or nothing.
     fn turn_on(&self, this: &Path) -> Result<()> {
+        // A path that is too long is refused before anything is taken out.
+        for verb in self.1.verbs() {
+            verb.values(this)?;
+        }
+        // Two, when somebody switched from one copy to another and it ended in the middle.
+        for _ in 0..2 {
+            if let Some(old) = self.old_bex()? {
+                self.turn_off(&old)?;
+            }
+        }
         let turned = (self.1.verbs().iter()).try_for_each(|verb| self.turn_on_verb(verb, this));
         if turned.is_err() {
             self.turn_off(this).ok();
@@ -542,7 +663,7 @@ impl<R: Registry> Key<R> {
     }
 
     fn turn_on_verb(&self, verb: &Verb, this: &Path) -> Result<()> {
-        let line = command_line(this, verb)?;
+        let (line, class) = verb.values(this)?;
         let command = verb.command();
         let was_bex = self.bex(verb)?.is_some();
         // Only the first keys can be missing, never one between two others.
@@ -566,20 +687,37 @@ impl<R: Registry> Key<R> {
         }
         let exe = Text::plain(this.to_string_lossy());
         self.0.set_text(command, EXE, &exe)?;
-        self.0.set_text(command, "", &Text::plain(line))?;
+        self.0.set_text(command, "", &line)?;
         // From here on the command counts, and `turn_off` finds it when something below is refused.
-        self.0.set_text(command, DELEGATE, &Text::plain(""))?;
+        self.0.set_text(command, DELEGATE, &Text::plain(class))?;
         // The default verb leads all folders here, so not before there is a command.
         for more in verb.more {
-            let text = Text::plain(more.text);
-            self.0.set_text(more.key, more.name, &text)?;
+            match more.text {
+                Some(text) => {
+                    let text = Text::plain(text);
+                    self.0.set_text(more.key, more.name, &text)?;
+                }
+                None => self.0.remove_value(more.key, more.name)?,
+            }
         }
         Ok(())
     }
 
     fn is_ours(&self, more: &More) -> Result<bool> {
         let now = self.0.text(more.key, more.name)?;
-        Ok(now.is_some_and(|now| now.text == more.text))
+        Ok(now.as_ref().map(|now| now.text.as_str()) == more.text)
+    }
+
+    /// Whether the default is still the one that Bex wrote, wherever it wrote one.
+    fn has_default(&self) -> Result<bool> {
+        for verb in self.verbs()? {
+            for more in verb.more.iter().filter(|more| more.name.is_empty()) {
+                if self.bex(verb)?.is_some() && !self.is_ours(more)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Makes the second value what the first one is, also when that isn't there.
@@ -591,9 +729,21 @@ impl<R: Registry> Key<R> {
     }
 
     fn turn_off(&self, this: &Path) -> Result<()> {
+        // What is registered now can be below what an older Bex wrote over it.
+        for verbs in [self.verbs()?, self.1.verbs()] {
+            self.turn_off_verbs(verbs, this)?;
+        }
+        Ok(())
+    }
+
+    fn turn_off_verbs(&self, verbs: &[Verb], this: &Path) -> Result<()> {
         // Backwards: the first one made the keys that the others are in.
-        for verb in self.1.verbs().iter().rev() {
-            if self.opens_with(verb, this)? == Opens::ThisBex {
+        for verb in verbs.iter().rev() {
+            let is_on = match verb.runs {
+                Runs::Bex(_) => self.opens_with(verb, this)? == Opens::ThisBex,
+                Runs::FileExplorer => self.bex(verb)?.is_some_and(|exe| is_same(&exe, this)),
+            };
+            if is_on {
                 self.turn_off_verb(verb)?;
             }
         }
@@ -626,7 +776,7 @@ impl<R: Registry> Key<R> {
 
     /// The first `bex.exe` that is opened and isn't this one.
     fn other_bex(&self, this: &Path) -> Result<Option<PathBuf>> {
-        for verb in self.1.verbs() {
+        for verb in self.verbs()? {
             if let Some(exe) = self.bex(verb)?.filter(|exe| !is_same(exe, this)) {
                 return Ok(Some(exe));
             }
@@ -659,6 +809,18 @@ impl<R: Registry> Key<R> {
         Ok(())
     }
 
+    /// Without the person having asked. Somebody who has written another default since, by hand, keeps it, and then Bex takes
+    /// out the rest, since next to nothing would come here. Says whether it is on.
+    fn turn_on_again(&self, was: &Path, this: &Path) -> Result<bool> {
+        let is_on = self.has_default()?;
+        match is_on {
+            true => self.turn_on(this)?,
+            false => self.turn_off(was)?,
+        }
+        log::info!("{:?}: registered again, on: {is_on}", self.1);
+        Ok(is_on)
+    }
+
     fn follow_move(
         &self,
         this: &Path,
@@ -666,13 +828,16 @@ impl<R: Registry> Key<R> {
         presence: impl Fn(&Path) -> Presence,
     ) -> Result<Followed> {
         let Some(exe) = self.other_bex(this)? else {
+            if self.old_bex()?.is_some() {
+                self.turn_on_again(this, this)?;
+            }
             return Ok(Followed::Nothing);
         };
         Ok(match presence(&exe).dead() {
-            Some(Dead::Gone) if is_well_placed()? => {
-                self.turn_on(this)?;
-                Followed::Taken
-            }
+            Some(Dead::Gone) if is_well_placed()? => match self.turn_on_again(&exe, this)? {
+                true => Followed::Taken,
+                false => Followed::Nothing,
+            },
             Some(dead) => Followed::Dead(dead),
             None => Followed::Nothing,
         })
@@ -690,12 +855,12 @@ const LONGEST: usize = 259;
 ///
 /// Windows replaces `%1`, `%L` and the like in it, but only in what the program is told about itself. Which program it
 /// starts, it reads before that. So a folder called `100%Lab` needs nothing, and a doubled `%%` would even be wrong.
-fn command_line(exe: &Path, verb: &Verb) -> Result<String> {
+fn command_line(exe: &Path, arguments: &str) -> Result<String> {
     let exe = exe.to_string_lossy();
     if exe.encode_utf16().count() > LONGEST {
         return Err(Error::new(ErrorKind::TooLong));
     }
-    Ok(format!("\"{exe}\"{}", verb.arguments))
+    Ok(format!("\"{exe}\"{arguments}"))
 }
 
 fn file_name(program: &str) -> &str {
@@ -1172,8 +1337,16 @@ mod tests {
         for class in ["Directory", "Drive"] {
             let shell = format!(r"Software\Classes\{class}\shell");
             let text = |key: &str, name| registry.text(key, name).unwrap().unwrap().text;
-            assert_eq!(text(&shell, ""), "open");
-            for verb in ["open", "explore"] {
+            assert_eq!(text(&shell, ""), "bex,open");
+            // File Explorer passes over what it doesn't see, and takes this one before any other program's.
+            let open = format!(r"{shell}\open");
+            let seen = registry.text(&open, "ProgrammaticAccessOnly").unwrap();
+            assert_eq!(seen, None);
+            assert_eq!(text(&open, "MultiSelectModel"), "Document");
+            let open = format!(r"{open}\command");
+            assert_eq!(text(&open, DELEGATE), FILE_EXPLORER);
+            assert_eq!(text(&open, ""), r"%SystemRoot%\Explorer.exe");
+            for verb in ["bex", "explore"] {
                 let verb = format!(r"{shell}\{verb}");
                 assert_eq!(text(&verb, "ProgrammaticAccessOnly"), "");
                 let command = format!(r"{verb}\command");
@@ -1234,7 +1407,7 @@ mod tests {
         let (a, b) = (Path::new(A), Path::new(B));
         key.turn_on(a).unwrap();
         // It ended in the middle once.
-        key.turn_off_verb(&FOLDERS[3]).unwrap();
+        key.turn_off_verb(&FOLDERS[4]).unwrap();
         assert_eq!(key.opens(a).unwrap(), Opens::FileExplorer);
         let follow = |presence| key.follow_move(b, || Ok(true), |_| presence).unwrap();
         assert_eq!(follow(Presence::There), Followed::Nothing);
@@ -1250,6 +1423,169 @@ mod tests {
         }
         key.turn_on(a).unwrap();
         key.put_back(a, |_| Presence::There).unwrap();
+        assert_eq!(registry.dump(), before);
+    }
+
+    /// With a verb that File Explorer would take for a double-click on a folder: VLC's, or the one of BitLocker.
+    fn with_another_verb() -> Memory {
+        let registry = with_onedrive();
+        for class in ["Directory", "Drive"] {
+            let verb = format!(r"Software\Classes\{class}\shell\AddToPlaylistVLC\command");
+            for (at, _) in verb.match_indices('\\').skip(1) {
+                (&registry).make_key(&verb[..at]).unwrap();
+            }
+            (&registry).make_key(&verb).unwrap();
+            let line = Text::plain(r#""C:\VLC\vlc.exe" "%1""#);
+            (&registry).set_text(&verb, "", &line).unwrap();
+        }
+        registry
+    }
+
+    /// As 0.1.10 did it.
+    fn old_on(key: &Key<&Memory>, this: &str) {
+        for verb in &OLD_FOLDERS {
+            key.turn_on_verb(verb, Path::new(this)).unwrap();
+        }
+    }
+
+    fn start(key: &Key<&Memory>, this: &str, presence: Presence) -> Followed {
+        key.follow_move(Path::new(this), || Ok(true), |_| presence)
+            .unwrap()
+    }
+
+    #[test]
+    fn what_an_older_version_registered_is_repaired_at_the_start() {
+        for registry in [&Memory::new(), &with_onedrive(), &with_another_verb()] {
+            let before = registry.dump();
+            let key = folders(registry);
+            let a = Path::new(A);
+            key.turn_on(a).unwrap();
+            let new = registry.dump();
+            key.turn_off(a).unwrap();
+            assert_eq!(registry.dump(), before);
+
+            old_on(&key, A);
+            assert_eq!(key.opens(a).unwrap(), Opens::ThisBex, "the switch is on");
+            assert_eq!(start(&key, A, Presence::There), Followed::Nothing);
+            assert_eq!(registry.dump(), new);
+            assert_eq!(start(&key, A, Presence::There), Followed::Nothing);
+            assert_eq!(registry.dump(), new, "once is enough");
+            key.turn_off(a).unwrap();
+            assert_eq!(registry.dump(), before);
+
+            // Another copy keeps its own while it is there.
+            old_on(&key, A);
+            let old = registry.dump();
+            assert_eq!(start(&key, B, Presence::There), Followed::Nothing);
+            assert_eq!(registry.dump(), old);
+            assert_eq!(key.opens(Path::new(B)).unwrap(), Opens::OtherBex(A.into()));
+            assert_eq!(start(&key, B, Presence::Gone), Followed::Taken);
+            assert_eq!(key.opens(Path::new(B)).unwrap(), Opens::ThisBex);
+            key.turn_off(Path::new(B)).unwrap();
+            assert_eq!(registry.dump(), before);
+        }
+    }
+
+    #[test]
+    fn nothing_of_an_older_version_stays() {
+        let registry = &with_another_verb();
+        let before = registry.dump();
+        let key = folders(registry);
+        let (a, b) = (Path::new(A), Path::new(B));
+        old_on(&key, A);
+        key.turn_off(a).unwrap();
+        assert_eq!(registry.dump(), before);
+        old_on(&key, A);
+        key.put_back(a, |_| Presence::There).unwrap();
+        assert_eq!(registry.dump(), before);
+        old_on(&key, A);
+        key.put_back(b, |_| Presence::Gone).unwrap();
+        assert_eq!(registry.dump(), before);
+
+        // What is refused changes nothing.
+        old_on(&key, A);
+        let old = registry.dump();
+        let long = format!(r"C:\{}\bex.exe", "l".repeat(260));
+        let refused = key.turn_on(Path::new(&long)).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::TooLong);
+        assert_eq!(registry.dump(), old);
+        key.turn_off(a).unwrap();
+        assert_eq!(registry.dump(), before);
+
+        // It ended in the middle, when it was turned on from one copy to the next.
+        old_on(&key, A);
+        key.turn_on_verb(&OLD_FOLDERS[0], b).unwrap();
+        key.turn_on(b).unwrap();
+        assert_eq!(key.opens(b).unwrap(), Opens::ThisBex);
+        key.turn_off(b).unwrap();
+        assert_eq!(registry.dump(), before);
+    }
+
+    /// Who set the default to "none" against the bug keeps it, and nothing of Bex stays beside it.
+    #[test]
+    fn a_default_changed_by_hand_stays() {
+        let shells = [
+            r"Software\Classes\Directory\shell",
+            r"Software\Classes\Drive\shell",
+        ];
+        for changed in [&shells[..], &shells[..1], &shells[1..]] {
+            let registry = &with_another_verb();
+            let with_none = &with_another_verb();
+            let none = |registry: &Memory| {
+                for shell in changed {
+                    let none = Text::plain("none");
+                    registry.set_text(shell, "", &none).unwrap();
+                }
+            };
+            none(with_none);
+            let key = folders(registry);
+            let a = Path::new(A);
+            old_on(&key, A);
+            none(registry);
+            assert_eq!(start(&key, A, Presence::There), Followed::Nothing);
+            assert_eq!(registry.dump(), with_none.dump());
+            assert_eq!(key.opens(a).unwrap(), Opens::FileExplorer);
+            // The switch still works, and off is what the person wrote.
+            key.turn_on(a).unwrap();
+            assert_eq!(key.opens(a).unwrap(), Opens::ThisBex);
+            key.turn_off(a).unwrap();
+            assert_eq!(registry.dump(), with_none.dump());
+
+            // The same with what is registered now.
+            key.turn_on(a).unwrap();
+            none(registry);
+            assert_eq!(key.opens(a).unwrap(), Opens::FileExplorer);
+            assert_eq!(start(&key, B, Presence::Gone), Followed::Nothing);
+            assert_eq!(registry.dump(), with_none.dump());
+        }
+    }
+
+    /// Another program's "open" may be hidden, and then File Explorer would pass over it.
+    #[test]
+    fn a_hidden_open_of_another_program_is_seen_and_comes_back() {
+        let registry = &with_another_verb();
+        let open = r"Software\Classes\Directory\shell\open";
+        let command = r"Software\Classes\Directory\shell\open\command";
+        let hides = ["ProgrammaticAccessOnly", "LegacyDisable", "Extended"];
+        registry.make_key(open).unwrap();
+        registry.make_key(command).unwrap();
+        for name in hides {
+            registry.set_text(open, name, &Text::plain("")).unwrap();
+        }
+        let line = Text::plain(r#""C:\One.exe" "%1""#);
+        registry.set_text(command, "", &line).unwrap();
+        registry
+            .set_text(command, DELEGATE, &Text::plain(""))
+            .unwrap();
+        let before = registry.dump();
+        let key = folders(registry);
+        let a = Path::new(A);
+        assert_eq!(key.opens(a).unwrap(), Opens::Other("One.exe".into()));
+        key.turn_on(a).unwrap();
+        for name in hides {
+            assert_eq!(registry.text(open, name).unwrap(), None);
+        }
+        key.turn_off(a).unwrap();
         assert_eq!(registry.dump(), before);
     }
 

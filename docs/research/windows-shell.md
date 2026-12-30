@@ -2225,19 +2225,43 @@ Since 26 December Bex can open them, when the person turns on "Open folders from
 **How.** For the person only, no administrator, nothing of Bex loaded into another program:
 
 ```
-HKCU\Software\Classes\Directory\shell                  (Default) = open
-HKCU\Software\Classes\Directory\shell\open             ProgrammaticAccessOnly = (empty)
-HKCU\Software\Classes\Directory\shell\open\command     (Default) = "C:\Tools\Bex\bex.exe" --from-windows "%1"
+HKCU\Software\Classes\Directory\shell                  (Default) = bex,open
+HKCU\Software\Classes\Directory\shell\bex              ProgrammaticAccessOnly = (empty)
+HKCU\Software\Classes\Directory\shell\bex\command      (Default) = "C:\Tools\Bex\bex.exe" --from-windows "%1"
                                                         DelegateExecute = (empty)
 HKCU\Software\Classes\Directory\shell\explore          the same two keys
+HKCU\Software\Classes\Directory\shell\open             MultiSelectModel = Document
+HKCU\Software\Classes\Directory\shell\open\command     (Default) = %SystemRoot%\Explorer.exe  (REG_EXPAND_SZ)
+                                                        DelegateExecute = {11dbb47c-a525-400b-9e80-a54615a090c0}
 HKCU\Software\Classes\Drive\shell                      all of it once more: a drive's root is no Directory
 ```
 
-Windows' own default there is `none`, which leads on to the class `Folder` and File Explorer. It holds from the next folder on, and so does removing it: no restart, no sign-out.
+Windows' own default there is `none`, which leads on to the class `Folder` and File Explorer. It holds from the next folder on, and so does removing it: no restart, no sign-out. `open` is a copy of the one that Windows has in the class `Folder`: File Explorer. Why it is there comes next. Up to 0.1.10 the default was `open`, and `open` was Bex's hidden verb.
 
-**Which registration takes what** **[ran]**, each with the test program:
+**What other programs' verbs do, and the bug of 0.1.10** (reported by a user, and seen on 31 December 2026 **[ran]**). File Explorer doesn't see a verb with `ProgrammaticAccessOnly`. When the default names only such a verb, it does not go on to the class `Folder`: it takes the first verb of `Directory` or `Drive` that it does see, whoever's that is. With VLC installed, a double-click on a folder added it to the playlist (`AddToPlaylistVLC`). On a drive it was `encrypt-bde-elev`, BitLocker, which Windows itself brings in `HKLM` (the test VM has it too). A PC without such a verb shows nothing of this, which is how the first tests missed it: **test with a visible verb of another program under both keys**. A second name in the default that File Explorer does see ends that search, so the default is `bex,open`.
 
-| Way of opening | `Directory` and `Drive`, without a default | with the default `open` | **and with `ProgrammaticAccessOnly` (Bex)** | `Folder` (the Files app) |
+Measured with a visible verb `AddToPlaylistTest` under both keys. "Other" is that verb, "Explorer" is what happens with the switch off. "Not written" lets the `none` of `HKLM` show through:
+
+| Way of opening | `open` (0.1.10) | empty | not written, or `none` | `open,none` | `bex,none` | **`bex,open` (Bex now)** |
+| --- | --- | --- | --- | --- | --- | --- |
+| Double-click or Enter in a window, on the desktop, on a drive in This PC | Other | Other | Explorer | Other | not tried | **Explorer** |
+| "Open" in File Explorer's menu, folder and drive | Bex | not seen | Bex | Bex | not tried | **Explorer** |
+| Shortcut, `ShellExecute` with an id list | Other | Other | Explorer | not tried | Other | **Explorer** |
+| `ShellExecute` with a path and no verb, `start` | Bex | Bex | Explorer | not tried | Bex | **Bex** |
+| "Show in folder" (`SHOpenFolderAndSelectItems`) | Bex | Bex | Explorer | not tried | Bex | **Bex** |
+| The verb `explore` | Bex | Bex | Bex | not tried | Explorer (not registered there) | **Bex** |
+| The verb `open` | Bex | Bex | Bex | not tried | Explorer (not registered there) | **Explorer** |
+
+- **The price is the verb `open`**: a program that names it gets File Explorer. "Open" in File Explorer's menu calls the same verb, so a hidden `open` of Bex took that too, with any default. Nothing was found that tells the two apart.
+- The second verb has to be one that File Explorer sees. With `Extended` or `LegacyDisable` it is passed over, and the other program's verb runs again **[ran]**. So Bex takes these two and `ProgrammaticAccessOnly` out of an `open` that another program left there for the person, and "off" puts them back. One in `HKLM` stays as it is (not tried).
+- Under the name `open` it takes the place of Windows' own in the menu, which has the same entries as with the switch off. Two things look different: "Show more options" has the other programs' verbs above "Pin to Quick access", and in the first menu the picture beside "Open" is that of Bex, as with 0.1.10. That picture comes from the first name of the default; `Icon` on either verb did not change it **[ran]**.
+- Two folders and Enter, Ctrl and a double-click, a shortcut in a window and a folder in an "Open" dialog do the same as with the switch off **[ran]**.
+
+**What 0.1.10 left is repaired at the next start** of the new `bex.exe` in the same place (`Key::follow_move`): the old registration is taken out, with what was there before put back, and the new one is written. When the default is no longer the `open` that Bex wrote, somebody changed it by hand, mostly to `none` against this very bug. It stays, all the rest of Bex's is taken out, and the switch is off: beside a `none`, only `explore` would still reach Bex. Another copy of Bex that still exists keeps its old registration until it is updated itself. Seen with the released 0.1.10 (x64) **[ran]**.
+
+**Which registration takes what** **[ran]**, each with the test program, on 26 December and without another program's verb. The two columns in the middle are about a verb `open`, as 0.1.10 had it:
+
+| Way of opening | `Directory` and `Drive`, without a default | with the default `open` | and with `ProgrammaticAccessOnly` (Bex up to 0.1.10) | `Folder` (the Files app) |
 | --- | --- | --- | --- | --- |
 | Another program: `ShellExecute` with a path and no verb, `start` | Explorer | yes | **yes** | yes |
 | with the verb `open` or `explore`, also a drive's root, a share, a `file:///` address | yes | yes | **yes** | yes |
@@ -2248,7 +2272,7 @@ Windows' own default there is `none`, which leads on to the class `Folder` and F
 | Control Panel, Recycle Bin, This PC, libraries, Network, Apps, `\\server`, inside a zip | Explorer | Explorer | **Explorer** | yes, with a `::{...}` no program can use |
 | `explorer.exe C:\folder`, `/e,`, `/select,`, `shell:` | Explorer | Explorer | **Explorer** | Explorer |
 
-- `ProgrammaticAccessOnly` is what keeps File Explorer whole: its own windows and the desktop don't see the verb, so they work also when `bex.exe` is gone: a folder on the desktop, a folder inside a window, `explorer.exe C:\folder` and an id list **[ran]**. The price is the desktop, the Run box and shortcuts. `OnlyInBrowserWindow` is the only other value of this kind found among the strings of `shell32`, `windows.storage` and `explorerframe`, and it does the reverse of what would be needed. The Files app takes everything and then sends File Explorer's own navigation back through COM; that is much more to go wrong.
+- `ProgrammaticAccessOnly` keeps Bex's verb out of File Explorer, together with the second name in the default: its own windows and the desktop don't see the verb, so they work also when `bex.exe` is gone: a folder on the desktop, a folder inside a window, `explorer.exe C:\folder` and an id list **[ran]**. The price is the desktop, the Run box and shortcuts. `OnlyInBrowserWindow` is the only other value of this kind found among the strings of `shell32`, `windows.storage` and `explorerframe`, and it does the reverse of what would be needed. The Files app takes everything and then sends File Explorer's own navigation back through COM; that is much more to go wrong.
 - An id list whose path has more than 260 characters did reach Bex **[ran]**. Why was not looked into.
 
 **What is handed over** **[ran]**. The path between the quotes; spaces, commas and Hebrew need nothing. A trailing backslash is removed, except that a root comes as `"C:\"`, which every parser of arguments reads as `C:"`: `LaunchRequest::new` drops that quote. Over 260 characters the short names come, `C:\...\LLLLLL~1\MMMMMM~1`; where a folder has none, the long path comes as it is. Bex shows the real names either way.
