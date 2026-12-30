@@ -40,6 +40,10 @@ pub struct State {
     /// the rows are in their places before.
     #[serde(deserialize_with = "skip_bad")]
     pub explorer_pins: Vec<Place>,
+    /// The order that the person gave the pinned folders by moving one, whoever keeps them. Empty until then. It also has
+    /// folders that are not pinned at the moment, so that they come back to their place.
+    #[serde(deserialize_with = "skip_bad")]
+    pub pin_order: Vec<Place>,
     /// Places that were open, the latest first. Add with [`visited`](Self::visited).
     #[serde(deserialize_with = "skip_bad")]
     pub recent_locations: Vec<Place>,

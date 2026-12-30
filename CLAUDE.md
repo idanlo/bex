@@ -146,6 +146,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-platform`: a USB hard disk counts as a place to stay.** `drive_kind` in `win/places.rs` asks `GetDriveTypeW`, which calls
   such a disk fixed (from the documentation, not tried). So the switch can be turned on for a `bex.exe` there, and other
   programs can't open folders once it is unplugged. Asking the disk for its bus (`IOCTL_STORAGE_QUERY_PROPERTY`) would tell.
+- **`bex-platform`: with "Open folders from other apps in Bex" on, File Explorer's menu shows Bex's icon beside "Open"**, though that
+  opens File Explorer (in 0.1.10 too; seen on 31 Dec 2026). The icon comes from the first verb of the default in `win_e.rs`; an `Icon`
+  value on either verb changed nothing. [`docs/research/windows-shell.md`](docs/research/windows-shell.md), "Folders from other programs".
 - **`bex-workbench`: of several files that another program shows, only the first is selected**; File Explorer selects all.
   `wait_for_selection` drops the others, and `TabRequest::select` has room for one name.
 - **`tools/installer`: on an ARM64 PC every run of `BexSetup.exe` leaves a small `ns*.tmp` folder** with NSIS's own DLLs in
@@ -169,10 +172,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   the file it began on. `bex-platform` can do both: `drops.rs` doesn't read `right_button` of the `DragState` at a drop, and says
   `right_button: false` in every `Drag` it starts. How the question is asked is in `win/drag_window.rs`, its test window.
 
-- **`bex-browser`: rows under Pinned can't be dragged, and a folder dropped into the section isn't pinned.** `ux-spec.md` section 8
-  promises both. A drag of a row does nothing (seen on 28 Dec 2026), and files dropped on a row go into that folder (from the
-  code). Since File Explorer's pins stand in its own order, only Bex's own pins that Explorer lacks could be moved.
-
 - **`bex-preview-ui`: the page counter of a PDF stays for one frame on the presentation after it** (0.1.8, ARM64 build in
   lane 5, 30 Dec 2026): walking down a list with the preview pane open, "1 of 6" of the PDF before is still drawn on the
   first frame of each `.pptx`. Seen in a recording of every frame, made for the launch video; not looked for in the code.
@@ -193,11 +192,19 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   how long a thread may hang before it is replaced. And while a server is silent, files that were already shown from it stay
   open: only two threads close files, and closing waits for the server too.
 
+- **`bex-term`: in a Git Bash tab the names of running programs are not found** (seen on 31 Dec 2026): MSYS starts a program through a
+  process that ends at once, and `started_by` in `win/programs.rs` follows parents. The question at closing has no name then. For
+  somebody whose `.bashrc` replaces `PROMPT_COMMAND`, the tab closes without the question (from the code, not tried). A job object
+  for each shell would know them all.
+
 - **Two buttons are not built** (`bex-browser`): `ux-spec.md` promises "Details" and "Large icons" at the right end of the status bar
   (`status.details`, `status.icons`), and no status bar has them. Found on 30 Dec 2026.
 - **`bex-preview`: a thumbnail from Windows may be drawn with too light edges** (read in the code on 30 Dec 2026, not tried):
   `pipeline/session.rs` hands it to `from_premultiplied_bgra`, while `bex-platform` gives it with straight alpha. The icon
   grid takes it as straight. Only a picture that is partly see-through would show it.
+- **`bex-browser`: a program that is installed while Bex runs is missing under "New"** until Bex is started again, and so is a
+  type that has gone. `install` in `shared.rs` asks for the types once, and `on_types_changed` clears the icons and the names
+  of types only (read in the code on 31 Dec 2026, not tried).
 
 Whoever finds another one writes it here.
 

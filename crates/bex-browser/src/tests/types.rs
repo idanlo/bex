@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use bex_core::{error::Result, path::LocalPath};
 use bex_platform::{
     App as Program, Changed, Drive, DriveKind, IconOf, Icons, Image, KnownFolder, MenuChoice,
-    MenuTarget, OpenAs, Owner, Places, Registration, Reply, Shell, VolumeInfo,
+    MenuTarget, NewContent, NewItem, OpenAs, Owner, Places, Registration, Reply, Shell, VolumeInfo,
 };
-use bex_ui::IconSource;
+use bex_ui::{IconName, IconSource};
 use parking_lot::Mutex;
 
 use super::*;
@@ -25,6 +25,8 @@ struct Windows {
     icons: Arc<Mutex<Asked>>,
     /// Pictures differ in their size.
     pictures: Arc<AtomicUsize>,
+    /// What the "New" menu offers.
+    new: Arc<Mutex<Vec<NewItem>>>,
 }
 
 impl Shell for Windows {
@@ -39,6 +41,9 @@ impl Shell for Windows {
     fn on_types_changed(&self, changed: Changed) -> Result<Registration> {
         *self.changed.lock() = Some(changed);
         Ok(Registration::new(|| {}))
+    }
+    fn new_items(&self, reply: Reply<Vec<NewItem>>) {
+        reply(Ok(self.new.lock().clone()));
     }
     fn apps_for(&self, _: Arc<str>, _: Reply<Vec<Program>>) {}
     fn open(&self, _: Owner, _: LocalPath, _: OpenAs, _: Reply<()>) {}
@@ -423,4 +428,72 @@ fn a_typed_path_gets_the_names_of_the_disk(cx: &mut TestAppContext) {
     assert_eq!(f.place(), r"C:\work");
     f.navigate(NavigateTo::Forward);
     assert_eq!(f.place(), r"C:\Team\Plans\Next");
+}
+
+#[gpui::test]
+fn the_new_menu_has_the_icons_of_windows_before_it_opens(cx: &mut TestAppContext) {
+    let disk = MemBackend::new();
+    small(&disk);
+    let (mut f, windows) = Windows::fixture(cx, r"C:\work", disk);
+    let item = |extension: &str| NewItem {
+        extension: extension.into(),
+        type_name: extension.into(),
+        file_name: format!("New.{extension}"),
+        content: NewContent::Empty,
+    };
+    *windows.new.lock() = vec![item("docx"), item("zip")];
+    windows.answer(|_| true); // the icon of any file is here, and must not stand in for the others
+    let of = |extension: &str| IconOf::Extension(extension.into());
+    let shown = |f: &mut Fixture, of: IconOf| {
+        let tab = f.tab.clone();
+        f.cx.update(|_, cx| {
+            let scale = tab.read(cx).scale;
+            crate::context_menu::new_icon(&of, IconName::Appearance, scale, cx)
+        })
+    };
+    let drawn = IconSource::from(IconName::Appearance);
+    let asked = |windows: &Windows| {
+        let icons = windows.icons.lock();
+        let types = icons.iter().filter_map(|(of, _)| match of {
+            IconOf::Extension(extension) => Some(extension.to_string()),
+            _ => None,
+        });
+        let mut types: Vec<_> = types.filter(|e| e == "docx" || e == "zip").collect();
+        types.sort();
+        types
+    };
+    assert!(shown(&mut f, of("docx")) == drawn);
+    assert!(asked(&windows).is_empty());
+
+    f.let_pass(Duration::from_secs(2));
+    assert_eq!(asked(&windows), ["docx", "zip"], "without opening the menu");
+    assert!(shown(&mut f, of("docx")) == drawn, "not that of any file");
+    windows.answer(|icon| *icon == of("docx"));
+    f.settle();
+    assert!(matches!(shown(&mut f, of("docx")), IconSource::Image(_)));
+    assert!(matches!(
+        shown(&mut f, IconOf::Folder),
+        IconSource::Image(_)
+    ));
+
+    // Windows has none, or had too much to do.
+    let refuse = |error: ErrorKind| {
+        let all = std::mem::take(&mut *windows.icons.lock());
+        for (_, reply) in all {
+            reply(Err(error.into()));
+        }
+    };
+    refuse(ErrorKind::Cancelled);
+    f.settle();
+    assert_eq!(asked(&windows), ["zip"], "once more");
+    refuse(ErrorKind::NotFound);
+    f.settle();
+    assert!(shown(&mut f, of("zip")) == drawn);
+    assert!(asked(&windows).is_empty());
+
+    // Another program opens them now.
+    let changed = windows.changed.lock().clone().expect("somebody listens");
+    changed();
+    f.settle();
+    assert_eq!(asked(&windows), ["docx", "zip"]);
 }

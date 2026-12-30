@@ -1465,6 +1465,7 @@ impl Render for FilesTab {
         if self.scale != scale {
             self.scale = scale;
             self.icon = self.place_icon(cx);
+            Shared::fetch_new_icons(scale, cx);
             if let Some(listing) = &mut self.listing {
                 listing.rows.clear();
             }

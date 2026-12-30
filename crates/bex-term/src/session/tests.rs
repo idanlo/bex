@@ -94,6 +94,15 @@ fn folders_on_servers_need_the_secret() {
     let (three, _) = session(None, ShellKind::Wsl("U".into()));
     three.feed(b"\x1b]7;file://host/home/me\x07");
     assert_eq!(at(&three).as_deref(), Some(r"\\wsl.localhost\U\home\me"));
+
+    // The prompt of Git Bash names its folder in the title too, for when nothing of Bex's is left in it.
+    let (git, secret) = session(Some(r"C:\x"), ShellKind::GitBash);
+    git.feed(format!("\x1b]133;A;aid={secret}\x1b\\\x1b]9;9;/d/a b\x1b\\").as_bytes());
+    assert_eq!(at(&git).as_deref(), Some(r"D:\a b"));
+    git.feed(b"\x1b]0;MINGW64:/c/Users\x07");
+    assert_eq!(at(&git).as_deref(), Some(r"C:\Users"));
+    git.feed(b"\x1b]0;MINGW64:/usr/bin\x07\x1b]0;MINGW64://elsewhere/share\x07");
+    assert_eq!(at(&git).as_deref(), Some(r"C:\Users"));
 }
 
 /// Who hears of something that a program did can see what it showed before that.

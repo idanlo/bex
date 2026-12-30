@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{pins, shared::Shared};
 
-fn pin(folder: &str, name: Option<&str>, group: Option<&str>) -> OutsidePin {
+pub(super) fn pin(folder: &str, name: Option<&str>, group: Option<&str>) -> OutsidePin {
     OutsidePin {
         folder: LocalPath::parse(folder).expect("a path"),
         name: name.map(str::to_owned),
@@ -19,7 +19,7 @@ fn pin(folder: &str, name: Option<&str>, group: Option<&str>) -> OutsidePin {
     }
 }
 
-fn in_group(name: &str, place: usize) -> PinGroup {
+pub(super) fn in_group(name: &str, place: usize) -> PinGroup {
     PinGroup {
         name: name.into(),
         place,
@@ -27,7 +27,7 @@ fn in_group(name: &str, place: usize) -> PinGroup {
 }
 
 /// Another program says something else from now on. Bex asks when its window comes to the front.
-fn say(drives: &Drives, of: PinSource, pins: Result<Vec<OutsidePin>, Error>) {
+pub(super) fn say(drives: &Drives, of: PinSource, pins: Result<Vec<OutsidePin>, Error>) {
     let pins = pins.map(|pins| OutsidePins {
         pins,
         recents: OutsideRecents::default(),
@@ -64,7 +64,7 @@ impl Fixture {
         })
     }
 
-    fn set_pinned(&mut self, folder: &str, pinned: bool) {
+    pub(super) fn set_pinned(&mut self, folder: &str, pinned: bool) {
         self.cx
             .update(|_, cx| pins::set_pinned(&at(folder), pinned, cx));
         self.settle();
@@ -72,7 +72,7 @@ impl Fixture {
 }
 
 /// `C:` is a disk of this PC and `N:` is on a server.
-fn some_pins(cx: &mut TestAppContext) -> (Fixture, Drives) {
+pub(super) fn some_pins(cx: &mut TestAppContext) -> (Fixture, Drives) {
     let (mut f, _, drives) = world(cx, r"C:\work", "CN", false, |disk| {
         disk.add_dir(&at(r"C:\work\plans"));
         disk.add_file(&at(r"C:\work\a.txt"), vec![]);

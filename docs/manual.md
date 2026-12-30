@@ -108,13 +108,20 @@ Folders that other apps open can open in Bex too: "Show in folder" in a browser'
 a folder that another program opens. The switch is under Settings, Startup, "Open folders from other apps in Bex", and
 it is off until you turn it on there or in the installer. Like Win+E it is for you only, needs no administrator rights,
 and turning it off puts back exactly what was there. Folders that you double-click on the desktop or inside File
-Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with File Explorer. **Turn it off before you
+Explorer, the Run box, the Control Panel, the Recycle Bin and This PC stay with File Explorer. So do folders from the few
+apps that ask Windows for its "open" command by name, because File Explorer's own menu uses the same one. **Turn it off before you
 delete a `bex.exe` that you use without the installer:** otherwise other apps can't open folders until a copy of Bex is
 started again.
 
 Pinned starts with the folders you pinned in File Explorer, in File Explorer's order. Folders that you pin only in Bex
 come after them, and then the bookmarks of Clover, if you use it. Bex only reads the other two: unpinning one of theirs
 hides it in Bex and leaves it where it is.
+
+Drag a pinned folder up or down to put it elsewhere; a line shows where it lands. "Move up" and "Move down" in its menu,
+or Alt+Shift+Up and Alt+Shift+Down, do the same. From then on Bex keeps your order, and File Explorer keeps its own. To go
+back, choose "Use File Explorer's order" in Settings, Files and folders. To pin a folder, drag it between two pinned ones,
+where the line appears. Dropped **on** a pinned folder, it is moved or copied into it. The bookmark folders of Clover can't
+be moved.
 
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
@@ -200,8 +207,9 @@ you no longer need.
 
 ### Keep a terminal next to your folders
 
-**Ctrl+\`** opens PowerShell in the current folder, as a tab. Command Prompt is in the menu beside the new-tab button.
-You can also type `cmd` or `powershell` in the address bar.
+**Ctrl+\`** opens PowerShell in the current folder, as a tab. Command Prompt is in the menu beside the new-tab button,
+and so is Git Bash if Git for Windows is installed. You can also type `cmd`, `powershell` or `bash` in the address bar.
+Which one opens first is up to you: **Settings > Terminal > Default shell**.
 
 ![A PowerShell tab beside two folder tabs, listing the largest files of the folder.](screenshots/terminal.png)
 *PowerShell in a tab of its own, in the folder that the first tab shows.*
@@ -613,11 +621,12 @@ These are only in the way:
   app can hang for half a minute; start any copy of Bex, or run `bex.exe --restore-windows`. It was tried with Edge and
   with test programs, not with Chrome and not on Windows 10, where folders that you double-click on the desktop may
   open in Bex too.
+  With 0.1.10 and older, a double-click on a folder in File Explorer could do something else while the switch was on, such as
+  add the folder to VLC's playlist. Newer versions repair that when they start. If you had changed Windows' settings for
+  that by hand, they stay as they are and the switch is off: turn it on again.
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
 - **Dragging with the right mouse button** never shows the menu "Copy here / Move here". Inside Bex it opens the menu of
   the file, and files dragged that way from File Explorer onto a list in Bex are moved at once, without a question.
-- **Rows under Pinned can't be dragged** to another place, and a folder dropped on that section is not pinned. Use "Pin to
-  navigation pane".
 - **A file of your own called `bex.exe.old` or `bex-new.exe`** beside `bex.exe` is deleted at some point by a Bex that
   updates itself: those two names are its own. On a FAT disk and on some network shares there is a short moment during
   an update in which no `bex.exe` is there.

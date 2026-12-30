@@ -258,6 +258,8 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     within(IN_NAV_PANE, "movement.expand", "+"),
     within(IN_NAV_PANE, "movement.collapse", "-"),
     within(IN_NAV_PANE, "movement.expand_all", "*"),
+    within(IN_NAV_PANE, "nav.move_up", "alt-shift-up"),
+    within(IN_NAV_PANE, "nav.move_down", "alt-shift-down"),
     // The context menu of whatever has the keyboard. In a text field it is a key of `TEXT_KEYS`.
     within(IN_LIST, "menu.context", "shift-f10"),
     within(IN_LIST, "menu.context", "menu"),

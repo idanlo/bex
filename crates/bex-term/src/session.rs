@@ -64,7 +64,7 @@ pub enum Status {
     Failed(Error),
 }
 
-/// What the shell is doing, as far as it tells. PowerShell and Command Prompt do, with what Bex adds to their prompts.
+/// What the shell is doing, as far as it tells. PowerShell, Command Prompt and Git Bash do, with what Bex adds to their prompts.
 ///
 /// Command Prompt doesn't say when a command starts, so that is taken from Enter. If the person has given it another
 /// prompt with `prompt`, it doesn't say either when one has ended. [`Session::running_programs`] finds that out.
@@ -1029,6 +1029,13 @@ impl Shared {
             state.news.activity |= state.activity != activity;
         }
         if let Some(title) = &effects.title {
+            let said = title.as_deref();
+            let folder = said.and_then(|title| shell.folder_in_title(title));
+            let folder = folder.filter(|folder| self.is_near(folder));
+            if folder.is_some() && state.folder != folder {
+                state.folder = folder;
+                state.news.folder = true;
+            }
             let title = title.as_deref().and_then(|title| shown_title(title, shell));
             if state.title != title {
                 state.title = title;
