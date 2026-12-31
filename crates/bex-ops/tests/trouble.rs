@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     io::Read,
     ops::{ControlFlow, Range},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering::Relaxed},
     thread,
     time::Duration,
 };
@@ -268,12 +268,57 @@ fn a_file_in_use_is_tried_again() {
         let questions = lab.asks(&job);
         let problem = problem(&questions[0]);
         assert_eq!(problem.kind, ProblemKind::InUse);
-        assert_eq!(problem.used_by, ["PowerPoint"]);
+        assert_eq!(problem.programs(), ["PowerPoint"]);
         assert_eq!(lab.below(r"C:\out\in").len(), 8, "the rest is there");
         lab.disk.refuse(&at(r"C:\in\sub\b.txt"), None);
         assert!(job.answer(questions[0].id, Answer::TryAgain));
         assert_eq!(lab.ends(&job).items, 10);
     }
+}
+
+#[test]
+fn a_program_that_closes_lets_the_delete_go_on() {
+    let lab = Lab::new(true);
+    lab.tree();
+    let held = [at(r"C:\in\a.txt"), at(r"C:\in\sub\b.txt")];
+    let refuse = |what| held.iter().for_each(|at| lab.disk.refuse(at, what));
+    refuse(Some(ErrorKind::InUse));
+    let job = lab.engine.start(Request::delete([at(r"C:\in")]));
+    let until = |what: &str, is: &dyn Fn() -> bool| {
+        for _ in 0..500 {
+            if is() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never happens: {what}");
+    };
+    let closing = || {
+        let questions = job.questions();
+        questions.iter().filter(|one| problem(one).closing).count()
+    };
+    until("both are asked about", &|| job.questions().len() == 2);
+    let asked = || lab.crowd.asked_to_close.load(Relaxed);
+
+    // Cancel in the program: the questions are as they were, and nothing is gone.
+    job.close_programs(job.questions()[0].id);
+    assert_eq!(closing(), 2, "one program holds both");
+    job.close_programs(job.questions()[1].id); // a second press asks nobody again
+    until("it gives up", &|| closing() == 0);
+    assert_eq!((asked(), job.questions().len()), (2, 2));
+    let is_gone = |at| {
+        let stat = lab.disk.stat(at);
+        stat.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    assert!(!held.iter().any(is_gone));
+
+    // It closes.
+    job.close_programs(job.questions()[0].id);
+    refuse(None);
+    lab.crowd.has_closed.store(true, Relaxed);
+    until("both go on", &|| job.questions().is_empty());
+    assert_eq!(lab.ends(&job).problem_count, 0);
+    assert!(held.iter().all(is_gone));
 }
 
 #[test]

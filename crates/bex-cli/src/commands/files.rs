@@ -382,7 +382,7 @@ fn describe(problem: &bex_ops::Problem) -> String {
         text += &format!(" -> {to}");
     }
     if !problem.used_by.is_empty() {
-        text += &format!(", used by {}", problem.used_by.join(" and "));
+        text += &format!(", used by {}", problem.programs().join(" and "));
     }
     if problem.kind == ProblemKind::DiskFull {
         text += &format!(", {} bytes are still to come", problem.needs);

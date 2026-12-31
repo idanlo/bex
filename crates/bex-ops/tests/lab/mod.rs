@@ -8,7 +8,7 @@ use std::{
     ops::{ControlFlow, Range},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -23,7 +23,7 @@ use bex_core::{
     testing::{MemBackend, at},
 };
 use bex_ops::*;
-use bex_platform::{AdminTask, FastOps, Owner, Recyclable, RecycleBin, Recycled};
+use bex_platform::{AdminTask, FastOps, Owner, Program, Recyclable, RecycleBin, Recycled};
 
 pub const LONG: Duration = Duration::from_secs(20);
 
@@ -33,6 +33,9 @@ pub struct MemFast(pub MemBackend, pub Arc<Crowd>);
 /// How many copies of a kind ran at the same time, at most.
 #[derive(Default)]
 pub struct Crowd {
+    /// Whether the program that holds everything has closed, and how often it was asked to.
+    pub has_closed: AtomicBool,
+    pub asked_to_close: AtomicUsize,
     small: [AtomicUsize; 2],
     large: [AtomicUsize; 2],
     all: [AtomicUsize; 2],
@@ -318,8 +321,28 @@ impl FastOps for MemFast {
         Ok(self.real_path(place)?.is_inside(&self.real_path(folder)?))
     }
 
-    fn used_by(&self, _: &LocalPath) -> Vec<String> {
-        vec!["PowerPoint".into()]
+    fn used_by(&self, path: &LocalPath) -> Vec<Program> {
+        vec![Program {
+            name: "PowerPoint".into(),
+            id: 7,
+            can_close: true,
+            holds: path.clone(),
+        }]
+    }
+
+    fn still_uses(&self, _: &Program) -> bool {
+        !self.1.has_closed.load(Relaxed)
+    }
+
+    fn close_programs(&self, programs: &[Program], goes_on: &dyn Fn() -> bool) -> bool {
+        self.1.asked_to_close.fetch_add(programs.len(), Relaxed);
+        for _ in 0..30 {
+            if self.1.has_closed.load(Relaxed) || !goes_on() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.1.has_closed.load(Relaxed)
     }
 }
 

@@ -17,6 +17,20 @@ use bex_core::{
 
 use crate::Owner;
 
+/// A program that has something open which Bex wants to change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// For people, as Windows gives it: "Microsoft PowerPoint".
+    pub name: String,
+    /// Its process. One program can have several.
+    pub id: u32,
+    /// Whether it can be asked to close. Not a service, a part of Windows, Bex itself, a program of somebody else or with
+    /// more rights than Bex, nor one without a window.
+    pub can_close: bool,
+    /// What it has open: the file, or something in the folder.
+    pub holds: LocalPath,
+}
+
 /// How the name of a file ends while its content is written: `report.pdf.k3x90a1b.bex-partial`.
 ///
 /// A folder view can leave out names that end like this. On Windows such a file deletes itself while its content is
@@ -180,10 +194,27 @@ pub trait FastOps: Send + Sync {
         Err(Error::unsupported())
     }
 
-    /// The names of the programs that have a file open, as Task Manager shows them. Empty if nobody knows.
-    fn used_by(&self, path: &LocalPath) -> Vec<String> {
+    /// The programs of this PC that have a file open, or anything in a folder. Empty if nobody knows, as for a file on a
+    /// server that somebody else has open. A folder is searched for up to two seconds.
+    fn used_by(&self, path: &LocalPath) -> Vec<Program> {
         let _ = path;
         Vec::new()
+    }
+
+    /// Whether a program still has open what it had.
+    fn still_uses(&self, program: &Program) -> bool {
+        let _ = program;
+        false
+    }
+
+    /// Asks programs to close, as a click on the X of their windows does, so that each can ask about unsaved work itself.
+    /// Never ends one by force. Those with [`can_close`](Program::can_close) false are left alone.
+    ///
+    /// Blocks until all have let go of what they held, for 20 seconds at most or until `goes_on` says no. Returns whether
+    /// they have.
+    fn close_programs(&self, programs: &[Program], goes_on: &dyn Fn() -> bool) -> bool {
+        let _ = (programs, goes_on);
+        false
     }
 
     /// Whether something is on a server, by its path alone. What may be done there is for the server to say, and becoming

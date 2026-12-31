@@ -783,15 +783,21 @@ pub(crate) fn problem(
     let kind = about.kind;
     let at = quoted(&problem.at);
     let on = problem.to.as_ref().unwrap_or(&problem.at);
+    if problem.closing
+        && let Some(programs) = problem.programs_text()
+    {
+        let they = if problem.programs().len() > 1 {
+            "They"
+        } else {
+            "It"
+        };
+        return format!("Waiting for {programs} to close. {they} may be asking you something.");
+    }
     if problem.emptied {
         let why = match problem.kind {
-            ProblemKind::InUse => match problem.used_by.as_slice() {
-                [] => "it's open in another program".into(),
-                [one] => format!("it's open in {one}"),
-                [first, second] => format!("it's open in {first} and {second}"),
-                [first, rest @ ..] => {
-                    format!("it's open in {first} and {} other programs", rest.len())
-                }
+            ProblemKind::InUse => match problem.programs_text() {
+                None => "it's open in another program".into(),
+                Some(programs) => format!("it's open in {programs}"),
             },
             // It is deleted, and waits for whoever has it open.
             ProblemKind::BeingDeleted => "it's open in another program".into(),
@@ -817,17 +823,16 @@ pub(crate) fn problem(
                 "{at} is a whole drive. Bex never deletes, moves or renames one. Open it to change what's in it."
             ),
         },
-        ProblemKind::InUse => match problem.used_by.as_slice() {
-            [] => format!("{at} is open in another program. Close it and try again."),
-            [one] => format!("{at} is open in {one}. Close it and try again."),
-            [first, second] => {
-                format!("{at} is open in {first} and {second}. Close it and try again.")
-            }
-            [first, rest @ ..] => format!(
-                "{at} is open in {first} and {} other programs. Close it and try again.",
-                rest.len()
-            ),
-        },
+        ProblemKind::InUse => {
+            let programs = problem.programs_text();
+            let programs = programs.as_deref().unwrap_or("another program");
+            let them = if problem.programs().len() > 1 {
+                "them"
+            } else {
+                "it"
+            };
+            format!("{at} is open in {programs}. Close {them} and try again.")
+        }
         ProblemKind::BeingDeleted => {
             let what = quoted(problem.error.location().unwrap_or(&problem.at));
             format!("{what} is being deleted and can't be used any more.")
@@ -946,6 +951,21 @@ pub(crate) fn problem(
             }
         }
     }
+}
+
+/// A longer name makes the three buttons of the question too narrow, and the sentence above them says it anyway.
+const LONGEST_PROGRAM: usize = 22;
+
+/// "Close PowerPoint": the button that asks the programs to close. `None` when that can't help.
+pub(crate) fn close_programs(problem: &Problem) -> Option<String> {
+    if !problem.can_close() {
+        return None;
+    }
+    Some(match problem.programs().as_slice() {
+        [one] if one.chars().count() <= LONGEST_PROGRAM => format!("Close {one}"),
+        [_] => "Close it".into(),
+        _ => "Close them".into(),
+    })
 }
 
 /// "Windows says: The file or directory is corrupted and unreadable (0x80070570)."
@@ -1170,9 +1190,9 @@ pub(crate) fn asking(count: usize) -> String {
 mod tests {
     use std::time::Duration;
 
-    use bex_core::{Entry, Error, Time};
+    use bex_core::{Entry, Error, LocalPath, Time};
     use bex_ops::Undoable;
-    use bex_platform::Services;
+    use bex_platform::{Program, Services};
 
     use super::*;
 
@@ -1201,12 +1221,57 @@ mod tests {
             to: None,
             error: Error::from_windows(0x8007_0570),
             used_by: Vec::new(),
+            closing: false,
             needs: 0,
             can_elevate: false,
             on_server: false,
             emptied: false,
             goes_later: false,
         }
+    }
+
+    fn program(name: &str, id: u32, can_close: bool) -> Program {
+        Program {
+            name: name.into(),
+            id,
+            can_close,
+            holds: LocalPath::parse(r"C:\files\plan.docx").unwrap(),
+        }
+    }
+
+    #[test]
+    fn who_holds_a_file_is_named_and_can_be_closed() {
+        let words = words();
+        let delete = about(JobKind::Delete, 1, None);
+        let say = |held: &Problem| problem(held, &delete, Progress::default(), &words);
+        let mut held = wrong(ProblemKind::InUse);
+        assert_eq!(close_programs(&held), None, "nobody knows who it is");
+        // Two processes of one program are one program.
+        held.used_by = vec![program("Excel", 1, true), program("Excel", 2, true)];
+        assert_eq!(
+            say(&held),
+            "“plan.docx” is open in Excel. Close it and try again."
+        );
+        assert_eq!(close_programs(&held).as_deref(), Some("Close Excel"));
+        held.used_by.push(program("Word", 3, true));
+        assert_eq!(
+            say(&held),
+            "“plan.docx” is open in Excel and Word. Close them and try again."
+        );
+        assert_eq!(close_programs(&held).as_deref(), Some("Close them"));
+        held.closing = true;
+        assert_eq!(
+            say(&held),
+            "Waiting for Excel and Word to close. They may be asking you something."
+        );
+        held.closing = false;
+        held.used_by.push(program("Backup", 4, false));
+        assert!(say(&held).contains("open in Excel, Word and Backup."));
+        assert_eq!(close_programs(&held), None, "it would stay in use");
+        held.used_by.push(program("Paint", 5, true));
+        assert!(say(&held).contains("open in Excel, Word and 2 more."));
+        held.used_by = vec![program("A viewer with a very long name", 1, true)];
+        assert_eq!(close_programs(&held).as_deref(), Some("Close it"));
     }
 
     fn done(items: u64, bytes: u64) -> Outcome {
@@ -1414,7 +1479,7 @@ mod tests {
             say(&open),
             "“plan.docx” is open in another program. Close it and try again."
         );
-        open.used_by = vec!["Word".into()];
+        open.used_by = vec![program("Word", 1, true)];
         assert_eq!(
             say(&open),
             "“plan.docx” is open in Word. Close it and try again."
@@ -1492,7 +1557,7 @@ mod tests {
             "Everything in “held” was deleted. The empty folder itself is still there, because it's open in \
              another program."
         );
-        held.used_by = vec!["PowerPoint".into()];
+        held.used_by = vec![program("PowerPoint", 1, true)];
         assert!(say(&held).ends_with("because it's open in PowerPoint."));
         held.kind = ProblemKind::NoPermission;
         assert!(say(&held).ends_with("because you don't have permission to delete it."));

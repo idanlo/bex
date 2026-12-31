@@ -39,6 +39,10 @@ const WIDTH_FOR_LONG_BUTTONS: Pixels = px(448.);
 /// Letters that fit on a button of the narrowest dialog.
 const SHORT_BUTTON: usize = 12;
 
+/// The place of the button that closes a program among the buttons of a row, and of the dialog. No problem that has it
+/// has three others.
+const CLOSE: usize = 2;
+
 /// What a button does about one problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Help {
@@ -134,7 +138,8 @@ struct Row {
     /// `None` for a job that is over.
     id: Option<QuestionId>,
     problem: Problem,
-    stops: [FocusHandle; 2],
+    /// The last is for the button that closes a program.
+    stops: [FocusHandle; 3],
 }
 
 struct ProblemsDialog {
@@ -321,7 +326,16 @@ impl ProblemsDialog {
                 .all(|((id, _), row)| *id == row.id);
         self.count = count;
         if same {
-            if std::mem::replace(&mut self.words, words) != words {
+            // Bex asks a program to close, or has given up waiting for it.
+            let mut is_new = std::mem::replace(&mut self.words, words) != words;
+            for ((_, problem), row) in open.into_iter().zip(&mut self.rows) {
+                let old = (row.problem.closing, &row.problem.used_by);
+                if (problem.closing, &problem.used_by) != old {
+                    row.problem = problem;
+                    is_new = true;
+                }
+            }
+            if is_new {
                 cx.notify();
             }
             return;
@@ -339,7 +353,7 @@ impl ProblemsDialog {
                 problem,
                 stops: id
                     .and_then(|id| old.remove(&id))
-                    .map_or_else(|| [stop(cx), stop(cx)], |(_, stops)| stops),
+                    .map_or_else(|| [(); 3].map(|()| stop(cx)), |(_, stops)| stops),
             })
             .collect();
         let had_keyboard = old.into_values().find_map(|(place, stops)| {
@@ -358,6 +372,9 @@ impl ProblemsDialog {
         let last = self.rows.len().min(MOST_ROWS).saturating_sub(1);
         let stop = match self.rows.get(place.min(last)) {
             Some(row) if last > 0 => {
+                if button == CLOSE && text::close_programs(&row.problem).is_some() {
+                    return window.focus(&row.stops[CLOSE], cx);
+                }
                 let buttons = self.row_helps(row, cx).len().max(1);
                 &row.stops[button.min(buttons - 1)]
             }
@@ -371,7 +388,11 @@ impl ProblemsDialog {
         let mut helps = helps(&row.problem, cx);
         // It ends all of them, so it is below the list.
         helps.retain(|help| *help != Help::CancelJob);
-        helps.truncate(row.stops.len());
+        // Three buttons leave no room for the sentence, and there is one to try all of them again below the list.
+        if text::close_programs(&row.problem).is_some() {
+            helps.retain(|help| *help != Help::TryAgain);
+        }
+        helps.truncate(CLOSE);
         helps
     }
 
@@ -409,6 +430,27 @@ impl ProblemsDialog {
         self.with_job(cx, |job| {
             job.answer_many(ids.into_iter().map(|id| (id, answer.clone())));
         });
+    }
+
+    /// The button that asks the programs which hold the item to close. Then the item is done by itself.
+    fn close_button(
+        &self,
+        index: usize,
+        id: String,
+        stop: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        let row = &self.rows[index];
+        let question = row.id?;
+        let name = text::close_programs(&row.problem)?;
+        Some(
+            Button::new(id, name)
+                .disabled(row.problem.closing)
+                .track_focus(stop)
+                .on_press(cx.listener(move |dialog, _, _, cx| {
+                    dialog.with_job(cx, |job| job.close_programs(question));
+                })),
+        )
     }
 
     /// Opens the full disk in the Storage tab. The copy waits in the flyout until there is room.
@@ -637,11 +679,15 @@ impl ProblemsDialog {
             text::problem(&row.problem, &self.about, progress, &operations.words).into();
         let item = format!("problems.row:{index}");
         let buttons = (!alone && row.id.is_some()).then(|| {
-            div().flex().flex_none().gap(metrics::SPACE_S).children(
-                self.row_helps(row, cx)
-                    .into_iter()
-                    .zip(&row.stops)
-                    .map(|(help, stop)| {
+            let close =
+                self.close_button(index, format!("{item}.closeprogram"), &row.stops[CLOSE], cx);
+            div()
+                .flex()
+                .flex_none()
+                .gap(metrics::SPACE_S)
+                .children(close)
+                .children(self.row_helps(row, cx).into_iter().zip(&row.stops).map(
+                    |(help, stop)| {
                         Button::new(
                             format!("{item}.{}", help.id()),
                             help.name(&row.problem, &self.about),
@@ -652,8 +698,8 @@ impl ProblemsDialog {
                                 dialog.help(index, help, window, cx);
                             },
                         ))
-                    }),
-            )
+                    },
+                ))
         });
         div()
             .control(item, Role::ListItem, sentence.clone())
@@ -700,10 +746,11 @@ impl Render for ProblemsDialog {
         };
         let long = asks
             && alone
-            && helps(&self.rows[0].problem, cx).iter().any(|help| {
-                let name = help.name(&self.rows[0].problem, &self.about);
-                name.chars().count() > SHORT_BUTTON
-            });
+            && (text::close_programs(&self.rows[0].problem).is_some()
+                || helps(&self.rows[0].problem, cx).iter().any(|help| {
+                    let name = help.name(&self.rows[0].problem, &self.about);
+                    name.chars().count() > SHORT_BUTTON
+                }));
         const IDS: [&str; 3] = ["dialog.primary", "dialog.secondary", "dialog.cancel"];
         let mut buttons = Vec::new();
         if !asks {
@@ -713,6 +760,10 @@ impl Render for ProblemsDialog {
             );
         } else if alone {
             let problem = &self.rows[0].problem;
+            // In front, but the main button stays "Try again": nobody closes a program with a stray Enter.
+            let close =
+                self.close_button(0, "dialog.closeprogram".into(), &self.buttons[CLOSE], cx);
+            buttons.extend(close); // as wide as the name needs, and the others share the rest
             for (stop, help) in helps(problem, cx).into_iter().enumerate() {
                 buttons.push(
                     button(IDS[stop], help.name(problem, &self.about), stop)

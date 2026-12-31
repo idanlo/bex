@@ -32,22 +32,21 @@ use windows::{
         System::{
             IO::DeviceIoControl,
             Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT},
-            RestartManager::*,
             SystemServices::FILE_NAMED_STREAMS,
             WindowsProgramming::{
                 FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
             },
         },
     },
-    core::{PCWSTR, PWSTR},
+    core::PCWSTR,
 };
 
 use super::{
     disk::{about, attributes, change, id, open, open_sharing},
-    error, file_operation, pcwstr, places, text,
+    error, file_operation, holders, pcwstr, places, text,
 };
 use crate::{
-    AdminTask, DriveKind, FastOps, Owner,
+    AdminTask, DriveKind, FastOps, Owner, Program,
     fast_ops::{have_same_content, is_copy_of, partial_of},
     give_way::give_way,
     unfinished::{Note, is_gone},
@@ -175,8 +174,16 @@ impl FastOps for WindowsFileOps {
         Ok(false)
     }
 
-    fn used_by(&self, path: &LocalPath) -> Vec<String> {
-        used_by(path)
+    fn used_by(&self, path: &LocalPath) -> Vec<Program> {
+        holders::used_by(path)
+    }
+
+    fn still_uses(&self, program: &Program) -> bool {
+        holders::still_uses(program)
+    }
+
+    fn close_programs(&self, programs: &[Program], goes_on: &dyn Fn() -> bool) -> bool {
+        holders::close(programs, goes_on)
     }
 
     fn is_on_server(&self, path: &LocalPath) -> bool {
@@ -1520,45 +1527,6 @@ fn old_id(file: &OwnedHandle) -> Option<(u32, u64)> {
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut answer) }.ok()?;
     let index = (answer.nFileIndexHigh as u64) << 32 | answer.nFileIndexLow as u64;
     Some((answer.dwVolumeSerialNumber, index))
-}
-
-fn used_by(path: &LocalPath) -> Vec<String> {
-    let mut session = 0;
-    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
-    // SAFETY: the key has the length that is asked for.
-    if unsafe { RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())) } != ERROR_SUCCESS {
-        return Vec::new();
-    }
-    // The Restart Manager doesn't take the prefix for long paths.
-    let file = path.to_shell();
-    let mut programs = vec![RM_PROCESS_INFO::default(); 8];
-    let (mut needed, mut count, mut reasons) = (0, programs.len() as u32, 0);
-    // SAFETY: the path ends with a zero, `count` is the length of the list, and the session is ended at the end.
-    let listed = unsafe {
-        let asked = RmRegisterResources(session, Some(&[pcwstr(&file)]), None, None);
-        let listed = if asked == ERROR_SUCCESS {
-            RmGetList(
-                session,
-                &mut needed,
-                &mut count,
-                Some(programs.as_mut_ptr()),
-                &mut reasons,
-            )
-        } else {
-            asked
-        };
-        let _ = RmEndSession(session);
-        listed
-    };
-    // MORE_DATA: more than eight programs. The first ones are not filled in then, and nobody would read them all.
-    if listed != ERROR_SUCCESS {
-        return Vec::new();
-    }
-    programs.truncate(count as usize);
-    let mut names: Vec<String> = programs.iter().map(|p| text(&p.strAppName)).collect();
-    names.retain(|name| !name.is_empty());
-    names.dedup();
-    names
 }
 
 /// Writes a new file under another name and gives it its own on `commit`.
