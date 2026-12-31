@@ -124,6 +124,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   certificates were fetched where it expects one (`/further.cer`, `/policy.cer`, `/further.cer`); not again in six runs of the
   file. Once more the same way on 27 Dec 2026, in `tools/check` right after three merges, and not in six runs of the file nor
   in the whole check after them. Not found out whether the test is too strict or the code does more than it should now and then.
+  On 31 Dec 2026 in `tools/check` after five merges, under a load of 11, together with `a_press_fetches_what_is_missing_and_it_stays`
+  of the same file (line 433: one request before anybody had pressed); six runs of the file alone passed right after.
 - **`whom_a_button_names_is_asked_when_it_is_pressed` in `bex-s3-ui`'s `fetch_tests.rs` fails now and then**: at line 250 the
   issuer's server was asked twice before anybody pressed the button. On 29 Dec 2026 in 2 of 8 runs of the test alone on `3139c716`, and
   about as often on a branch after it. Not looked into: perhaps another test that uses port 47816, in this checkout or another one, asks it.

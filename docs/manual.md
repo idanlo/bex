@@ -479,7 +479,7 @@ The full list is in [the UX spec, section 2](design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.10, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.11, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -623,7 +623,15 @@ These are only in the way:
   open in Bex too.
   With 0.1.10 and older, a double-click on a folder in File Explorer could do something else while the switch was on, such as
   add the folder to VLC's playlist. Newer versions repair that when they start. If you had changed Windows' settings for
-  that by hand, they stay as they are and the switch is off: turn it on again.
+  that by hand, they stay as they are and the switch is off: turn it on again. While the switch is on, File Explorer's menu
+  shows Bex's icon beside "Open", which opens File Explorer as before.
+- **Groups** (new in 0.1.11): while you scroll, the header of a group moves out of view with its first rows. Groups by date
+  are not made anew at midnight; press F5. A double-click on a header does nothing. Tried on a PC's own disk with up to
+  100,000 files; not in S3 and not on a network drive.
+- **Git Bash** (new in 0.1.11): when you close its tab while a program runs in it, the question does not name the program,
+  and if your `.bashrc` sets `PROMPT_COMMAND` itself, the tab may close without a question (the second was read in the
+  program, not tried). Tried with Git for Windows 2.56 in a virtual machine with an ARM processor.
+- **A program that is installed while Bex is open** is missing under "New" until Bex is started again.
 - **A folder in "Recent" that was deleted or renamed** stays there until you click it or remove it.
 - **Dragging with the right mouse button** never shows the menu "Copy here / Move here". Inside Bex it opens the menu of
   the file, and files dragged that way from File Explorer onto a list in Bex are moved at once, without a question.
@@ -676,7 +684,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.10 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.11 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
