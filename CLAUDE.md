@@ -139,6 +139,13 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   where it takes 6) once the same evening in `tools/check`, with two Windows builds beside it and a load of 15; passed
   three times alone under a load of 12, and with the whole workspace right after.
 
+- **Two tests of `bex-browser`'s `tests/groups.rs` fail when the Mac is busy**: `the_menus_have_the_groupings` and
+  `closed_groups_are_closed_after_coming_back` see the grouping from before the last choice. On 31 Dec 2026 once in `tools/check` under a
+  load of 17; with four runs of `groups::` side by side in more than half of 120 runs, on `dev` before 0.1.11 as well. From the code,
+  not tried: `loaded` in `tests.rs` is content with the old listing, as nothing there tells that the new grouping is still being
+  worked out on a thread. Wait with `until` for the grouping that was chosen. `a_name_is_edited_among_groups` failed once the same
+  day, in a run of the whole crate; not looked into.
+
 - **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
   switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
   desktop and File Explorer go on. No registration that falls back by itself was found (tried, with a proposal, in
