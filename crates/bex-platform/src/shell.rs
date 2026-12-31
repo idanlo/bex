@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::{dir::Sort, error::Result, path::LocalPath};
 
 use crate::{Changed, Owner, Registration, Reply};
 
@@ -139,6 +139,20 @@ pub trait Shell: Send + Sync {
     /// Downloads the file first if it is only in the cloud: this is what the person asked for. Without a program for the
     /// type, the dialog of [`OpenAs::Choose`] opens. The answer can take as long as the person does.
     fn open(&self, owner: Owner, path: LocalPath, how: OpenAs, reply: Reply<()>);
+
+    /// The same, for a file in the list of its folder, which is shown in this order. A program for pictures that asks
+    /// gets the others too, so that its arrows go on to the next one. Everything else opens as with [`open`](Self::open).
+    fn open_in_list(
+        &self,
+        owner: Owner,
+        path: LocalPath,
+        how: OpenAs,
+        sort: Sort,
+        reply: Reply<()>,
+    ) {
+        let _ = sort;
+        self.open(owner, path, how, reply);
+    }
 
     /// Where a shortcut leads. `NotFound` if that is gone, with the target as the location of the error. `Unsupported` if
     /// it leads to something that is not a file or folder. As slow as the disk or server the target is on.
