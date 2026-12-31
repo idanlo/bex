@@ -977,6 +977,9 @@ impl FilesTab {
     fn places_changed(&mut self, cx: &mut Context<Self>) {
         let arrivals = Shared::of(cx).places.read(cx).arrivals();
         if self.arrivals != arrivals {
+            if self.arrivals == 0 {
+                self.view_as_usual(cx);
+            }
             self.arrivals = arrivals;
             self.icon = self.place_icon(cx);
             self.follow_drive(true, cx);
@@ -989,6 +992,24 @@ impl FilesTab {
         cx.emit(TabEvent::Status); // Home counts the drives and the pins
         if self.active {
             cx.notify();
+        }
+    }
+
+    /// A tab may be there before Windows has said which folder is Downloads, and shows it as any other until now.
+    fn view_as_usual(&mut self, cx: &mut Context<Self>) {
+        if self.behind.is_some() || self.results.is_some() {
+            return;
+        }
+        let Some(listing) = self.listing.as_mut().filter(|now| now.tally.is_none()) else {
+            return;
+        };
+        // What the person has chosen for the folder is this, too.
+        let view = folder_view(listing.location(), cx);
+        if listing.view != view {
+            let options = view_options(&view, self.search.as_deref(), cx);
+            listing.view = view;
+            listing.dir.set_view(options);
+            cx.emit(TabEvent::Commands);
         }
     }
 

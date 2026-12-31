@@ -403,8 +403,7 @@ fn quick_look_passes_over_headers(cx: &mut TestAppContext) {
 }
 
 /// Grouped by date from the first start, with the newest on top, until somebody wants it otherwise.
-#[gpui::test]
-fn downloads_are_grouped_by_date(cx: &mut TestAppContext) {
+fn downloads(cx: &mut TestAppContext, ahead: bool) {
     let path = r"C:\Users\sam\Downloads";
     let disk = MemBackend::new();
     for name in ["old.zip", "new.zip"] {
@@ -417,14 +416,30 @@ fn downloads_are_grouped_by_date(cx: &mut TestAppContext) {
     let places = Drives::default();
     *places.downloads.lock() = LocalPath::parse(path);
     platform.places = Arc::new(places);
-    let mut f = Fixture::on(cx, path, disk, platform, true);
+    let mut f = Fixture::on(cx, path, disk, platform, ahead);
+    f.until("it is known to be Downloads", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.plan.is_grouped() && listing.is_finished()
+    });
     f.settle();
+    assert_eq!(f.focused(), "new.zip");
     assert_eq!(f.groups(), ["Today 1", "A long time ago 1"]);
     f.group(None);
     f.navigate(NavigateTo::Up);
     f.navigate(NavigateTo::Back);
     assert_eq!(f.view_now().group, None, "\"None\" is a choice, too");
     assert_eq!(f.names(), ["new.zip", "old.zip"]);
+}
+
+#[gpui::test]
+fn downloads_are_grouped_by_date(cx: &mut TestAppContext) {
+    downloads(cx, true);
+}
+
+/// The tab is there before Windows has said which folder that is.
+#[gpui::test]
+fn downloads_are_found_out_later(cx: &mut TestAppContext) {
+    downloads(cx, false);
 }
 
 #[gpui::test]

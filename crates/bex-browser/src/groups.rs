@@ -584,8 +584,27 @@ impl FilesTab {
             each.collect()
         };
         let mut children = Vec::with_capacity(pieces.len() * 2);
+        // As wide as the rows, but never wider than what is in sight.
+        let across = room.width - ROW_MARGIN - metrics::LIST_MARGIN_END;
+        let across = if is_grid {
+            across
+        } else {
+            across.min(look.width)
+        };
         for ((piece, body), filled) in pieces.iter().zip(bodies).zip(filled) {
             let lines_from = start + plan.body(piece.section);
+            // Before its rows, because that is the order a screen reader reads them in.
+            if piece.header {
+                let is_focused = focused == Some(piece.section);
+                let section = &plan.sections()[piece.section];
+                let header = render_header(section, is_focused, filled, &look, cx)
+                    .absolute()
+                    .top(lines_from - plan.header)
+                    .left(ROW_MARGIN)
+                    .w(across)
+                    .h(plan.header);
+                children.push(header.into_any_element());
+            }
             if !body.is_empty() {
                 let body = div()
                     .absolute()
@@ -596,17 +615,6 @@ impl FilesTab {
                     .flex_col()
                     .children(body);
                 children.push(body.into_any_element());
-            }
-            if piece.header {
-                let is_focused = focused == Some(piece.section);
-                let section = &plan.sections()[piece.section];
-                let header = render_header(section, is_focused, filled, &look, cx)
-                    .absolute()
-                    .top(lines_from - plan.header)
-                    .left(ROW_MARGIN)
-                    .w(room.width - ROW_MARGIN - metrics::LIST_MARGIN_END)
-                    .h(plan.header);
-                children.push(header.into_any_element());
             }
         }
         // What is in sight stands in a layer that moves against the scrolling, so that its places are small numbers: those

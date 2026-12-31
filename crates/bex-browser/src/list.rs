@@ -34,7 +34,7 @@ const NEAR_END: usize = 200;
 pub(crate) struct Look {
     columns: Rc<[ColumnLayout]>,
     /// Of a row.
-    width: Pixels,
+    pub width: Pixels,
     /// A list that is narrower than this scrolls sideways.
     pub needed: Pixels,
     /// The list has the keyboard and the window is in front.
