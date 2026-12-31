@@ -97,6 +97,7 @@ crates/
   bex-s3           S3 client, the S3 backend, saved connections.
   bex-scan         Storage scan, size tree, treemap layout, search below a folder.
   bex-preview      Preview providers and the preview pipeline. Produces pixels and text, not GPUI elements.
+  bex-tags         The tags of an MP3: reading ID3 of every version, writing ID3v2.3, and the length of the sound.
   bex-term         Terminal sessions: PTY, emulator, grid snapshots. No GPUI.
   bex-update       Updating: the signed file on the server, the download, and the swap of bex.exe (updates.md).
   bex-settings     Settings, window and tab state, per-folder view state, pins. The data folder.
@@ -126,7 +127,7 @@ Rules:
 - **One owner per crate.** An agent changes files in its own crate. A change to another crate's public interface goes
   in the report as a request, with the smallest patch that would do, unless the task says otherwise.
 - **Win32 lives in `bex-platform`**, except APIs that belong to one engine: WIC, Direct2D, DirectWrite, Windows' PDF
-  renderer and media properties in `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`, the proxy setting
+  renderer, media properties and playing sound (`Windows.Media.Playback`) in `bex-preview`, WebView2 in `bex-preview-ui`, ConPTY in `bex-term`, the proxy setting
   (WinHTTP) in `bex-s3`, the check of a signature (BCrypt) in `bex-update`. Those sit in a `win` module of that crate, in `bex-preview` also of a provider. The benchmark
   kit, which has to stand outside of Bex, has its own in `bex-bench/src/win`.
   `unsafe` appears nowhere else, and every `unsafe` block says in a comment why it is sound.
@@ -235,6 +236,10 @@ error, and the others are simple stand-ins; the first page of the crate says wha
 | `Format` | Sizes and dates as Windows writes them for the user's region | engines.md 8 |
 | `System` | Accent colour, light or dark, contrast theme, reduced motion, transparency, text size, caret, battery saver, and their change events. Light and dark reach the window through GPUI, which knows them before the first frame | 13 |
 | `Secrets` | Windows Credential Manager, for S3 keys | terminal-s3.md B3 |
+
+**A file that is written anew** (`bex_platform::rewrite`) is written beside the old one and then takes its place, with the
+permissions, streams and dates of the old one. Where they can't be carried over it is refused and nothing has changed.
+`bex-tags` saves with it.
 
 **A file that is only looked at gives way** (`bex_platform::give_way`). Even a handle that shares everything stops
 Windows from putting another file in its place and from renaming the folder around it, and the answer reads like a
@@ -381,6 +386,8 @@ every other task of the window until the drag ends (measured: 0 timer ticks in 2
 | Two `bex-preview`, `bex-prefetch` | Preview pipeline, one-job mailboxes: a new request replaces the waiting one. One that hangs for 2 s in a request nobody wants any more is replaced, up to two for each drive or share and 16 in all, so a server that doesn't answer holds up its own files only | End 30 s after the last preview |
 | Up to two `bex-preview-tidy` and `bex-prefetch-tidy` | Close files and free memory for the line above. Closing a file on a server that is gone can take a minute, and no preview waits for that | End 30 s after the last one |
 | Up to four `bex-pictures`, two while a file is loaded ahead | Decode the pictures of a Word document. What they take together is limited to 256 MB, and what they keep to 64 MB | End with the load of that document |
+| `bex-player` | `bex-preview`: plays the sound of one player through Windows' `MediaPlayer`, which it feeds from Bex's own `ByteSource`. It looks at the place four times a second, and only while something plays | From Play until another file is shown, the pane closes, or 10 s after a pause. The next Play goes on at the same place |
+| `bex-tags` | Preview pane: saves the tags of an MP3, reads a picture that was chosen for them, closes the programs that have the file open | For the request |
 | `bex-preview-time` | Preview pipeline: "after 80 ms of rest", spinners, tidying up | While a moment is waited for |
 | `bex-pdf` | One per open PDF: its fonts and glyphs can't change threads. At most two may be busy with a page nobody wants any more | Ends 5 s after its last page |
 | `bex.exe --pdf-helper`, a process | Windows' own PDF renderer, for pages that hayro can't draw and for large files on shares. Nothing else can stop it or limit its memory (1 GB). `main` begins with `bex_preview::pdf::serve_if_asked`, which turns the process into it | Ends 5 s after its last page, when nobody wants that page any more, after 30 s with one page, and with Bex |

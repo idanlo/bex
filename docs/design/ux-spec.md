@@ -589,7 +589,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 - **A PDF or presentation that was seen a moment ago** shows its first page, its facts and its number of pages at once, while it is opened again. Only two documents stay open; of the others the picture of the first page is kept, in memory only, as long as there is room for it among the other finished previews. It is not used when the size or the date of the file is another one, goes when the page can't be drawn any more, and not kept for files on a network drive, in S3 or in an archive, nor for a file that needed a password.
 - Leaving a file stops its loading and releases the file, so it can always be renamed or deleted. A passed photo that may finish gives way at once to anything that Bex does with it.
 - **A file that changes while it is shown** is shown as it is now, 0.2 s after the last change that the folder hears of. A file that never comes to rest, such as a log, is read again once a second, less often if reading it takes long, and not any more once it is quiet. What was there stays until the lines on the screen are read again, but for no more than 10 s, and a text stays at the line that was at the top, also for whoever is at its end: it doesn't run along with a log. If that line is gone, the end of the text is shown. A folder on a network drive may hear of a change late or never, and S3 says nothing: F5 or selecting the file again shows it then.
-- Media doesn't start by itself. Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
+- Media doesn't start by itself; a sound has [a player](#the-player). Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
 - Text can be selected and copied. Nothing can be edited.
 - Files that came from the internet are shown without running macros, scripts or remote content.
 - A file that is online only is not downloaded for a preview: "This file is online only." with "Download".
@@ -607,9 +607,62 @@ The rows in the preview of a folder or an archive act like the rows of a file li
 - A row can be dragged out, as from a list. Out of an archive only a file can.
 - Not from the pane: Quick Look, going to a name by typing it, renaming with a second click, and dropping files on a row.
 
+### The player
+
+A file with sound that Windows plays (`.mp3`, `.m4a`, `.flac`, `.wav`, `.wma` and the others of its kind) is shown as a player, in the pane and larger in Quick Look. Double-click and Enter open the person's own program, as for every file.
+
+- It shows the cover, the title, the artist, and "Album, 2019". A file without a title shows its name there; one without an artist "Unknown artist"; one without a cover a square with a note. What a file doesn't say is left out, and its line stays empty so that nothing moves from one track to the next. A cover that isn't square is cut to a square.
+- The cover's own colour lies faintly behind the upper part, as strong as the text on it can bear (4.5:1) and at most 14 percent in light and 20 in dark. No cover, no colour. The colour is worked out from the picture on this PC.
+- From 560 px on the cover is at the left and the rest beside it. The cover is never larger than 360 px. In a low window the player scrolls.
+- **Nothing plays until Play is pressed.** Selecting something else, closing the pane, Quick Look, the tab or Bex stops it and lets go of the file. So does a pause of 10 seconds, and Play then goes on at the same place. At its end a sound stops: Bex doesn't go on to the next one.
+- **Previous and next** go to the sound before and after this one in the order of the list, among the 100 rows on each side, and move the selection. It goes on playing if it was. At the ends the buttons are off. With several items selected in Quick Look they stay among those.
+- **Volume** is one for all sounds and is kept over a restart, and so is mute. It is Bex's own: Windows' volume is not touched.
+- Windows' media keys and its media overlay know the title, the artist, play, pause, previous and next.
+
+| Key, while the pane has the keyboard (F6, or a click in it) | |
+| --- | --- |
+| Space, K | Play or pause. On a button Space presses that button |
+| Left, Right | 5 seconds back or on. On the volume: 5 percent |
+| Home | To the start |
+| M | Mute |
+
+While the list has the keyboard, all these keys are the list's. In Quick Look only Space is the player's: Left and Right go through the selected items.
+
+| When | It says |
+| --- | --- |
+| 0 bytes | "This file is empty." |
+| No MP3 inside | "This file is damaged or isn't an MP3." |
+| Play, and Windows doesn't know what is inside | "Windows can't play this file." |
+| Play, and nothing to hear it with | "No speakers or headphones were found." |
+| Play, on a Windows N without its media parts | "Windows needs the Media Feature Pack to play sound." |
+| Play, and the file can't be read any more | The sentence for a file that can't be read, as above, or "This file can't be read." |
+
+These take the place of the times, and nothing else changes.
+
+#### Editing the tags
+
+The pencil ("Edit tags") at the top right is there for `.mp3` files. It is off, and its tooltip says why, for a read-only file ("This file is read-only."), in an archive ("Extract the file first.") and in S3 ("Copy the file to this PC first."). It turns the player into a form, in the same place; the sound goes on.
+
+- **Fields**, in the order of Tab: Title, Artist, Album, Album artist, Track and "of", Disc and "of", Year, Genre, Composer, Comment. The keyboard starts in Title with its text selected. The arrow in Genre offers 16 usual genres; anything else can be typed. A changed field has a thin accent line at its left.
+- **The picture**: "Change picture…" or a click on it asks for a JPEG or PNG file. One can be dropped on it, also from the list beside it ("Use as the picture"), or pasted with Ctrl+V while the clipboard has a picture and no text. "Remove picture" takes the front cover out; if the file has another picture, such as a back cover, that one is shown afterwards.
+- **Save** (Ctrl+S, and Enter in a field) is off until something is different and right. The player lets go of the file, the tags are written as ID3v2.3, and it goes on where it was, playing if it played. The status bar says "Tags saved." What the form doesn't show stays in the file.
+- **Cancel** leaves the form and what was typed. **Esc** does so too, but asks first if something was changed.
+- With changes that aren't saved, selecting something else, closing the pane, Quick Look or the tab, and going to another tab ask "Save changes to the tags of “01 Copper Morning.mp3”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the file and the form as it was. A tab that is closed already has no Cancel. Closing the window asks "Close without saving the tags?" with "Close without saving".
+
+| When | It says |
+| --- | --- |
+| A year that isn't one | "Year takes four digits.", below the field |
+| A number that isn't one, or is over 9,999 | "Enter a number." |
+| "of" without the number before it | "The number before it is missing." |
+| A picture over 2 MB | "This picture is 2.51 MB. Large pictures make the file slow to open in some players.", quietly below the picture. It can be saved |
+| A picture over 16 MB | "The picture is larger than 16 MB." |
+| Neither JPEG nor PNG | "Choose a JPEG or PNG picture." |
+| A picture that can't be read | "The picture can't be read." |
+| Saving fails | "“a.mp3” is read-only." "“a.mp3” is open in VLC." with "Close VLC" below it, which closes the program and saves. "You don't have permission to change “a.mp3”." "Bex can't save “a.mp3” here without changing who may open it." "The connection to nas was lost." "“a.mp3” was moved or deleted." "There isn't enough space on the drive." "Another program has just changed “a.mp3”. Save again." Otherwise "The tags of “a.mp3” could not be saved." The form stays with all that was typed |
+
 ### Quick Look
 
-- **Space** opens it for the selection and closes it. It opens on the next frame with name and icon.
+- **Space** opens it for the selection and closes it. While it shows a sound, Space plays and pauses instead, and Esc closes. It opens on the next frame with name and icon.
 - Up and Down move the list's selection and the preview follows. With several items selected, Left and Right go through them: "Item 2 of 3".
 - The list keeps the focus, so F2, Delete and Enter do what they always do. Enter opens the file in its app and closes Quick Look.
 - F11 or the button fills the window. Space or Esc closes from there too.
@@ -1350,6 +1403,23 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
 | `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
 | `quicklook.position` | "Item 2 of 3" | `Label` | Text |
+| `player.title`, `.artist`, `.album` | What it says there | `Label` | Text |
+| `player.seek`, `player.volume` | "Position", "Volume". Value: "12 seconds of 1 minute 35 seconds", "25 percent" | `Slider` | Slider |
+| `player.elapsed`, `player.remaining` | "12 seconds played", "1 minute 23 seconds left" | `Label` | Text |
+| `player.previous`, `.play`, `.next` | "Previous track", "Play" or "Pause", "Next track" | `Button` | Button |
+| `player.mute` | "Mute" or "Unmute" | `Button` | Button |
+| `player.edit` | "Edit tags" | `Button` | Button |
+| `player.problem` | Why it doesn't play | `Alert` | Text |
+| `behind.player.play`, … | The player in the pane, while Quick Look shows the same one | | |
+| `tags` | "Edit tags" | `Form` | Group |
+| `tags.title`, `.artist`, `.album`, `.album_artist`, `.year`, `.genre`, `.composer`, `.comment` | "Title", "Artist", "Album", "Album artist", "Year", "Genre", "Composer", "Comment" | `TextInput` | Edit |
+| `tags.track`, `.track_total`, `.disc`, `.disc_total` | "Track number", "Number of tracks", "Disc number", "Number of discs" | `TextInput` | Edit |
+| `tags.picture`, `tags.change_picture` | "Change picture…", the picture itself and the button | `Button` | Button |
+| `tags.remove_picture`, `tags.picture_note` | "Remove picture", and what is said about a large one | `Button`, `Label` | Button, Text |
+| `tags.genres`, `tags.genre:0` | "Usual genres", and each of them | `Button`, `MenuItem` | Button, MenuItem |
+| `tags.save`, `tags.cancel` | "Save" ("Saving…" meanwhile), "Cancel" | `Button` | Button |
+| `tags.problem`, `tags.close_program` | Why it wasn't saved, and "Close VLC" | `Alert`, `Button` | Text, Button |
+| `tags.unsaved` | The question about changes | `AlertDialog` | Window |
 | `preview.details` | "Details" | `Button`, toggled | Button |
 | `preview.total` | "12 files, 3 folders, 1.2 GB", above the list of a folder or an archive | `Label` | Text |
 | `preview.entries`, `quicklook.entries` | "Contents", the list of a folder or an archive | `List` | List |

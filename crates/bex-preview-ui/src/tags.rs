@@ -26,6 +26,7 @@ use crate::{
 const LET_GO: Duration = Duration::from_secs(3);
 /// `bex_tags::write` takes no larger one.
 const LARGEST_PICTURE: u64 = 16 << 20;
+const UNREADABLE: &str = "The picture can't be read.";
 const TOO_LARGE: &str = "The picture is larger than 16 MB.";
 /// From here on other players may take a while to open the file.
 const LARGE_PICTURE: u64 = 2 << 20;
@@ -453,10 +454,10 @@ impl TagForm {
         }
         self.reading = true;
         self.problem = None;
-        let read = cx.background_spawn(async move {
+        let read = apart(move || {
             let file = read().map_err(|error| match error.kind() {
                 std::io::ErrorKind::FileTooLarge => TOO_LARGE,
-                _ => "The picture can't be read.",
+                _ => UNREADABLE,
             })?;
             if file.len() as u64 > LARGEST_PICTURE {
                 return Err(TOO_LARGE);
@@ -467,7 +468,7 @@ impl TagForm {
             Ok((picture.data, shown))
         });
         cx.spawn(async move |this, cx| {
-            let read: Result<_, &'static str> = read.await;
+            let read: Result<_, &'static str> = read.await.unwrap_or(Err(UNREADABLE));
             this.update(cx, |form, cx| {
                 form.reading = false;
                 match read {
@@ -519,7 +520,7 @@ impl TagForm {
         let ops = Previews::environment(cx).services.fast_ops.clone();
         let place = self.item.location.clone();
         let name = self.item.entry.name.display().to_string();
-        let closing = cx.background_spawn(async move {
+        let closing = apart(move || {
             if let Some(player) = player {
                 player.close(LET_GO);
             }
@@ -540,7 +541,12 @@ impl TagForm {
             })
         });
         cx.spawn(async move |this, cx| {
-            let saved = closing.await;
+            let saved = closing.await.unwrap_or_else(|_| {
+                Err(Problem {
+                    says: "The tags could not be saved.".into(),
+                    programs: Vec::new(),
+                })
+            });
             this.update(cx, |form, cx| {
                 form.saving = false;
                 match saved {
@@ -573,10 +579,9 @@ impl TagForm {
         };
         self.saving = true;
         let ops = Previews::environment(cx).services.fast_ops.clone();
-        let closed =
-            cx.background_spawn(async move { ops.close_programs(&problem.programs, &|| true) });
+        let closed = apart(move || ops.close_programs(&problem.programs, &|| true));
         cx.spawn(async move |this, cx| {
-            let closed = closed.await;
+            let closed = closed.await.unwrap_or(false);
             this.update(cx, |form, cx| {
                 form.saving = false;
                 cx.notify();
@@ -589,6 +594,19 @@ impl TagForm {
         .detach();
         cx.notify();
     }
+}
+
+/// Runs something that may wait for a disk or a server on a thread of its own. GPUI's own threads are few, and one that
+/// waits is missing everywhere else.
+fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> futures::channel::oneshot::Receiver<T> {
+    let (reply, done) = futures::channel::oneshot::channel();
+    let thread = std::thread::Builder::new().name("bex-tags".into());
+    if let Err(error) = thread.spawn(move || _ = reply.send(work())) {
+        log::warn!("no thread for the tags: {error}"); // the answer is that there is none
+    }
+    done
 }
 
 fn write(
