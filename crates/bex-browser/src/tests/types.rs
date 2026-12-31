@@ -2,7 +2,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use bex_core::{error::Result, path::LocalPath};
+use bex_core::{
+    dir::{Sort, SortBy},
+    error::Result,
+    path::LocalPath,
+};
 use bex_platform::{
     App as Program, Changed, Drive, DriveKind, IconOf, Icons, Image, KnownFolder, MenuChoice,
     MenuTarget, NewContent, NewItem, OpenAs, Owner, Places, Registration, Reply, Shell, VolumeInfo,
@@ -14,6 +18,7 @@ use super::*;
 use crate::shared::Shared;
 
 type Asked = Vec<(IconOf, Reply<Arc<Image>>)>;
+type Opened = Vec<(String, Option<Sort>)>;
 
 /// Windows, as far as types go. The test decides what it answers, and when.
 #[derive(Clone, Default)]
@@ -25,6 +30,8 @@ struct Windows {
     icons: Arc<Mutex<Asked>>,
     /// Pictures differ in their size.
     pictures: Arc<AtomicUsize>,
+    /// Which files were opened, and the order of the list around them.
+    opened: Arc<Mutex<Opened>>,
     /// What the "New" menu offers.
     new: Arc<Mutex<Vec<NewItem>>>,
     /// The programs that every type can be opened with.
@@ -50,7 +57,13 @@ impl Shell for Windows {
     fn apps_for(&self, _: Arc<str>, reply: Reply<Vec<Program>>) {
         reply(Ok(self.apps.lock().clone()));
     }
-    fn open(&self, _: Owner, _: LocalPath, _: OpenAs, _: Reply<()>) {}
+    fn open(&self, _: Owner, path: LocalPath, _: OpenAs, _: Reply<()>) {
+        self.opened.lock().push((path.display().to_string(), None));
+    }
+    fn open_in_list(&self, _: Owner, path: LocalPath, _: OpenAs, sort: Sort, _: Reply<()>) {
+        let opened = (path.display().to_string(), Some(sort));
+        self.opened.lock().push(opened);
+    }
     fn shortcut_target(&self, _: LocalPath, _: Reply<LocalPath>) {}
     fn properties(&self, _: Owner, _: Vec<LocalPath>, _: Reply<()>) {}
     fn reveal_in_explorer(&self, _: LocalPath, _: Reply<()>) {}
@@ -557,4 +570,37 @@ fn programs_come_with_their_icons_which_are_kept(cx: &mut TestAppContext) {
     f.settle();
     assert!(empty(ask(&mut f)[0].1.source()));
     assert_eq!(asked(&windows), 2, "programs have changed");
+}
+
+/// A viewer for pictures goes on to the next one of the list, so it has to know its order.
+#[gpui::test]
+fn a_file_is_opened_with_the_order_of_its_list(cx: &mut TestAppContext) {
+    let disk = MemBackend::new();
+    disk.add_file(&at(r"C:\work\a.jpg"), "");
+    disk.add_file(&at(r"C:\work\sub\b.jpg"), "");
+    let (mut f, windows) = Windows::fixture(cx, r"C:\work", disk);
+    let open = |f: &mut Fixture, file: &str| {
+        let (tab, file) = (f.tab.clone(), at(file));
+        f.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.open_file(file, OpenAs::Default, window, cx)
+            });
+        });
+        f.settle();
+        windows.opened.lock().pop().expect("it was opened").1
+    };
+    assert_eq!(open(&mut f, r"C:\work\a.jpg"), Some(Sort::default()));
+    let newest = Sort::new(SortBy::Modified);
+    let tab = f.tab.clone();
+    f.cx.update(|_, cx| {
+        tab.update(cx, |tab, cx| {
+            let mut view = tab.view();
+            view.sort = newest;
+            tab.set_view(view, cx);
+        });
+    });
+    f.settle();
+    assert_eq!(open(&mut f, r"C:\work\a.jpg"), Some(newest));
+    let elsewhere = open(&mut f, r"C:\work\sub\b.jpg");
+    assert_eq!(elsewhere, None, "not in this list");
 }

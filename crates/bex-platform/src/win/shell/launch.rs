@@ -6,13 +6,14 @@
 use std::sync::Arc;
 
 use bex_core::{
+    dir::Sort,
     error::{Error, ErrorKind, Reason, Result},
     location::Location,
     path::LocalPath,
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_NO_ASSOCIATION, HWND, S_FALSE},
+        Foundation::{ERROR_CANCELLED, ERROR_NO_ASSOCIATION, HINSTANCE, HWND, S_FALSE},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
             GetFileAttributesW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
@@ -20,7 +21,7 @@ use windows::{
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDataObject, IPersistFile,
-                STGM_READ,
+                IServiceProvider, STGM_READ,
             },
             Environment::ExpandEnvironmentStringsW,
         },
@@ -32,11 +33,13 @@ use windows::{
 use super::{
     super::{disk, error, pcwstr, programs::why_not, text},
     items::{Group, ItemId, about, shell_name, window, window_or_none},
+    neighbours,
 };
 use crate::{App, IconOf, OpenAs, Owner};
 
 /// Opens a file. Returns when the program has started, or when the person has answered whatever Windows asked.
-pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
+/// `sort` is the order of the list that the file is in, if it is in the one of its folder.
+pub fn open(owner: Owner, path: &LocalPath, how: OpenAs, sort: Option<Sort>) -> Result<()> {
     // The program would start and say that a permission is missing.
     let there = disk::open(path, FILE_READ_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT);
     if let Err(e) = there
@@ -45,20 +48,78 @@ pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
         return Err(e.at(&Location::Local(path.clone())));
     }
     let result = match how {
-        OpenAs::Default => match execute(owner, path, PCWSTR::null()) {
+        OpenAs::Default => match open_default(owner, path, sort) {
             // Explorer asks for a program then, and so do we.
             Err(e) if e.code() == ERROR_NO_ASSOCIATION.to_hresult() => choose(owner, path),
             result => result,
         },
         OpenAs::Administrator => execute(owner, path, w!("runas")),
         OpenAs::Choose => choose(owner, path),
-        OpenAs::With(app) => return open_with(path, &app),
+        OpenAs::With(app) => return open_with(owner, path, &app, sort),
     };
     let at = Location::Local(path.clone());
     result.map_err(|e| why_not(e).at(&at))
 }
 
+fn open_default(owner: Owner, path: &LocalPath, sort: Option<Sort>) -> windows::core::Result<()> {
+    let class = sort.and_then(|_| association(&dotted(&extension(path)), ASSOCSTR_PROGID));
+    if let Some(class) = class
+        && let Some(result) = open_among(owner, path, &class, None, sort)
+    {
+        return result;
+    }
+    execute(owner, path, PCWSTR::null())
+}
+
+/// Opens a picture together with the ones around it. `None` if nothing was opened, and it has to be opened by itself:
+/// when this is of no use for the program, and whenever something about it fails.
+fn open_among(
+    owner: Owner,
+    path: &LocalPath,
+    class: &str,
+    with: Option<&[u16]>,
+    sort: Option<Sort>,
+) -> Option<windows::core::Result<()>> {
+    let (sort, folder) = (sort?, path.parent()?);
+    if !neighbours::helps(&dotted(&extension(path)), class) {
+        return None;
+    }
+    let site = neighbours::site(&folder, sort)
+        .inspect_err(|e| log::warn!("can't say what a picture is opened among: {e}"))
+        .ok()?;
+    let among = Among {
+        site: &site,
+        class: with,
+    };
+    match execute_with(owner, path, PCWSTR::null(), Some(among)) {
+        Err(e)
+            if ![ERROR_CANCELLED, ERROR_NO_ASSOCIATION]
+                .iter()
+                .any(|known| e.code() == known.to_hresult()) =>
+        {
+            log::warn!("can't open a picture among others: {e}");
+            None
+        }
+        result => Some(result),
+    }
+}
+
+/// What the program may ask about, and the class of file whose program it is, if that is not the default one.
+struct Among<'a> {
+    site: &'a IServiceProvider,
+    class: Option<&'a [u16]>,
+}
+
 fn execute(owner: Owner, path: &LocalPath, verb: PCWSTR) -> windows::core::Result<()> {
+    execute_with(owner, path, verb, None)
+}
+
+fn execute_with(
+    owner: Owner,
+    path: &LocalPath,
+    verb: PCWSTR,
+    among: Option<Among>,
+) -> windows::core::Result<()> {
     let name = shell_name(path).unwrap_or_else(|_| path.to_shell()); // maybe the program can do it
     // The folder of the file, as when it is opened from Explorer. Programs from the last century rely on it.
     let folder = path.parent().and_then(|folder| shell_name(&folder).ok());
@@ -73,7 +134,15 @@ fn execute(owner: Owner, path: &LocalPath, verb: PCWSTR) -> windows::core::Resul
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: all texts end with a zero and outlive the call.
+    if let Some(among) = &among {
+        info.fMask |= SEE_MASK_FLAG_HINST_IS_SITE;
+        info.hInstApp = HINSTANCE(among.site.as_raw());
+        if let Some(class) = among.class {
+            info.fMask |= SEE_MASK_CLASSNAME;
+            info.lpClass = pcwstr(class);
+        }
+    }
+    // SAFETY: all texts end with a zero and outlive the call, and so does the site.
     unsafe { ShellExecuteExW(&mut info) }
 }
 
@@ -89,17 +158,39 @@ fn choose(owner: Owner, path: &LocalPath) -> windows::core::Result<()> {
     unsafe { SHOpenWithDialog(window_or_none(owner), &about) }
 }
 
-fn open_with(path: &LocalPath, app: &App) -> Result<()> {
-    let extension = path.file_name().map_or(String::new(), |n| {
+fn extension(path: &LocalPath) -> String {
+    path.file_name().map_or(String::new(), |n| {
         String::from_utf8_lossy(n.extension()).into()
-    });
-    let handler = handlers(&extension)?
+    })
+}
+
+fn open_with(owner: Owner, path: &LocalPath, app: &App, sort: Option<Sort>) -> Result<()> {
+    let handler = handlers(&extension(path))?
         .into_iter()
         .find(|(known, _)| known.id == app.id)
         .ok_or_else(|| Error::other(format!("{} is not installed any more", app.name)))?;
+    if sort.is_some()
+        && let Some(class) = class_of(&handler.1)
+        && let name = class.encode_utf16().chain([0]).collect::<Vec<u16>>()
+        && let Some(result) = open_among(owner, path, &class, Some(&name), sort)
+    {
+        return result.map_err(|e| why_not(e).at(&Location::Local(path.clone())));
+    }
     let object: IDataObject = Group::of(std::slice::from_ref(path))?.object(HWND::default())?;
     // SAFETY: both objects belong to this thread.
     unsafe { handler.1.Invoke(&object) }.map_err(about(path))
+}
+
+/// The class of file that belongs to a program for a type: `AppX...` for a packaged app.
+fn class_of(handler: &IAssocHandler) -> Option<String> {
+    let handler: IObjectWithProgID = handler.cast().ok()?;
+    // SAFETY: the text is ours. It is read once and then freed.
+    unsafe {
+        let text = handler.GetProgID().ok()?;
+        let own = String::from_utf16_lossy(text.as_wide());
+        CoTaskMemFree(Some(text.0.cast()));
+        Some(own)
+    }
 }
 
 /// The programs recommended for a type. The one that a double click starts comes first.

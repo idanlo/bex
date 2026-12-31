@@ -126,6 +126,9 @@ be moved.
 "Recycle Bin", above Pinned, opens Windows' Recycle Bin in File Explorer. Files that you drop on it are deleted as with
 the Delete key, and "Empty Recycle Bin" is in its menu.
 
+Open a picture, and the arrows in Windows' Photos go on to the next and the previous one of the folder, in the order in
+which Bex shows them.
+
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
 knows as recent. Bex only reads File Explorer's lists.
@@ -525,6 +528,9 @@ These are only in the way:
 - **Win+E on the newest Windows 11.** From build 26200 on (25H2 and the 26H2 previews) Windows opens File Explorer for
   Win+E whatever "Open Bex with Win+E" says; other file managers report the same. The switch still shows on. On
   Windows 10 and on Windows 11 24H2 it works.
+- **The arrows in Photos** also go to pictures that a search in "This folder only" leaves out, and don't follow groups. A picture that you open
+  from search results, an archive, S3 or the rows of a folder in the preview pane is shown alone. Tried with the Photos
+  of Windows 11, not with the older one of Windows 10.
 - **Rows of a folder in the preview pane** take one selection at a time, files can't be dropped onto them, and Space
   does not open Quick Look for them.
 - **Tabs that open or close very quickly on a full tab strip** can shift sideways by a few pixels for a moment.

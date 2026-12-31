@@ -220,6 +220,15 @@ Three separate things: the **selection** (any number of items), the **focus** (o
 | Shift+wheel | List | Scrolls sideways |
 | Wheel | List | Three rows per notch, or the Windows setting |
 
+**Opening a picture.** When the program for a picture is an app that shows the files around it, as Windows' Photos does, it gets the folder too, so that its arrows go on to the next picture as from File Explorer.
+
+- The same with Enter, a double-click, "Open" in the menu, in the preview pane and in Quick Look, and with "Open with" when such an app is chosen there.
+- Next and previous follow the list: by name, date modified, date created, size or type, in both directions, and by name where these are equal.
+- What does not match the list: groups are passed by, and with a search in "This folder only" the pictures that it leaves out are there too. Hidden files are passed by while Windows hides them.
+- A picture opens alone, as every other file does, from search results, from an archive or S3, and from the rows of a folder shown in the preview pane, because these are not the list of its folder.
+- Everything else opens by itself: other types, videos (Windows' Media Player asks for no neighbours, from File Explorer either), and pictures whose program is not a packaged app, which looks into the folder itself if it wants to.
+- If Windows refuses to open a picture with its folder, it is opened alone at once, without a message.
+
 **Slow second click.** Rename starts when all of these hold: the item was already the only selected item, the list already had focus, the click is on the name's text, the pointer moved less than the system drag distance, and the double-click time
 passed without another click or key.
 

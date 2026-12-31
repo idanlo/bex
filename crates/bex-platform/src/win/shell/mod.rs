@@ -23,6 +23,7 @@ mod icons;
 mod items;
 mod launch;
 mod menu;
+mod neighbours;
 mod quick_access;
 mod reach;
 mod templates;
@@ -36,6 +37,7 @@ use std::{
 };
 
 use bex_core::{
+    dir::Sort,
     error::{ErrorKind, Result},
     path::LocalPath,
 };
@@ -331,7 +333,18 @@ impl Shell for WindowsShell {
     }
 
     fn open(&self, owner: Owner, path: LocalPath, how: OpenAs, reply: Reply<()>) {
-        act(reply, move || launch::open(owner, &path, how));
+        act(reply, move || launch::open(owner, &path, how, None));
+    }
+
+    fn open_in_list(
+        &self,
+        owner: Owner,
+        path: LocalPath,
+        how: OpenAs,
+        sort: Sort,
+        reply: Reply<()>,
+    ) {
+        act(reply, move || launch::open(owner, &path, how, Some(sort)));
     }
 
     fn shortcut_target(&self, shortcut: LocalPath, reply: Reply<LocalPath>) {

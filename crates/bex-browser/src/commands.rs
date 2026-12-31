@@ -681,6 +681,7 @@ impl FilesTab {
             state.file_opened(&file, bex_core::entry::Time::now());
         });
         let owner = owner_of(window);
+        let sort = self.order_around(&file);
         let shell = services.platform.shell.clone();
         let (reply, opened) = futures::channel::oneshot::channel();
         let is_shortcut = how == OpenAs::Default
@@ -690,7 +691,10 @@ impl FilesTab {
         let backends = services.backends.clone();
         let open = {
             let (shell, path) = (shell.clone(), path.clone());
-            move |reply: bex_platform::Reply<()>| shell.open(owner, path, how, reply)
+            move |reply: bex_platform::Reply<()>| match sort {
+                Some(sort) => shell.open_in_list(owner, path, how, sort, reply),
+                None => shell.open(owner, path, how, reply),
+            }
         };
         let target = is_shortcut.then(|| {
             let (reply, target) = futures::channel::oneshot::channel();
@@ -738,6 +742,15 @@ impl FilesTab {
             }
         })
         .detach();
+    }
+
+    /// The order of the list a file is in, if that is the list of its folder: a viewer's arrows then go the same way.
+    /// Results of a search are from many folders, and a copy out of an archive or S3 is alone in its own.
+    fn order_around(&self, file: &Location) -> Option<bex_core::dir::Sort> {
+        let listing = self.listing.as_ref()?;
+        let shown =
+            self.results.is_none() && file.parent().is_some_and(|f| f == *listing.location());
+        shown.then(|| listing.snapshot.view().sort)
     }
 
     pub(crate) fn could_not_open(
