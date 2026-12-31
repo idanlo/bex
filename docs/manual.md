@@ -172,9 +172,15 @@ three seconds after you last looked through the preview. Until then it can keep 
 
 A copy that takes longer than two seconds shows its progress, speed and time left, and you can pause or cancel it. If
 names clash, Bex first copies everything that does not clash, then asks once about the rest: replace, skip, or keep
-both. If a file is open in another program, Bex says so, with the program's name where Windows gives it, and "Try again"
-works once the file is closed there. The other files go on. Copy and paste, and drag
+both. The other files go on. Copy and paste, and drag
 and drop, work between Bex and File Explorer in both directions.
+
+**A file is open in another program.** When you delete, move, rename or replace it, Bex says which program that is. "Close
+PowerPoint" asks that program to close, like a click on its X, and Bex then goes on by itself. If you have not saved your
+work, the program asks you first; if you press Cancel there, nothing happens to the file. All windows of that program
+close, not only the one with the file. Bex never ends a program by force. There is no such button for a program without a
+window, for a part of Windows, or for one that runs as administrator; close that one yourself and press "Try again". What
+somebody has open on another PC is only "another program".
 
 **Paste a screenshot as a file.** With a picture or text on the clipboard instead of files, Ctrl+V in a folder makes a
 file of it: `Pasted picture.png` or `Pasted text.txt`, selected, with its name ready to type over. Ctrl+Z takes it away

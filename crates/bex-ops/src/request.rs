@@ -8,7 +8,7 @@ use bex_core::{
     location::Location,
     name::Name,
 };
-use bex_platform::{Owner, Secret};
+use bex_platform::{Owner, Program, Secret};
 use serde::{Deserialize, Serialize};
 
 /// An item to work on.
@@ -439,8 +439,10 @@ pub struct Problem {
     pub to: Option<Location>,
     /// What the system said.
     pub error: Error,
-    /// The programs that have the file open. Can be empty.
-    pub used_by: Vec<String>,
+    /// The programs that have it open, or something in it. Can be empty.
+    pub used_by: Vec<Program>,
+    /// They were asked to close, and Bex waits for them: see [`Job::close_programs`](crate::Job::close_programs).
+    pub closing: bool,
     /// Bytes the job still has to copy.
     pub needs: u64,
     /// Whether asking for an administrator can help.
@@ -455,6 +457,35 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// The names in [`used_by`](Self::used_by), each once.
+    pub fn programs(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for program in &self.used_by {
+            if !names.contains(&&*program.name) {
+                names.push(&program.name);
+            }
+        }
+        names
+    }
+
+    /// The same in a sentence: "Word", "Word and Excel", "Word, Excel and Acrobat", "Word, Excel and 2 more".
+    pub fn programs_text(&self) -> Option<String> {
+        Some(match self.programs().as_slice() {
+            [] => return None,
+            [one] => (*one).to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, third] => format!("{first}, {second} and {third}"),
+            [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
+        })
+    }
+
+    /// Whether everything that has it open can be asked to close. If one of them can't, closing the others doesn't help.
+    pub fn can_close(&self) -> bool {
+        self.kind == ProblemKind::InUse
+            && !self.used_by.is_empty()
+            && self.used_by.iter().all(|program| program.can_close)
+    }
+
     pub(crate) fn new(kind: ProblemKind, at: Location, error: Error) -> Self {
         Self {
             kind,
@@ -462,6 +493,7 @@ impl Problem {
             to: None,
             error,
             used_by: Vec::new(),
+            closing: false,
             needs: 0,
             can_elevate: false,
             on_server: false,

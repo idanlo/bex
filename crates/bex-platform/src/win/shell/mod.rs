@@ -375,8 +375,8 @@ impl Shell for WindowsShell {
             let mut programs = Vec::new();
             for file in &files {
                 for program in crate::FastOps::used_by(&super::file_ops::WindowsFileOps, file) {
-                    if !programs.contains(&program) {
-                        programs.push(program);
+                    if !programs.contains(&program.name) {
+                        programs.push(program.name);
                     }
                 }
             }

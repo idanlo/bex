@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     fmt,
     sync::{Arc, Weak},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -13,7 +14,7 @@ use bex_core::{
     location::Location,
     name::Name,
 };
-use bex_platform::Owner;
+use bex_platform::{Owner, Program};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::{
@@ -379,6 +380,74 @@ impl Job {
         self.answer_all(state, Answer::TryAgain, |ask| {
             matches!(ask, Ask::Problem(_))
         });
+    }
+
+    /// Asks the programs that hold the item of a question to close, and waits for them on a thread of its own. When they
+    /// have let go, that question and all others about the same programs are answered with `TryAgain`. When they haven't
+    /// after a while, the questions are as before. Meanwhile [`Problem::closing`](crate::Problem::closing) is set, and any
+    /// answer still counts.
+    pub fn close_programs(&self, id: QuestionId) {
+        let mut asked: Vec<Program> = Vec::new();
+        let mut waiting = Vec::new();
+        {
+            let mut state = self.0.state.lock();
+            let problems = || {
+                state.questions.iter().filter_map(|open| match &open.ask {
+                    Ask::Problem(problem) if problem.can_close() && !problem.closing => {
+                        Some((open.id, problem))
+                    }
+                    _ => None,
+                })
+            };
+            let Some((_, chosen)) = problems().find(|(open, _)| *open == id.0) else {
+                return;
+            };
+            let programs: Vec<u32> = chosen.used_by.iter().map(|program| program.id).collect();
+            for (open, problem) in problems() {
+                if problem.used_by.iter().all(|p| programs.contains(&p.id)) {
+                    asked.extend(problem.used_by.iter().cloned());
+                    waiting.push(open);
+                }
+            }
+            state.set_closing(&waiting, true);
+        }
+        self.0.changed();
+        let (job, questions) = (self.clone(), waiting.clone());
+        let wait = move || {
+            let fast = &job.0.tools.fast;
+            let is_open = || {
+                let state = job.0.state.lock();
+                let waits = |open: &Open| questions.contains(&open.id);
+                !state.is_over() && state.questions.iter().any(waits)
+            };
+            let closed = fast.close_programs(&asked, &is_open);
+            let mut free = Vec::new();
+            for question in job.questions() {
+                let Ask::Problem(problem) = &question.ask else {
+                    continue;
+                };
+                if !questions.contains(&question.id.0) {
+                    continue;
+                }
+                // One of several can have closed.
+                if closed || !problem.used_by.iter().any(|p| fast.still_uses(p)) {
+                    free.push((question.id, Answer::TryAgain));
+                    continue;
+                }
+                // It can have closed its window and gone on without one. Then there is nothing left to ask.
+                let holders = job.0.holders(problem);
+                job.0.state.lock().set_holders(question.id.0, holders);
+            }
+            job.answer_many(free);
+            job.0.state.lock().set_closing(&questions, false);
+            job.0.changed();
+        };
+        let started = thread::Builder::new().name("bex-close".into()).spawn(wait);
+        if let Err(e) = started {
+            log::error!("can't start a thread to wait for a program: {e}");
+            self.0.state.lock().set_closing(&waiting, false);
+            self.0.changed();
+        }
     }
 
     fn answer_all(

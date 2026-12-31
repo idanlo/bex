@@ -15,7 +15,7 @@ use bex_core::{
     location::{Location, Scheme},
     name::Name,
 };
-use bex_platform::{AdminTask, FastOps, Recycled, ZoneMark, partial_name};
+use bex_platform::{AdminTask, FastOps, Program, Recycled, ZoneMark, partial_name};
 use parking_lot::Mutex;
 
 use crate::{
@@ -1832,15 +1832,8 @@ impl Inner {
             }
             problem
         };
-        if problem.kind == ProblemKind::InUse
-            && let Some(path) = problem.at.local()
-        {
-            problem.used_by = self.fast().used_by(path);
-            if problem.used_by.is_empty()
-                && let Some(to) = problem.to.as_ref().and_then(Location::local)
-            {
-                problem.used_by = self.fast().used_by(to);
-            }
+        if problem.kind == ProblemKind::InUse {
+            problem.used_by = self.holders(&problem);
         }
         let read = self.ctl.stats.read();
         problem.needs = read.bytes_total.saturating_sub(read.bytes_done);
@@ -1882,6 +1875,17 @@ impl Inner {
             drop(state);
         }
         self.changed();
+    }
+
+    /// Who has open what a problem is about, or what is in its place where it was to go.
+    pub fn holders(&self, problem: &Problem) -> Vec<Program> {
+        let sides = [Some(&problem.at), problem.to.as_ref()].into_iter();
+        sides
+            .flatten()
+            .filter_map(Location::local)
+            .map(|path| self.fast().used_by(path))
+            .find(|programs| !programs.is_empty())
+            .unwrap_or_default()
     }
 
     fn tried(&self, mut work: Work) -> Work {

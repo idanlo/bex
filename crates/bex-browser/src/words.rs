@@ -255,10 +255,11 @@ pub(crate) fn problem(about: &About, problem: &Problem) -> String {
         ProblemKind::WholeDrive => format!(
             "{name} is a whole drive or shared folder. Bex never deletes, moves or renames one."
         ),
-        ProblemKind::InUse => match problem.used_by.first() {
-            Some(program) => format!("{name} is open in {program}. Close it and try again."),
-            None => format!("{name} is open in another program. Close it and try again."),
-        },
+        ProblemKind::InUse => {
+            let program = problem.programs_text();
+            let program = program.as_deref().unwrap_or("another program");
+            format!("{name} is open in {program}. Close it and try again.")
+        }
         ProblemKind::BeingDeleted => {
             let what = quoted(problem.error.location().unwrap_or(&problem.at));
             format!("{what} is being deleted and can't be used any more.")

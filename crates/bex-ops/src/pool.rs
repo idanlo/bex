@@ -19,7 +19,7 @@ use bex_core::{
     job::{Cancel, JobCtl, Progress},
     location::{Location, Scheme},
 };
-use bex_platform::Owner;
+use bex_platform::{Owner, Program};
 
 use crate::{
     engine::RunExternal,
@@ -471,6 +471,23 @@ impl State {
         let mut servers = self.servers.iter();
         let silent = servers.find(|(_, backend)| backend.is_out_of_reach())?;
         Some(silent.0.clone())
+    }
+
+    pub fn set_closing(&mut self, questions: &[u64], closing: bool) {
+        for open in &mut self.questions {
+            if let Ask::Problem(problem) = &mut open.ask
+                && questions.contains(&open.id)
+            {
+                problem.closing = closing;
+            }
+        }
+    }
+
+    pub fn set_holders(&mut self, question: u64, holders: Vec<Program>) {
+        let open = self.questions.iter_mut().find(|open| open.id == question);
+        if let Some(Ask::Problem(problem)) = open.map(|open| &mut open.ask) {
+            problem.used_by = holders;
+        }
     }
 
     pub fn ask(&mut self, ask: Ask, work: Work, stops: bool) {

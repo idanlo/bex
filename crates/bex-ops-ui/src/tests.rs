@@ -17,6 +17,7 @@ use crate::{demo, model, model::SKEW};
 
 #[cfg(unix)] // a folder that refuses is made with Unix permissions
 mod administrator;
+mod in_use;
 
 struct Fixture {
     cx: VisualTestContext,
