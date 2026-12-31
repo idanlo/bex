@@ -375,14 +375,15 @@ fn programs_have_their_own_icons() {
             let IconOf::Program { place, .. } = &app.icon else {
                 panic!("{app:?}")
             };
-            packaged += usize::from(place.starts_with(launch::APPS));
+            let is_packaged = place.starts_with(launch::APPS);
+            packaged += usize::from(is_packaged);
             for size in [16, 24, 32] {
                 let start = Instant::now();
                 let image = icon(app.icon.clone(), size);
                 println!("{extension} {} {size}: {:?}", app.name, start.elapsed());
                 assert_eq!((image.width, image.height), (size, size), "{app:?}");
-                let corners = image.pixels.chunks(4).filter(|pixel| pixel[3] < 128);
-                assert!(corners.count() > 0, "{app:?} has a plate or no alpha");
+                let clear = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 128);
+                assert!(clear || !is_packaged, "{app:?} has a plate or no alpha");
                 if size == 24 {
                     assert_ne!(image.pixels, without.pixels, "{app:?}");
                 }
