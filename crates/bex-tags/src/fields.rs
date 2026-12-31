@@ -169,6 +169,10 @@ pub fn write(frames: &mut Vec<Frame>, new: &Tags) -> Result<()> {
             return Err(refuse("ID3v2.3 has room for a year of four digits"));
         }
         set(b"TYER", Some(new));
+        // The day and the minute of the old year. Other programs would show them with the new one, as a date that nobody
+        // has ever said.
+        set(b"TDAT", None);
+        set(b"TIME", None);
     }
     if old.comment != new.comment {
         let is_plain =

@@ -28,7 +28,12 @@ impl Encoding {
         match self {
             Self::Latin1 | Self::Utf8 => split_at_zero(data),
             Self::Utf16 | Self::Utf16Be => {
-                match data.chunks_exact(2).position(|unit| unit == [0, 0]) {
+                match data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .position(|unit| *unit == [0, 0])
+                {
                     Some(at) => (&data[..at * 2], &data[at * 2 + 2..]),
                     None => (data, &[]),
                 }
@@ -47,9 +52,9 @@ impl Encoding {
                     [0xFF, 0xFE, ..] => false,
                     _ => self == Self::Utf16Be,
                 };
-                let units = data.chunks_exact(2).map(|unit| match is_big {
-                    true => u16::from_be_bytes([unit[0], unit[1]]),
-                    false => u16::from_le_bytes([unit[0], unit[1]]),
+                let units = data.as_chunks().0.iter().map(|unit| match is_big {
+                    true => u16::from_be_bytes(*unit),
+                    false => u16::from_le_bytes(*unit),
                 });
                 // The mark is in front of every value, also of those in the middle.
                 char::decode_utf16(units)

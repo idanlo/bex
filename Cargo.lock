@@ -748,7 +748,6 @@ dependencies = [
  "bex-core",
  "bex-platform",
  "flate2",
- "log",
  "proptest",
  "tempfile",
 ]

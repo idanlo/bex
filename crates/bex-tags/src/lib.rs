@@ -6,14 +6,15 @@
 //! # What is written
 //!
 //! ID3v2.3 without unsynchronisation, extended header, compression or footer. Text is one byte a letter where all of it
-//! is ASCII, else UTF-16 with a byte order mark. Accented letters would fit in Latin-1 too, but Windows and others read
-//! that as the PC's own code page, so "é" would be a Hebrew letter in Israel.
+//! is ASCII, else UTF-16 with a byte order mark. Accented letters would fit in Latin-1 too, but some programs
+//! read that as the PC's own code page, where "é" is a Hebrew letter in Israel.
 //!
 //! # What happens to everything else in a tag
 //!
 //! | The file was | What | Becomes |
 //! | --- | --- | --- |
 //! | 2.3 | every frame that isn't edited, also unknown, compressed and encrypted ones | the same bytes, in the same order |
+//! | any | `TDAT` and `TIME`, when the year is changed | gone: they are the day and the minute of the old year |
 //! | 2.3 | unsynchronisation, extended header | gone: the frames are written plainly |
 //! | 2.2 | the frames of the standard, and those iTunes adds | the same frame under its name in 2.3 |
 //! | 2.2 | `CRM` (encrypted), `LNK` (names frames of 2.2), names nobody knows | dropped |
@@ -41,7 +42,7 @@
 //! # Pictures
 //!
 //! They are kept as they are. A tag is read whole whenever a program shows the title, so 300 to 500 KB (about 1000 by
-//! 1000 pixels) is plenty, and above 2 MB a warning is in order. More than 16 MB is refused: other programs give up there.
+//! 1000 pixels) is plenty, and above 2 MB a warning is in order. More than 16 MB is refused.
 
 #![warn(missing_docs)]
 

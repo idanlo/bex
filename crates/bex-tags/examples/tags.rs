@@ -64,7 +64,10 @@ fn run(args: &[String]) -> Result<()> {
             let first = times.first().copied();
             times.sort();
             let middle = times.get(times.len() / 2).copied();
-            println!("first {first:?}, middle {middle:?}, slowest {:?}", times.last());
+            println!(
+                "first {first:?}, middle {middle:?}, slowest {:?}",
+                times.last()
+            );
         }
         _ => return Err(Error::other("show, set or time, see the top of tags.rs")),
     }

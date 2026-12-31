@@ -320,7 +320,7 @@ fn what_is_not_edited_keeps_its_bytes() {
         f3(b"TIT2", b"\0Title"),
         f3(b"TXXX", b"\0replaygain_track_gain\0-3 dB"),
         f3(b"PRIV", b"owner\0\xFF\xFF\0"),
-        f3(b"UFID", b"http://x\0123"),
+        f3(b"UFID", b"http://x\x00123"),
         f3(b"TCON", b"\0(17)(18)more"),
         frame(b"TALB", [0, 0x80], &packed, plain_size),
         frame(b"TPE1", [0x60, 0x60], b"\x01\x02secret", plain_size),
@@ -447,6 +447,11 @@ fn the_newer_version_becomes_the_older_one() {
         ([0x80, 0x20], &b"\x09o\0d"[..])
     );
     assert_eq!(mp3.frames().len(), 14, "nothing else is there");
+
+    // The day belongs to the old year, and would make a date of the new one that nobody has said.
+    mp3.change(|tags| tags.year = some("1990")).unwrap();
+    is(b"TYER", b"\x001990");
+    assert!(mp3.frame(b"TDAT").is_empty() && mp3.frame(b"TIME").is_empty());
 }
 
 #[cfg(unix)]

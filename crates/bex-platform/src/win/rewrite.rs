@@ -152,9 +152,8 @@ impl Rewrite {
         }
         let file = self.file()?;
         file.sync_all()?;
-        // After the last byte, or Windows would mark it as changed once more. Zero leaves a date as it is.
+        // After the last byte, or Windows would mark it as changed once more. Zero leaves the dates as they are.
         let about = FILE_BASIC_INFO {
-            CreationTime: self.created as i64,
             FileAttributes: match self.attributes {
                 0 => FILE_ATTRIBUTE_NORMAL.0,
                 attributes => attributes,
@@ -163,6 +162,17 @@ impl Rewrite {
         };
         set_raw(handle(file), FileBasicInfo, &about)
     }
+}
+
+/// Only when the file has its name: until then [`crate::unfinished`] knows a file that was left behind by when it was
+/// made.
+fn set_created(file: &LocalPath, created: u64) -> Result<()> {
+    let file = open(file, FILE_WRITE_ATTRIBUTES.0, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    let about = FILE_BASIC_INFO {
+        CreationTime: created as i64,
+        ..Default::default()
+    };
+    set_raw(HANDLE(file.as_raw_handle()), FileBasicInfo, &about)
 }
 
 fn closed() -> io::Error {
@@ -198,6 +208,9 @@ impl Sink for Rewrite {
         give_name(file, &self.partial, &self.to, true)?;
         self.note = None;
         self.partial = self.to.clone(); // nothing left to clean up
+        if let Err(e) = set_created(&self.to, self.created) {
+            log::warn!("a file that was written anew has a new date of creation: {e}"); // the content is there
+        }
         Ok(())
     }
 }
@@ -267,10 +280,8 @@ fn carry_over(descriptor: Vec<u32>, file: &File) -> Result<()> {
     }
     let mut bytes: Vec<u8> = descriptor.iter().flat_map(|n| n.to_le_bytes()).collect();
     keep_inherited(&mut bytes);
-    let mut descriptor: Vec<u32> = bytes
-        .chunks_exact(4)
-        .map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]]))
-        .collect();
+    let (numbers, _) = bytes.as_chunks();
+    let mut descriptor: Vec<u32> = numbers.iter().map(|n| u32::from_le_bytes(*n)).collect();
     // SAFETY: the handle is open. The descriptor is the one that Windows gave for the old file, whole and in one piece,
     // with one bit of its flags set, and `parsed` has found its list to be inside of it.
     let set = unsafe {
@@ -567,11 +578,10 @@ mod tests {
         let t = Temp::new();
         let file = t.at("secret");
         fs::write(file.to_path_buf(), "old").unwrap();
-        let done = Command::new("cipher")
-            .arg("/e")
-            .arg("/a")
-            .arg(file.to_path_buf())
-            .output();
+        // It doesn't know the long form of a path.
+        let mut cipher = Command::new("cipher");
+        cipher.args(["/e", "/a", "secret"]);
+        let done = cipher.current_dir(t.0.path()).output();
         let is_encrypted = || {
             let about = fs::metadata(file.to_path_buf()).unwrap();
             about.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0
