@@ -138,6 +138,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `half_a_million_files` in `bex-browser`'s `tests.rs` gave up waiting ("never happens: all are there", after 11.7 s
   where it takes 6) once the same evening in `tools/check`, with two Windows builds beside it and a load of 15; passed
   three times alone under a load of 12, and with the whole workspace right after.
+  `hidden_ones_count_while_somebody_keeps_them` in `tests/pins.rs` failed once on 31 Dec 2026 (line 406: 0 hidden pins instead of 2)
+  under a load of about 10, and in none of some 20 runs of the crate after it. Not looked into.
 
 - **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
   switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
