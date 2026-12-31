@@ -599,6 +599,11 @@ fn a_file_is_opened_with_the_order_of_its_list(cx: &mut TestAppContext) {
             tab.set_view(view, cx);
         });
     });
+    // Another thread sorts. Until it has, the list is in the order before, and that is the one a viewer is told.
+    f.until("it is sorted", |tab| {
+        let listing = tab.listing.as_ref().expect("a folder");
+        listing.snapshot.view().sort == newest && listing.is_finished()
+    });
     f.settle();
     assert_eq!(open(&mut f, r"C:\work\a.jpg"), Some(newest));
     let elsewhere = open(&mut f, r"C:\work\sub\b.jpg");
