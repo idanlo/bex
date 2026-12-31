@@ -21,6 +21,7 @@ pub mod places;
 pub mod process;
 pub mod programs;
 pub mod registry;
+pub mod rewrite;
 pub mod secrets;
 pub mod shell;
 pub mod show_in_folder;

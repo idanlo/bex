@@ -60,6 +60,7 @@ mod programs;
 mod recycle_bin;
 #[cfg(any(windows, test))]
 mod refusal;
+mod rewrite;
 mod secrets;
 #[cfg(any(windows, test))]
 mod settled;
@@ -88,6 +89,7 @@ pub use pins::{OutsidePin, OutsidePins, OutsideRecents, PinGroup, PinSource, Pin
 pub use places::{Drive, DriveKind, KnownFolder, Places, VolumeInfo, VolumeProbe};
 pub use programs::{find_program, start_program};
 pub use recycle_bin::{Recyclable, RecycleBin, Recycled};
+pub use rewrite::rewrite;
 pub use secrets::{Secret, Secrets};
 pub use shell::{
     App, ChosenFolder, FolderQuestion, MenuChoice, MenuItem, MenuTarget, NewContent, NewItem,

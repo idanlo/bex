@@ -262,7 +262,7 @@ impl Source {
 /// been copied to where they are.
 static LEFT_BEHIND: Mutex<Vec<(LocalPath, Note)>> = Mutex::new(Vec::new());
 
-fn drop_partial(partial: &LocalPath, note: Note) {
+pub(super) fn drop_partial(partial: &LocalPath, note: Note) {
     if let Err(e) = delete(partial, true)
         && !is_gone(&e)
     {
@@ -405,7 +405,12 @@ fn copy(
 /// The last step, with the file still open and just spared: these are two calls right after each other. By path, Windows
 /// opens the file once more in between and asks what it is, which is long enough to be ended in the middle: that left
 /// four files for each time Bex was killed while it replaced small ones.
-fn give_name(file: OwnedHandle, partial: &LocalPath, to: &LocalPath, replace: bool) -> Result<()> {
+pub(super) fn give_name(
+    file: OwnedHandle,
+    partial: &LocalPath,
+    to: &LocalPath,
+    replace: bool,
+) -> Result<()> {
     let handle = HANDLE(file.as_raw_handle());
     let has_its_name = take_name(handle, to, replace);
     if has_its_name.is_err() {
@@ -419,15 +424,15 @@ fn give_name(file: OwnedHandle, partial: &LocalPath, to: &LocalPath, replace: bo
     }
 }
 
-struct Volume {
+pub(super) struct Volume {
     /// `FILE_NAMED_STREAMS` and others.
-    flags: u32,
+    pub(super) flags: u32,
     /// `NTFS`, `FAT32`, `exFAT`.
     system: String,
 }
 
 /// The volume that something is on.
-fn volume(path: &LocalPath) -> Result<Volume> {
+pub(super) fn volume(path: &LocalPath) -> Result<Volume> {
     let path = path.to_win32();
     let (mut mount, mut system, mut flags) = ([0u16; 512], [0u16; 32], 0);
     // SAFETY: the texts end with a zero, and Windows is told the size of the buffers.
@@ -994,7 +999,7 @@ fn may_create_in(path: &LocalPath) -> bool {
 }
 
 /// Fails with the reason why a file can't be replaced: open somewhere, read-only, a folder, no permission.
-fn can_replace(path: &LocalPath) -> Result<()> {
+pub(super) fn can_replace(path: &LocalPath) -> Result<()> {
     let file = match open(
         path,
         DELETE.0 | FILE_READ_ATTRIBUTES.0,
@@ -1020,7 +1025,7 @@ fn set<T>(file: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Res
     set_raw(HANDLE(file.as_raw_handle()), class, info)
 }
 
-fn set_raw<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Result<()> {
+pub(super) fn set_raw<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Result<()> {
     // SAFETY: Windows only reads, and is told how much there is. A wrong structure would give an error or a wrong
     // setting, but touches no other memory. A handle that is closed is refused.
     unsafe {

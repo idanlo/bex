@@ -2,16 +2,68 @@
 //!
 //! [`read`] takes ID3v2.2, 2.3 and 2.4, and ID3v1 where there is nothing better. [`write`] always writes ID3v2.3.
 //! Both block, so call them on a worker thread.
+//!
+//! # What is written
+//!
+//! ID3v2.3 without unsynchronisation, extended header, compression or footer. Text is one byte a letter where all of it
+//! is ASCII, else UTF-16 with a byte order mark. Accented letters would fit in Latin-1 too, but Windows and others read
+//! that as the PC's own code page, so "é" would be a Hebrew letter in Israel.
+//!
+//! # What happens to everything else in a tag
+//!
+//! | The file was | What | Becomes |
+//! | --- | --- | --- |
+//! | 2.3 | every frame that isn't edited, also unknown, compressed and encrypted ones | the same bytes, in the same order |
+//! | 2.3 | unsynchronisation, extended header | gone: the frames are written plainly |
+//! | 2.2 | the frames of the standard, and those iTunes adds | the same frame under its name in 2.3 |
+//! | 2.2 | `CRM` (encrypted), `LNK` (names frames of 2.2), names nobody knows | dropped |
+//! | 2.4 | text in UTF-8 or UTF-16BE | ASCII, or UTF-16 with a mark |
+//! | 2.4 | several values in one text | joined with "/", as 2.3 does |
+//! | 2.4 | `TDRC` | `TYER`, and `TDAT` and `TIME` if it says the day and the minute. Seconds are dropped |
+//! | 2.4 | `TDOR` | `TORY`, the year only |
+//! | 2.4 | `TIPL`, `TMCL` | one `IPLS` |
+//! | 2.4 | `CHAP`, `CTOC` | the same, with the frames inside converted too |
+//! | 2.4 | `TSOA`, `TSOP`, `TSOT`, `TSO2`, `TSOC` and other names 2.3 doesn't have | the same: iTunes and others write them in 2.3 |
+//! | 2.4 | `ASPI`, `EQU2`, `RVA2`, `SEEK`, `SIGN`, `TDEN`, `TDRL`, `TDTG`, `TMOO`, `TPRO`, `TSST` | dropped: 2.3 has nothing that says the same |
+//! | 2.4 | encrypted frames | dropped: what is in them can't be converted |
+//! | any | what follows a damaged frame | dropped: nobody can tell where the next one begins |
+//!
+//! A second ID3v2 tag behind the first one and a 2.4 tag at the end of a file are neither read nor changed. ID3v1 at the
+//! end is brought up to date; texts Latin-1 has no letters for are left out there. APEv2 and Lyrics3 stay as they are.
+//!
+//! # How it is saved
+//!
+//! In place where a power cut can't leave half of it: when everything that changes in the tag is within one block of
+//! 4 KB, which a disk writes in one go. (ID3v1 at the end is a second step: a cut in between leaves it with the old
+//! values, and the tag at the front is the one that counts.) Otherwise a new file takes the place of the old one, see
+//! [`bex_platform::rewrite`].
+//!
+//! # Pictures
+//!
+//! They are kept as they are. A tag is read whole whenever a program shows the title, so 300 to 500 KB (about 1000 by
+//! 1000 pixels) is plenty, and above 2 MB a warning is in order. More than 16 MB is refused: other programs give up there.
 
 #![warn(missing_docs)]
 
 use std::{
+    fs::File,
     io::{Read, Seek},
     ops::Range,
     path::Path,
     sync::Arc,
     time::Duration,
 };
+
+mod audio;
+mod convert;
+mod fields;
+mod frame;
+mod genre;
+mod save;
+#[cfg(test)]
+mod tests;
+mod text;
+mod v1;
 
 pub use bex_core::error::{Error, ErrorKind, Reason, Result};
 
@@ -65,8 +117,10 @@ impl std::fmt::Debug for Picture {
 
 impl Picture {
     /// A picture to put into a tag. `None` if it is neither a JPEG nor a PNG, whatever its file is called.
-    pub fn new(_data: impl Into<Arc<[u8]>>) -> Option<Self> {
-        None // not built yet
+    pub fn new(data: impl Into<Arc<[u8]>>) -> Option<Self> {
+        let data = data.into();
+        let mime = fields::mime_of(&data)?.to_owned();
+        Some(Self { mime, data })
     }
 }
 
@@ -112,13 +166,13 @@ pub struct Found {
 /// Reads the tags of a file. Reads the tag and a few KB of the sound, however long the file is.
 ///
 /// A damaged tag gives what could be read of it. An error means that the file itself could not be read.
-pub fn read(_path: &Path) -> Result<Found> {
-    Err(Error::unsupported()) // not built yet
+pub fn read(path: &Path) -> Result<Found> {
+    read_from(&mut File::open(path)?)
 }
 
 /// [`read`], from anything that can seek.
-pub fn read_from<R: Read + Seek>(_source: &mut R) -> Result<Found> {
-    Err(Error::unsupported()) // not built yet
+pub fn read_from<R: Read + Seek>(source: &mut R) -> Result<Found> {
+    Ok(save::Before::read(source)?.found())
 }
 
 /// Writes the tags of a file, as ID3v2.3. Fields that are as [`read`] gives them keep their exact bytes, `None` removes
@@ -135,7 +189,12 @@ pub fn read_from<R: Read + Seek>(_source: &mut R) -> Result<Found> {
 /// | [`ErrorKind::NotFound`] | the file is gone |
 /// | [`ErrorKind::NoSpace`] | the disk is full |
 /// | [`ErrorKind::Changed`] | somebody else wrote to it meanwhile |
-/// | [`ErrorKind::Unsupported`] | it isn't an MP3, the picture is neither JPEG nor PNG, or the year isn't four digits |
-pub fn write(_path: &Path, _tags: &Tags) -> Result<()> {
-    Err(Error::unsupported()) // not built yet
+/// | [`ErrorKind::Unsupported`] | it isn't an MP3, the picture is neither JPEG nor PNG or larger than 16 MB, or the year isn't four digits |
+pub fn write(path: &Path, tags: &Tags) -> Result<()> {
+    save::write(path, tags)
+}
+
+/// An error about what was asked for, and not about the file or the disk.
+fn refuse(why: &str) -> Error {
+    Error::unsupported().with_text(why)
 }
