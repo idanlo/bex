@@ -43,6 +43,8 @@ pub enum IconOf {
         /// Otherwise with the mark of one that is not connected.
         connected: bool,
     },
+    /// The Recycle Bin. The empty one, whatever is in it: nobody follows that.
+    RecycleBin,
     /// The arrow in the corner that marks a link, alone on a transparent picture. Draw it over the icon of symbolic
     /// links and junctions. Shortcuts have it already.
     LinkArrow,
