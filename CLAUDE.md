@@ -141,6 +141,10 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `hidden_ones_count_while_somebody_keeps_them` in `tests/pins.rs` failed once on 31 Dec 2026 (line 406: 0 hidden pins instead of 2)
   under a load of about 10, and in none of some 20 runs of the crate after it. Not looked into.
 
+- **`a_name_is_edited_among_groups` in `bex-browser`'s `tests/groups.rs` failed once** on 31 Dec 2026, in a run of the whole crate
+  under load; not looked into. Two other tests of that file, which saw the grouping from before the last choice in more than half of
+  the runs when four ran side by side, wait for the chosen grouping since `e1f3fe3f`: 40 runs of `groups::`, four side by side, passed.
+
 - **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
   switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
   desktop and File Explorer go on. No registration that falls back by itself was found (tried, with a proposal, in

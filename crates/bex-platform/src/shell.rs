@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bex_core::{error::Result, path::LocalPath};
 
-use crate::{Changed, Owner, Registration, Reply};
+use crate::{Changed, IconOf, Owner, Registration, Reply};
 
 /// How to open a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct App {
     pub name: String,
     /// What Windows calls it: the path of the program or the id of a packaged app. Only for the shell service.
     pub id: String,
+    /// What to ask [`Icons`](crate::Icons) for to show it.
+    pub icon: IconOf,
 }
 
 /// What the native context menu is for.

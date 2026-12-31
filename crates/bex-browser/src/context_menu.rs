@@ -1,17 +1,20 @@
 //! The context menus of the list (ux-spec.md, section 12), and Windows' own behind "Show more options".
 
+use std::sync::Arc;
+
 use bex_core::{Location, entry::Kind, path::LocalPath};
-use bex_platform::{IconOf, MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
+use bex_platform::{App as Program, IconOf, MenuChoice, MenuTarget, NewContent, NewItem, OpenAs};
 use bex_ui::{IconName, IconSource};
 use bex_workbench::{
     Command, CommandScope, MenuEntry, MenuItem, MenuItemKind, MenuOptions, Placement, SelectedItem,
     TabItem as _, Workbench, actions::ShowContextMenu, show_menu,
 };
-use futures::channel::oneshot;
-use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, point, px};
+use futures::{FutureExt as _, channel::oneshot};
+use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Task, Window, point, px};
 
 use crate::{
     commands::{command_entries, group_by, owner_of, sort_choices, view_choices},
+    icons::IconHandle,
     network::disconnect_entry,
     shared::{Shared, menu_icon_size},
     tab::{FilesTab, is_archive_file},
@@ -402,7 +405,7 @@ fn thing_menu(
         if Shared::of(cx).quick_look.is_some() {
             entries.extend(command_entries(&["files.quick_look"], scope, cx));
         }
-        entries.push(open_with(tab, item));
+        entries.push(open_with(tab, item, cx));
         entries.push(open_file_location(tab, &item.location));
         separator(&mut entries);
     }
@@ -506,7 +509,7 @@ fn item_menu(
                 entries.extend(command_entries(&["files.quick_look"], scope, cx));
             }
             if !in_archive && !in_s3 {
-                entries.push(open_with(tab, item));
+                entries.push(open_with(tab, item, cx));
             }
         }
     }
@@ -573,47 +576,44 @@ fn pin(item: &SelectedItem, cx: &App) -> MenuEntry {
         .into()
 }
 
-/// "Open with": the programs Windows suggests, asked for when the submenu opens.
-fn open_with(tab: &gpui::Entity<FilesTab>, item: &SelectedItem) -> MenuEntry {
+/// "Open with": the programs Windows suggests, with their icons. Both are asked for when the menu opens, and the submenu
+/// shows once the programs are there. An icon that takes longer comes into its place later.
+fn open_with(tab: &gpui::Entity<FilesTab>, item: &SelectedItem, cx: &App) -> MenuEntry {
+    let size = menu_icon_size(tab.read(cx).scale);
     let (tab, at) = (tab.downgrade(), item.location.clone());
-    let extension = extension(item);
+    let apps = programs(extension(item).as_str().into(), size, cx).shared();
     let entries = move |_: &mut Window, cx: &mut App| {
-        let (reply, apps) = oneshot::channel();
-        let shell = Shared::of(cx).services.platform.shell.clone();
-        shell.apps_for(
-            extension.as_str().into(),
-            Box::new(move |apps| _ = reply.send(apps)),
-        );
-        let (tab, at) = (tab.clone(), at.clone());
+        let (tab, at, apps) = (tab.clone(), at.clone(), apps.clone());
         cx.spawn(async move |_| {
-            let apps = apps.await.ok().and_then(Result::ok).unwrap_or_default();
             let entry = |id: String, name: String, how: OpenAs| {
                 let (tab, at) = (tab.clone(), at.clone());
-                MenuItem::new(id, name)
-                    .on_choose(move |window, cx| {
-                        let (at, how) = (at.clone(), how.clone());
-                        tab.update(cx, |tab, cx| tab.open_file(at, how, window, cx))
-                            .ok();
-                    })
-                    .into()
+                MenuItem::new(id, name).on_choose(move |window, cx| {
+                    let (at, how) = (at.clone(), how.clone());
+                    tab.update(cx, |tab, cx| tab.open_file(at, how, window, cx))
+                        .ok();
+                })
             };
             let mut entries: Vec<MenuEntry> = apps
+                .await
                 .into_iter()
                 .enumerate()
-                .map(|(index, app)| {
+                .map(|(index, (app, icon))| {
                     entry(
                         format!("openwith:{index}"),
                         app.name.clone(),
                         OpenAs::With(app),
                     )
+                    .icon_later(move || icon.source())
+                    .into()
                 })
                 .collect();
             separator(&mut entries);
-            entries.push(entry(
+            let choose = entry(
                 "openwith.choose".into(),
                 "Choose another app".into(),
                 OpenAs::Choose,
-            ));
+            );
+            entries.push(choose.into());
             entries
         })
     };
@@ -621,6 +621,28 @@ fn open_with(tab: &gpui::Entity<FilesTab>, item: &SelectedItem) -> MenuEntry {
         .icon(IconName::OpenWith)
         .kind(MenuItemKind::LazySubmenu(std::rc::Rc::new(entries)))
         .into()
+}
+
+/// The programs for a type, each with its icon, which may still be on its way. The icons stay with those of the lists.
+pub(crate) fn programs(
+    extension: Arc<str>,
+    size: u32,
+    cx: &App,
+) -> Task<Vec<(Program, IconHandle)>> {
+    let shared = Shared::of(cx);
+    let (shell, icons) = (shared.services.platform.shell.clone(), shared.icons.clone());
+    let (reply, apps) = oneshot::channel();
+    shell.apps_for(extension, Box::new(move |apps| _ = reply.send(apps)));
+    cx.spawn(async move |cx| {
+        let apps = apps.await.ok().and_then(Result::ok).unwrap_or_default();
+        icons.update(cx, |icons, _| {
+            let with_icon = |app: Program| {
+                let icon = icons.get(app.icon.clone(), size);
+                (app, icon)
+            };
+            apps.into_iter().map(with_icon).collect()
+        })
+    })
 }
 
 fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {

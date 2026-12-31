@@ -288,7 +288,8 @@ impl Icons {
             IconOf::Folder
             | IconOf::LinkArrow
             | IconOf::NetworkDrive { .. }
-            | IconOf::RecycleBin => None,
+            | IconOf::RecycleBin
+            | IconOf::Program { .. } => None,
             IconOf::Item(_) => match own_icon(of) {
                 Some(extension) => known(IconOf::Extension(extension)),
                 None => known(IconOf::Folder),

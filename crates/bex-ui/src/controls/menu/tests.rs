@@ -989,3 +989,24 @@ fn a_greyed_out_item_says_why(cx: &mut TestAppContext) {
     f.hover("menu.one");
     assert!(!visible(&mut f));
 }
+
+#[gpui::test]
+fn an_icon_that_comes_later_has_its_place_already(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    let icon = Rc::new(Cell::new(IconName::Folder));
+    let asked = Rc::new(Cell::new(0));
+    let (now, count) = (icon.clone(), asked.clone());
+    let item = MenuItem::new("app", "Paint").icon_later(move || {
+        count.set(count.get() + 1);
+        now.get().into()
+    });
+    f.open(vec![item.into()], false);
+    let place = f.center("menu.app");
+    let before = asked.get();
+    assert!(before > 0);
+    icon.set(IconName::Copy);
+    f.cx.update(|window, _| window.refresh());
+    f.settle();
+    assert!(asked.get() > before, "asked again when it is drawn again");
+    assert_eq!(f.center("menu.app"), place);
+}
