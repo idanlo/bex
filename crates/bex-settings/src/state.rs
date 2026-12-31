@@ -60,6 +60,10 @@ pub struct State {
     /// Commands that were run from the command palette, by id, the latest first. Add with
     /// [`command_used`](Self::command_used).
     pub recent_commands: Vec<String>,
+    /// How loud the player of the preview is, from 0 to 1.
+    pub player_volume: Option<f32>,
+    /// Whether it is muted. The volume is kept for later.
+    pub player_muted: bool,
     /// The SHA-256 of a new `bex.exe` that didn't start on this PC. It isn't fetched again by itself.
     pub failed_update: Option<String>,
 }

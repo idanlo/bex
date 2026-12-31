@@ -92,6 +92,7 @@ fn load_from(
             part: 0,
             px: (300, 300),
             dark: false,
+            cover: 360,
         },
         kind: FileKind::from_name(name),
         name: name.into(),

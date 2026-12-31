@@ -13,6 +13,7 @@ workspace = true
 bex-core.workspace = true
 bex-platform.workspace = true
 bex-preview.workspace = true
+bex-tags.workspace = true
 bex-ui.workspace = true
 bex-workbench.workspace = true
 futures.workspace = true

@@ -7,8 +7,10 @@ mod pages;
 mod picked;
 mod picture;
 mod scroll;
+mod sound;
 mod strip;
 mod table;
+mod tags;
 mod text;
 mod tree;
 mod whole;
@@ -34,9 +36,11 @@ use gpui::{
 
 pub(crate) use card::item_icon;
 pub use picked::RowTabs;
+pub(crate) use sound::PlayerKey;
 
 use crate::{
     previews::{Pic, Place, Previews, Subject},
+    sounds::SoundNow,
     web::Scroll,
     words,
 };
@@ -55,6 +59,7 @@ enum Shown {
     Table(Arc<dyn TableDoc>),
     Tree(Arc<dyn TreeDoc>),
     Web(WebDoc),
+    Sound(Box<SoundNow>),
     Card(Box<InfoCard>, Option<Picture<Pic>>),
 }
 
@@ -70,6 +75,7 @@ pub(crate) fn kind_of_preview(preview: Option<&Preview<Pic>>) -> Kind {
         Some(Preview::Table(_)) => Kind::Table,
         Some(Preview::Tree(_)) => Kind::Tree,
         Some(Preview::Web(_)) => Kind::Web,
+        Some(Preview::Sound(_)) => Kind::Sound,
         Some(Preview::Card(_)) => Kind::Card,
     }
 }
@@ -85,6 +91,8 @@ impl Shown {
             Some(Preview::Table(doc)) => Self::Table(doc.clone()),
             Some(Preview::Tree(doc)) => Self::Tree(doc.clone()),
             Some(Preview::Web(doc)) => Self::Web(doc.clone()),
+            // What is known about it is asked of the previews: it may have been saved a moment ago.
+            Some(Preview::Sound(_)) => Self::Nothing,
             Some(Preview::Card(card)) => {
                 Self::Card(Box::new(card.info.clone()), card.picture.clone())
             }
@@ -101,6 +109,7 @@ impl Shown {
             Self::Table(_) => Kind::Table,
             Self::Tree(_) => Kind::Tree,
             Self::Web(_) => Kind::Web,
+            Self::Sound(_) => Kind::Sound,
             Self::Card(..) => Kind::Card,
         }
     }
@@ -118,6 +127,7 @@ pub(crate) enum Kind {
     Table,
     Tree,
     Web,
+    Sound,
     Card,
 }
 
@@ -152,10 +162,11 @@ pub(crate) struct Stage {
     blocks: blocks::BlocksView,
     table: table::TableView,
     tree: tree::TreeView,
+    sound: sound::SoundView,
     card: card::CardView,
     /// The tab of a row that isn't selected any more, while a name is saved in it.
     resting: Option<picked::Behind>,
-    _follow: Subscription,
+    _follow: [Subscription; 2],
 }
 
 impl Stage {
@@ -163,6 +174,12 @@ impl Stage {
         let follow = cx.observe(&previews, |stage: &mut Self, _, cx| {
             stage.forget_picked_if_hidden(cx);
             cx.notify();
+        });
+        let playback = previews.read(cx).sounds.playback.clone();
+        let sounds = cx.observe(&playback, |stage: &mut Self, _, cx| {
+            if stage.leads(cx) {
+                cx.notify();
+            }
         });
         let this = cx.entity();
         previews.update(cx, |previews, _| previews.add_stage(place, &this));
@@ -178,9 +195,10 @@ impl Stage {
             blocks: Default::default(),
             table: Default::default(),
             tree: Default::default(),
+            sound: Default::default(),
             card: Default::default(),
             resting: None,
-            _follow: follow,
+            _follow: [follow, sounds],
         }
     }
 
@@ -212,7 +230,12 @@ impl Stage {
 
     /// Whether a password is being typed.
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-        self.card.is_typing(window, cx)
+        self.card.is_typing(window, cx) || self.has_form(cx)
+    }
+
+    /// Whether the tags of a sound are being changed here.
+    pub fn has_form(&self, cx: &App) -> bool {
+        self.leads(cx) && self.previews.read(cx).sounds.form.is_some()
     }
 
     pub fn has_selection(&self) -> bool {
@@ -267,7 +290,7 @@ impl Stage {
             Kind::Blocks => self.blocks.list.max_offset_for_scrollbar().y > px(1.),
             Kind::Tree => self.tree.scroll.is_scrollable(),
             Kind::Web => self.previews.read(cx).web.can_scroll(),
-            Kind::Nothing | Kind::Card => false,
+            Kind::Nothing | Kind::Sound | Kind::Card => false,
         }
     }
 
@@ -299,7 +322,7 @@ impl Stage {
             }
             Kind::Blocks => self.blocks.list.scroll_by(distance),
             Kind::Tree => along(&self.tree.scroll.0.borrow().base_handle),
-            Kind::Nothing | Kind::Card | Kind::Web => {}
+            Kind::Nothing | Kind::Sound | Kind::Card | Kind::Web => {}
         }
     }
 
@@ -439,6 +462,7 @@ impl Stage {
             Shown::Table(_) => "Table".into(),
             Shown::Tree(_) => "Contents".into(),
             Shown::Web(_) => "Web page".into(),
+            Shown::Sound(_) => "Sound".into(),
         }
     }
 }
@@ -459,6 +483,9 @@ impl Render for Stage {
                     // Without a browser its source is all there is.
                     Shown::Web(doc) if previews.web.is_missing(&doc) => {
                         (Shown::Text(doc.source), previews.web.why_missing())
+                    }
+                    _ if let Some(sound) = previews.sound() => {
+                        (Shown::Sound(Box::new(sound)), None)
                     }
                     shown => (shown, None),
                 };
@@ -491,6 +518,9 @@ impl Render for Stage {
             self.rest(window, cx);
             self.tree = Default::default();
             self.card = Default::default();
+            if shown.kind() != Kind::Sound {
+                self.sound.clear(cx);
+            }
         }
         let described = self.describe(&shown, cx);
         let content: AnyElement = match shown {
@@ -539,6 +569,9 @@ impl Render for Stage {
                 };
                 self.render_web(doc, source, cx)
             }
+            Shown::Sound(sound) => Self::in_room(cx, move |stage, room, window, cx| {
+                sound::render(stage, *sound, room, window, cx)
+            }),
             Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
         };
         if self.kind() != Kind::Pages {

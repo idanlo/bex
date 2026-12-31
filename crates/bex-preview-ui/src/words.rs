@@ -132,13 +132,14 @@ pub(crate) fn reason(
             _ => "This file can't be previewed.".into(),
         },
         CardReason::ReadFailed(why) => unreadable(*why, entry),
+        CardReason::NoSound => "This file is damaged or isn't an MP3.".into(),
         CardReason::Empty => "This file is empty.".into(),
         _ => entry.map_or("No preview for this file.".into(), no_preview),
     }
 }
 
 /// Why a file can't be read.
-fn unreadable(why: Unreadable, entry: Option<&Entry>) -> SharedString {
+pub(crate) fn unreadable(why: Unreadable, entry: Option<&Entry>) -> SharedString {
     match (why, entry) {
         (Unreadable::Gone, Some(entry)) => {
             format!("“{}” was moved or deleted.", entry.name.display()).into()

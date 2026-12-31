@@ -599,6 +599,16 @@ fn init_previews(services: &Services, cx: &mut App) {
         },
         cx,
     );
+    bex_preview_ui::provide_select(
+        |tab, item, _, cx| {
+            let Ok(tab) = tab.view().downcast::<bex_browser::FilesTab>() else {
+                return false;
+            };
+            tab.update(cx, |tab, cx| tab.go_to_item(&item, cx))
+        },
+        cx,
+    );
+    bex_preview_ui::provide_status(bex_browser::say, cx);
     bex_preview_ui::provide_drag(
         |tab, item, window, cx| {
             let Ok(tab) = tab.view().downcast::<bex_browser::FilesTab>() else {

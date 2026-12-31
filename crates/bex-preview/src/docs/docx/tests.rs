@@ -75,6 +75,7 @@ fn load_from(
             part: 0,
             px: (300, 9999),
             dark: false,
+            cover: 360,
         },
         kind: FileKind::Docx,
         name: "a.docx".into(),

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::{
     api::{FileKind, Provider},
-    card, html, image, text, tree,
+    audio, card, html, image, text, tree,
 };
 
 /// Every provider, in the order they are tried: the first that [`handles`](Provider::handles) a kind and does not
@@ -34,6 +34,7 @@ pub fn providers() -> Vec<Arc<dyn Provider>> {
     all.push(Arc::new(tree::Archives));
     all.push(Arc::new(tree::Folders));
     all.push(Arc::new(text::Texts));
+    all.push(Arc::new(audio::Sounds));
     all.push(Arc::new(card::Cards));
 
     all

@@ -78,7 +78,7 @@ pub use shared::{
     BrowserServices, PlaceMenu, QuickLook, set_place_menu, set_quick_look, settings_changed,
 };
 pub use tab::{FilesTab, KIND};
-pub use work::set_operations_ui;
+pub use work::{say, set_operations_ui};
 
 use bex_ui::IconName;
 use bex_workbench::{

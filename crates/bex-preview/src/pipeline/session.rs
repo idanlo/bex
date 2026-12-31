@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     api::{Bitmap, Cancel, Cost, Fact, Fail, FileKind, Key, Reach, Tier},
+    audio::cover_side,
     model::{CardAction, CardReason, InfoCard, Sheet, Unreadable},
     source,
 };
@@ -99,6 +100,7 @@ pub struct Session<P> {
 
     px: (u16, u16),
     dark: bool,
+    cover: u16,
     current: Option<Current<P>>,
     previous: Option<Current<P>>,
     /// Pictures that came too late to be shown, until the facts about them are there too. Then they are kept.
@@ -161,6 +163,7 @@ impl<P: Clone> Session<P> {
             alarm: Alarm::new(move || ring.wake()),
             px: (800, 800),
             dark: false,
+            cover: 360,
             current: None,
             previous: None,
             late: Vec::new(),
@@ -251,6 +254,15 @@ impl<P: Clone> Session<P> {
         };
         self.resize_due = Some(Instant::now() + wait);
         self.arm();
+    }
+
+    /// Says how large a cover is shown at most, in device pixels. It is decoded once, for the smaller of this and its box.
+    pub fn set_cover(&mut self, side: u16) {
+        if self.cover != side {
+            self.cover = side;
+            self.resize_due = Some(Instant::now());
+            self.arm();
+        }
     }
 
     /// Gives memory back, as after a while without a preview: the window was minimized.
@@ -717,6 +729,7 @@ impl<P: Clone> Session<P> {
                 part: 0,
                 px: self.px,
                 dark: self.dark,
+                cover: self.cover,
             },
             item,
             options,
@@ -767,6 +780,7 @@ impl<P: Clone> Session<P> {
             if let Some(bitmap) = bitmap {
                 out.send(Event::Thumbnail {
                     number,
+                    tint: poster.then(|| crate::audio::tint(&bitmap)).flatten(),
                     bitmap,
                     poster,
                 });
@@ -784,7 +798,12 @@ impl<P: Clone> Session<P> {
             return;
         };
         let media = matches!(opened.kind, FileKind::Video | FileKind::Audio);
-        let bare = matches!(&current.preview, Some(Preview::Card(card)) if card.picture.is_none());
+        let bare = match &current.preview {
+            Some(Preview::Card(card)) => card.picture.is_none(),
+            // Of an MP3 Bex reads the cover itself.
+            Some(Preview::Sound(sound)) => sound.cover.is_none() && !sound.info.is_mp3(),
+            _ => false,
+        };
         let here = !current.task.item.entry.attrs.is_dehydrated();
         if media && bare && here && current.stage == Stage::Done && !current.poster_asked {
             current.poster_asked = true;
@@ -1144,7 +1163,8 @@ impl<P: Clone> Session<P> {
                 number,
                 bitmap,
                 poster,
-            } => self.take_thumbnail(number, bitmap, poster, now),
+                tint,
+            } => self.take_thumbnail(number, (bitmap, tint), poster, now),
             Event::Page {
                 number,
                 page,
@@ -1302,6 +1322,12 @@ impl<P: Clone> Session<P> {
             {
                 (new.cover, new.cover_is_kept) = (old.take_first(), true);
             }
+            // The same file at another size, or with other tags. Its cover stays until the new one is there.
+            (Some(Preview::Sound(mut old)), Preview::Sound(new))
+                if new.cover_follows && new.cover.is_none() =>
+            {
+                (new.cover, new.tint) = (old.cover.take(), old.tint);
+            }
             // The same document, further on. Its pages stay.
             (Some(Preview::Pages(old)), Preview::Pages(new)) if Arc::ptr_eq(&old.doc, &new.doc) => {
                 *new = old;
@@ -1320,7 +1346,13 @@ impl<P: Clone> Session<P> {
         is_current || self.place_passed(task.number, now)
     }
 
-    fn take_thumbnail(&mut self, number: u64, bitmap: Bitmap, poster: bool, now: Instant) -> bool {
+    fn take_thumbnail(
+        &mut self,
+        number: u64,
+        (bitmap, tint): (Bitmap, Option<[u8; 3]>),
+        poster: bool,
+        now: Instant,
+    ) -> bool {
         let is_current = self.is_current(number);
         let convert = self.convert.clone();
         let Some(current) = self.of(number) else {
@@ -1331,6 +1363,14 @@ impl<P: Clone> Session<P> {
             && card.picture.is_none()
         {
             card.picture = Some(Picture::new(bitmap, &*convert));
+            return is_current;
+        }
+        if let Some(Preview::Sound(sound)) = &mut current.preview
+            && sound.cover.is_none()
+            && poster
+        {
+            sound.tint = tint;
+            sound.cover = Some(Picture::new(bitmap, &*convert));
             return is_current;
         }
         if poster {
@@ -1478,6 +1518,14 @@ impl<P: Clone> Session<P> {
                 let whole = picture.size.0 < had.0.into() && picture.size.1 < had.1.into();
                 let fits = picture.size.0 <= has.0.into() && picture.size.1 <= has.1.into();
                 kind == Some(FileKind::Svg) || !(whole && fits)
+            }
+            Some(Preview::Sound(sound)) => {
+                let had = cover_side(key.px, key.cover);
+                let has = cover_side(self.px, self.cover);
+                sound.cover.as_ref().is_some_and(|cover| {
+                    let side = cover.size.0.max(cover.size.1);
+                    had != has && (side >= had.into() || side > has.into())
+                })
             }
             Some(Preview::Card(_)) => key.px != self.px && kind == Some(FileKind::Font),
             _ => false,
@@ -1932,7 +1980,6 @@ fn has_thumbnail(kind: FileKind) -> bool {
             | Pdf
             | Pptx
             | Video
-            | Audio
     )
 }
 
@@ -1996,7 +2043,7 @@ fn explain(fail: Fail, task: &Task) -> InfoCard {
 }
 
 /// What an error at reading means for a person. Its text says nothing to anybody but us, and is in the log.
-fn unreadable(error: std::io::Error, in_archive: bool) -> CardReason {
+pub(crate) fn unreadable(error: std::io::Error, in_archive: bool) -> CardReason {
     use bex_core::{ErrorKind, Reason};
     let error = bex_core::Error::from(error);
     CardReason::ReadFailed(match (error.reason(), error.kind()) {

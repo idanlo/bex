@@ -206,6 +206,10 @@ icons! {
     Navigation = '\u{E700}', "GlobalNavButton";
     /// Media preview: next.
     Next = '\u{E893}', "Next";
+    /// Media preview: a sound without a cover.
+    Music = '\u{EC4F}', "MusicNote";
+    /// Edit what a file says about itself.
+    Edit = '\u{E70F}', "Edit";
 }
 
 impl IconName {

@@ -20,7 +20,7 @@ use gpui::{
 use crate::{
     actions,
     previews::{self, Place, Previews, Subject},
-    stage::{Kind, PADDING, Stage, item_icon},
+    stage::{Kind, PADDING, PlayerKey, Stage, item_icon},
     words,
 };
 
@@ -93,6 +93,22 @@ impl PreviewPane {
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         cx.listener(move |this: &mut Self, _: &A, _, cx| {
             this.stage.update(cx, |stage, cx| change(stage, cx));
+        })
+    }
+
+    /// A key of the player, which means something else for everything that is no sound.
+    fn on_player<A>(
+        key: PlayerKey,
+        otherwise: impl Fn(&mut Stage, &mut Window, &mut Context<Stage>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |this: &mut Self, _: &A, window, cx| {
+            let focus = this.focus.clone();
+            this.stage.update(cx, |stage, cx| {
+                if stage.kind() != Kind::Sound || !stage.player_key(key, &focus, window, cx) {
+                    otherwise(stage, window, cx);
+                }
+            });
         })
     }
 
@@ -391,7 +407,12 @@ impl Render for PreviewPane {
                 .into_any_element()
         });
         div()
-            .key_context(actions::PANE)
+            .key_context(
+                match kind == Kind::Sound && !self.stage.read(cx).has_form(cx) {
+                    true => actions::PLAYER,
+                    false => actions::PANE,
+                },
+            )
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -407,17 +428,33 @@ impl Render for PreviewPane {
                 |stage, cx| stage.turn_page(1, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::Previous>(
-                |stage, cx| stage.turn_page(-1, cx),
+            .on_action(Self::on_player::<actions::Previous>(
+                PlayerKey::Back,
+                |stage, _, cx| stage.turn_page(-1, cx),
                 cx,
             ))
-            .on_action(Self::on_stage::<actions::Next>(
-                |stage, cx| stage.turn_page(1, cx),
+            .on_action(Self::on_player::<actions::Next>(
+                PlayerKey::On,
+                |stage, _, cx| stage.turn_page(1, cx),
                 cx,
             ))
-            .on_action(Self::on_rows::<actions::First>(
-                ListStep::First,
-                |stage, cx| stage.go_to_end(false, cx),
+            .on_action(Self::on_player::<actions::First>(
+                PlayerKey::Start,
+                |stage, window, cx| {
+                    if !stage.step_row(ListStep::First, window, cx) {
+                        stage.go_to_end(false, cx);
+                    }
+                },
+                cx,
+            ))
+            .on_action(Self::on_player::<actions::TogglePlay>(
+                PlayerKey::Toggle,
+                |_, _, cx| cx.propagate(),
+                cx,
+            ))
+            .on_action(Self::on_player::<actions::ToggleMute>(
+                PlayerKey::Mute,
+                |_, _, cx| cx.propagate(),
                 cx,
             ))
             .on_action(Self::on_rows::<actions::Last>(
@@ -474,12 +511,15 @@ impl Render for PreviewPane {
                     })
                     // Pages bring their own space at the edges, so that they can scroll through it.
                     .when(kind == Kind::Picture, |stage| stage.p(PADDING))
-                    .when(kind != Kind::Nothing && !framed, |stage| {
-                        stage
-                            .border_t_1()
-                            .when(has_below, |stage| stage.border_b_1())
-                            .border_color(theme.colors.divider_stroke_color_default)
-                    })
+                    .when(
+                        kind != Kind::Nothing && kind != Kind::Sound && !framed,
+                        |stage| {
+                            stage
+                                .border_t_1()
+                                .when(has_below, |stage| stage.border_b_1())
+                                .border_color(theme.colors.divider_stroke_color_default)
+                        },
+                    )
                     .child(self.stage.clone()),
             )
             .children(below)

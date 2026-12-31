@@ -505,6 +505,8 @@ pub enum CardReason {
     ReadFailed(Unreadable),
     /// The file has no content: 0 bytes.
     Empty,
+    /// It is called an MP3, and has no sound in it.
+    NoSound,
 }
 
 /// Why a file can't be read, as far as it helps a person. There is no text in it: what the system and the backends say goes

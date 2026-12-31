@@ -10,6 +10,7 @@
 //! | [`registry`] | The list of providers |
 //! | [`pipeline`] | From a selected item to something to draw: threads, timing, cache |
 //! | [`image`], [`html`], [`text`], [`tree`], [`card`] | Providers: pictures, web pages, text and hex, archives and folders, everything else |
+//! | [`audio`], [`player`] | Music: tags and covers, and playing it |
 //! | [`pdf`] | PDF, page by page |
 //! | [`docs`] | Word, spreadsheets, CSV and Markdown |
 //! | [`pptx`] | Slides: PPTX decks drawn by Bex itself |
@@ -33,11 +34,13 @@ pub mod pdf;
 pub mod pptx;
 
 // --- the pipeline, pictures, text, trees, cards ---
+pub mod audio;
 pub mod card;
 mod fonts;
 pub mod html;
 pub mod image;
 pub mod pipeline;
+pub mod player;
 #[cfg(test)]
 mod testing;
 pub mod text;

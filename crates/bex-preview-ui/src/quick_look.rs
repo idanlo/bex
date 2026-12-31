@@ -215,6 +215,7 @@ impl QuickLook {
             cx,
         );
         let full = self.full_screen;
+        let kind = self.previews.read(cx).kind();
         let previews = self.previews.clone();
         let step = |by: isize| {
             cx.listener(move |this: &mut Self, _: &(), window, cx| this.step(by, true, window, cx))
@@ -291,7 +292,7 @@ impl QuickLook {
                     )
                     .child(
                         header_button("quicklook.close", IconName::Close, "Close")
-                            .shortcut(Some("Space"))
+                            .shortcut(Some(if kind == Kind::Sound { "Esc" } else { "Space" }))
                             .on_press(move |_, window, cx| close(&(), window, cx)),
                     ),
             )
@@ -413,6 +414,14 @@ impl Render for QuickLook {
                     this.toggle_full_screen(cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &actions::PlayOrClose, _, cx| {
+                let plays = this
+                    .previews
+                    .update(cx, |previews, cx| previews.toggle_sound(cx));
+                if !plays {
+                    cx.emit(DismissEvent);
+                }
+            }))
             .on_action(cx.listener(|_, _: &actions::ToggleQuickLook, _, cx| cx.emit(DismissEvent)))
             .on_action(Self::on_stage::<actions::ZoomIn>(
                 |stage, cx| stage.zoom(1., cx),
@@ -468,12 +477,15 @@ impl Render for QuickLook {
                     .min_h_0()
                     .bg(colors.solid_background_fill_color_base)
                     .when(kind == Kind::Picture, |stage| stage.p(PADDING))
-                    .when(!framed && kind != Kind::Nothing, |stage| {
-                        stage
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(colors.divider_stroke_color_default)
-                    })
+                    .when(
+                        !framed && kind != Kind::Nothing && kind != Kind::Sound,
+                        |stage| {
+                            stage
+                                .border_t_1()
+                                .border_b_1()
+                                .border_color(colors.divider_stroke_color_default)
+                        },
+                    )
                     .child(self.stage.clone()),
             )
             .child(

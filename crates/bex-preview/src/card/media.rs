@@ -1,7 +1,10 @@
 //! Video and music.
 
 use super::Facts;
-use crate::api::{Fail, Request};
+use crate::{
+    api::{Fail, Request},
+    audio::SoundInfo,
+};
 
 /// What Windows knows about the file. Nothing for files without a path: the property handlers insist on one.
 #[cfg(windows)]
@@ -30,6 +33,50 @@ pub fn facts(req: &Request) -> Result<Facts, Fail> {
         facts.add("Sample rate", known.sample_rate.map(rate));
     }
     Ok(facts)
+}
+
+/// The same of a sound, for its player.
+#[cfg(windows)]
+pub fn sound(req: &Request, mime: &'static str) -> Result<SoundInfo, Fail> {
+    req.cancel.check()?;
+    let known = req
+        .source
+        .local_path()
+        .and_then(|path| crate::win::media::properties(path).ok());
+    let known = known.unwrap_or_default();
+    let mut facts = Facts::default();
+    let rate = |r: u64| format!("{} kbit/s", (r + 500) / 1000);
+    facts.add("Bit rate", known.bit_rate.map(rate));
+    let rate = |r: u64| format!("{} kHz", r as f64 / 1000.0);
+    facts.add("Sample rate", known.sample_rate.map(rate));
+    Ok(SoundInfo {
+        tags: bex_tags::Tags {
+            title: known.title,
+            artist: known.artist,
+            album: known.album,
+            ..Default::default()
+        },
+        length: known
+            .duration
+            .map(|ticks| std::time::Duration::from_nanos(ticks.saturating_mul(100))),
+        tint: None,
+        source: req.source.clone(),
+        mime,
+        facts: facts.0,
+    })
+}
+
+/// Elsewhere there is nobody to ask.
+#[cfg(not(windows))]
+pub fn sound(req: &Request, mime: &'static str) -> Result<SoundInfo, Fail> {
+    Ok(SoundInfo {
+        tags: Default::default(),
+        length: None,
+        tint: None,
+        source: req.source.clone(),
+        mime,
+        facts: Vec::new(),
+    })
 }
 
 /// Elsewhere there is nobody to ask.
