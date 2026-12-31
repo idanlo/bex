@@ -11,8 +11,8 @@ use bex_ui::{
     TooltipExt as _, TooltipPlacement, TypeExt as _, metrics,
 };
 use gpui::{
-    App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    App, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, canvas, div,
     point, prelude::FluentBuilder as _, px,
@@ -25,7 +25,7 @@ use crate::{
         MoveLeft, MoveRight, MoveRowDown, MoveRowUp, MoveUp, ShowContextMenu,
     },
     context, nav_key,
-    registry::{Registry, accept_drops},
+    registry::{PathTaker, Registry, accept_drops, accept_paths},
     show_menu,
     workbench::{Workbench, WorkbenchEvent},
 };
@@ -59,6 +59,8 @@ pub struct NavNode {
     pub key: Option<SharedString>,
     /// The place it stands for. Files can be dropped on it, see [`crate::register_drop_targets`].
     pub location: Option<Location>,
+    /// For a row without a `location` that takes files all the same: the Recycle Bin.
+    pub takes_paths: Option<PathTaker>,
     /// The icon. Section headers have none.
     pub icon: Option<IconSource>,
     /// Text at the right end: "71 GB free". Beside a `meter`, which says the same, it is shown only when the whole name
@@ -95,6 +97,7 @@ impl NavNode {
             name: name.into(),
             key: None,
             location: None,
+            takes_paths: None,
             icon: Some(icon.into()),
             detail: None,
             description: None,
@@ -832,6 +835,13 @@ impl NavigationPane {
                 }
             }))
             .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default());
+        let item =
+            match &node.takes_paths {
+                Some(taker) => accept_paths(item, taker.clone()).drag_over::<ExternalPaths>(
+                    |style, _, _, cx| style.bg(cx.theme().colors.bex_selection_fill_hover),
+                ),
+                None => item,
+            };
         div()
             .absolute()
             .top(row.top + away)

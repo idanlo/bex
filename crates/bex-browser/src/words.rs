@@ -227,16 +227,20 @@ pub(crate) fn delete_question(
     if permanently {
         (format!("Delete {what} permanently?"), "Delete permanently")
     } else {
-        let what = if count == 1 {
-            what
-        } else {
-            items(count as u64)
-        };
-        (
-            format!("Move {what} to the Recycle Bin?"),
-            "Move to Recycle Bin",
-        )
+        recycle_question(&first.name.display(), count)
     }
+}
+
+/// `name` is that of the only one.
+pub(crate) fn recycle_question(name: &str, count: usize) -> (String, &'static str) {
+    let what = match count {
+        1 => format!("“{name}”"),
+        count => items(count as u64),
+    };
+    (
+        format!("Move {what} to the Recycle Bin?"),
+        "Move to Recycle Bin",
+    )
 }
 
 /// What went wrong with one item.

@@ -209,11 +209,17 @@ fn look(
     }
     let dragging = cx.global_mut::<Dragging>();
     dragging.pin = None;
-    // Always "copy": after that no program deletes its files.
-    let takes = !dragging.paths.is_empty() && dragging.allowed.contains(DropEffects::COPY);
-    dragging.taker = taker.filter(|_| takes && dragging.over.is_none());
+    let takes = |taker: &PathTaker| match taker.moves {
+        true => dragging.allowed.contains(DropEffects::MOVE) && can_be_recycled(&dragging.paths),
+        // Always "copy": after that no program deletes its files.
+        false => dragging.allowed.contains(DropEffects::COPY) && !dragging.paths.is_empty(),
+    };
+    dragging.taker = taker.filter(|taker| dragging.over.is_none() && takes(taker));
     if let Some(taker) = &dragging.taker {
-        let answer = DropAnswer::new(DropEffects::COPY, taker.tag.as_str(), "");
+        let answer = match taker.moves {
+            true => DropAnswer::new(DropEffects::MOVE, "Move to %1", taker.tag.as_str()),
+            false => DropAnswer::new(DropEffects::COPY, taker.tag.as_str(), ""),
+        };
         return (answer, None);
     }
     if let (Some(Over { into, .. }), [_, ..]) = (&dragging.over, &*dragging.ours) {
@@ -267,6 +273,20 @@ fn look(
         DropAnswer::NO
     };
     (answer, Some(Location::Local(into)))
+}
+
+/// Not a whole drive, and not what is in the Recycle Bin already. One drag comes from one folder.
+fn can_be_recycled(paths: &[LocalPath]) -> bool {
+    let is_in_bin = |path: &LocalPath| {
+        let mut above = std::iter::successors(path.parent(), LocalPath::parent);
+        above.any(|folder| {
+            let name = folder.file_name();
+            name.is_some_and(|name| name.display().eq_ignore_ascii_case("$Recycle.Bin"))
+        })
+    };
+    paths
+        .first()
+        .is_some_and(|path| !path.is_root() && !is_in_bin(path))
 }
 
 fn dragged_places(paths: &[LocalPath], ours: &[Location]) -> Vec<Location> {

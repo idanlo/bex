@@ -37,6 +37,7 @@ mod pin_order;
 mod pins;
 mod places;
 mod recents;
+mod recycle_bin;
 mod renames;
 mod search;
 mod types;

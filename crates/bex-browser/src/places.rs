@@ -114,6 +114,7 @@ pub(crate) struct Places {
     is_rearranged: bool,
     /// The section "Recent" of the navigation pane.
     recent: Vec<Recent>,
+    recycle_bin: IconHandle,
     outside: [Outside; 2],
     /// Pins that lead to no folder, by [`Location::folder_key`]: seen on a disk of this PC, or when one was opened.
     wrong: HashMap<String, Not>,
@@ -162,6 +163,7 @@ impl Places {
             let pins = places.pinned.iter().flat_map(|p| [&p.icon, &p.icon_large]);
             let recent = places.recent.iter().map(|recent| &recent.icon);
             let icons = drives.chain(pins).chain(recent);
+            let icons = icons.chain([&places.recycle_bin]);
             let shown: Vec<IconSource> = icons.map(IconHandle::source).collect();
             if shown != places.shown {
                 places.shown = shown;
@@ -181,6 +183,7 @@ impl Places {
                 group: None,
             })
             .collect();
+        let recycle_bin = icons.update(cx, |icons, _| icons.get(IconOf::RecycleBin, 16));
         let mut places = Self {
             services: services.clone(),
             probe: VolumeProbe::new(services.platform.places.clone()),
@@ -192,6 +195,7 @@ impl Places {
             pinned: Vec::new(),
             is_rearranged: false,
             recent: Vec::new(),
+            recycle_bin,
             outside,
             wrong: HashMap::new(),
             looking: None,
@@ -380,6 +384,11 @@ impl Places {
     pub fn measure_again(&mut self) {
         self.probe.try_again();
         self.measure();
+    }
+
+    /// The icon of the Recycle Bin in the navigation pane.
+    pub fn recycle_bin(&self) -> &IconHandle {
+        &self.recycle_bin
     }
 
     /// The icons fit a screen with this scale from now on.
@@ -894,6 +903,10 @@ impl Places {
     }
 
     fn pins_changed(&mut self, cx: &mut Context<Self>) {
+        // Also after a change of the scale, or when all icons were forgotten.
+        let size = (16. * self.scale).round() as u32;
+        let icon = |icons: &mut Icons, _: &mut Context<Icons>| icons.get(IconOf::RecycleBin, size);
+        self.recycle_bin = self.icons.update(cx, icon);
         let mut names = HashSet::new();
         self.pinned = (self.listed().0)
             .into_iter()

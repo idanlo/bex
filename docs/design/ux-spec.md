@@ -239,6 +239,7 @@ A drag starts after 4 px (the system drag distance) from an icon, a name, or any
 | Alt, or Ctrl+Shift | Shortcut | "Create link in …" |
 | Any, to or from S3 | Copy | "Upload to nightly", "Download to Downloads" |
 | Over a program | Open with it | "Open with Notepad" |
+| Any, over Recycle Bin in the navigation pane | Deletes, as the Delete key does | "Move to Recycle Bin" |
 | Any, over a terminal | Types the paths, quoted | "Paste path" |
 | Not allowed | Nothing | "Can't move here", with the no-drop pointer |
 
@@ -313,6 +314,7 @@ Up goes to the parent folder, from a drive to This PC, from This PC to Home. Hom
 | `file:///C:/My%20files` | The same as a path |
 | `\\files01\drops`, `\\files01` | The share, or the list of shares |
 | `%APPDATA%`, `%TEMP%\logs` | Expanded, then as a path |
+| `Recycle Bin` | It opens in File Explorer, unless there is a folder or file with that name here |
 | `shell:downloads`, `shell:startup` | The folder. If it isn't a real folder, such as `shell:appsfolder`, it opens in File Explorer |
 | `Downloads`, `This PC`, `Home`, `Storage` | That place, when no folder with that name is here |
 | `s3://backups-prod/nightly/` | An S3 tab. The bucket's saved location is used. In an S3 tab, a location on the same server comes first. If there is none, "Add S3 location" opens with the bucket filled in |
@@ -380,6 +382,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Section | Contains |
 | --- | --- |
 | Home | One item, no header |
+| Recycle Bin | One item, no header: see [below](#recycle-bin) |
 | Pinned | What Explorer calls Quick access. The folders pinned in File Explorer, in its order, then those pinned in Bex, then Clover's bookmarks: see [below](#pins-of-file-explorer-and-clover) |
 | Recent | At most five folders that the person worked in, and below them what File Explorer lists: see [below](#recent). Not there while it would be empty |
 | This PC | Drives, with free space and a meter. Network drives and removable drives too |
@@ -397,6 +400,7 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 
 | Item | Menu |
 | --- | --- |
+| Recycle Bin | Open · Empty Recycle Bin |
 | Pinned folder | Open in new tab · Open in new window — Open in terminal · Scan storage — Unpin · Move up · Move down · Copy as path — Properties |
 | Recent folder | The same with "Pin to navigation pane" in place of "Unpin", and "Remove from Recent" after it |
 | Drive | Open in new tab · Open in new window — Open in terminal · Scan storage — Pin · Eject (removable) or Disconnect (network) — Rename · Properties |
@@ -406,6 +410,16 @@ If two folder tabs have the same title, each adds its parent: "logs (site-a)", "
 | Network computer | Open in new tab · Copy as path |
 
 Removing an S3 location asks: "Remove “backups-prod” from Bex? The bucket and its files stay as they are." with "Remove" and "Cancel".
+
+### Recycle Bin
+
+"Recycle Bin", between Home and Pinned, so right above the first pinned folder (asked for by the owner on 31 Dec 2026). Bex has no view of the bin: this is the way to Windows' own.
+
+- A click, Enter and a middle-click open it in File Explorer, also while "Open folders from other apps in Bex" is on. The tab stays where it is. The tooltip says "Opens in File Explorer". "Recycle Bin" in the address bar and "Open Recycle Bin" in the command palette do the same.
+- It is no pin: it can't be moved or unpinned, and no pinned folder gets above it. It has Windows' icon of the empty bin, whatever is in it: Bex doesn't follow that.
+- **Files dropped on it** go to the Recycle Bin as with Delete: at once, or after "Move “plan.docx” to the Recycle Bin?" where Settings ask, and with the same undo. Ctrl and Shift make no difference. Where there is no Recycle Bin, Bex asks whether to delete for good. Not taken: things from S3, whole drives, what is in the bin already, and files that the other program doesn't let go of.
+- **"Empty Recycle Bin"** lets Windows ask and show how far it is. It is never greyed, because Bex would have to ask the disks before the menu opens. With nothing in the bin the status bar says for 8 seconds: "The Recycle Bin is empty already."
+- When it doesn't work, a dialog says "Can't open the Recycle Bin" or "Can't empty the Recycle Bin", with Windows' reason and "Close".
 
 ### Hiding S3
 
@@ -1291,6 +1305,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Navigation pane** | | | |
 | `nav` | "Navigation pane" | `Tree` | Tree |
 | `nav.home` | "Home" | `TreeItem`, selected | TreeItem |
+| `nav.recyclebin` | "Recycle Bin". Description: "Opens in File Explorer" | `TreeItem` | TreeItem |
 | `nav.scrollbar` | "Vertical scroll bar", only while there is something to scroll | `ScrollBar` | ScrollBar |
 | `nav.splitter`, `tabs.splitter`, `preview.splitter` | "Resize navigation pane", and so on. Value: the width | `Splitter` | Separator |
 | `nav.pinned`, `nav.recent`, `nav.thispc`, `nav.s3`, `nav.network` | "Pinned", "Recent", "This PC", "S3", "Network" | `TreeItem`, expanded | TreeItem |

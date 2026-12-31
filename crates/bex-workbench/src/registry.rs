@@ -241,8 +241,8 @@ pub fn set_default_tab(request: TabRequest, cx: &mut App) {
     cx.global_mut::<Registry>().default_tab = Some(request);
 }
 
-/// Adds a section to the navigation pane of every window. Lower `order` is higher up: Home 0, Pinned 100, This PC 200,
-/// S3 300, Network 400.
+/// Adds a section to the navigation pane of every window. Lower `order` is higher up: Home 0, Recycle Bin 50, Pinned 100,
+/// This PC 200, S3 300, Network 400.
 ///
 /// The section is one entity shared by all windows, so a folder that is pinned in one appears in the others.
 pub fn register_nav_section<S: NavSection>(order: i32, section: Entity<S>, cx: &mut App) {
@@ -367,8 +367,10 @@ type TakePaths = Rc<dyn Fn(&[LocalPath], &mut Window, &mut App)>;
 /// An element under the pointer that takes files by their names. See [`take_dropped_paths`].
 #[derive(Clone)]
 pub struct PathTaker {
-    /// The tag beside the pointer: "Paste path".
+    /// The tag beside the pointer: "Paste path". With `moves` only where they go: "Recycle Bin".
     pub tag: SharedString,
+    /// The files don't stay where they are.
+    pub moves: bool,
     /// Takes them.
     pub take: TakePaths,
 }
@@ -385,11 +387,17 @@ pub fn take_dropped_paths(
     tag: impl Into<SharedString>,
     take: impl Fn(&[LocalPath], &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    use gpui::InteractiveElement as _;
     let taker = PathTaker {
         tag: tag.into(),
+        moves: false,
         take: Rc::new(take),
     };
+    accept_paths(element, taker)
+}
+
+/// Lets an element take the paths of files that are dropped on it.
+pub(crate) fn accept_paths(element: Stateful<Div>, taker: PathTaker) -> Stateful<Div> {
+    use gpui::InteractiveElement as _;
     let take = taker.take.clone();
     element
         .on_drag_move(move |event: &DragMoveEvent<ExternalPaths>, _, cx| {
