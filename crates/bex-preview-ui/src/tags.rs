@@ -235,8 +235,8 @@ pub(crate) struct TagForm {
     pub reading: bool,
     pub problem: Option<Problem>,
     pub scroll: ScrollHandle,
-    /// The field that had the keyboard when this was drawn last.
-    pub seen: Option<Part>,
+    /// The field that had the keyboard when this was drawn last, and whether something was wrong with its text.
+    pub seen: (Option<Part>, bool),
     /// Stops for the keyboard: the picture, its two buttons, the genres, Cancel and Save.
     pub stops: [FocusHandle; 6],
     _follow: Vec<Subscription>,
@@ -290,7 +290,7 @@ impl TagForm {
             reading: false,
             problem: None,
             scroll: ScrollHandle::new(),
-            seen: Some(Part::Title),
+            seen: (Some(Part::Title), false),
             stops: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             _follow: follow,
         }
@@ -356,7 +356,7 @@ impl TagForm {
         !matches!(self.cover, Cover::Keep) || Part::ALL.iter().any(|it| self.is_changed(*it, cx))
     }
 
-    fn problem_of(&self, part: Part, cx: &App) -> Option<&'static str> {
+    pub fn problem_of(&self, part: Part, cx: &App) -> Option<&'static str> {
         // What a file already says is nobody's mistake here, unless it is changed.
         let whole = match part {
             Part::TrackTotal => Part::Track,

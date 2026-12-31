@@ -239,8 +239,9 @@ impl Plan {
             wrapped_lines(&title, &theme.fonts.display, style, width, window).min(2)
         };
         let text = |width: Pixels| {
-            let below = if about(sound).is_some() { 2. } else { 1. };
-            px(28.) * scale * lines(width) as f32 + metrics::SPACE_XS + px(20.) * scale * below
+            // The line of the album has its place even without one, so that the cover stays where it is from one track to
+            // the next.
+            px(28.) * scale * lines(width) as f32 + metrics::SPACE_XS + px(20.) * scale * 2.
         };
         let controls = metrics::SPACE_XL + px(16.) * scale + metrics::SPACE_S + PLAY;
         if room.width >= WIDE {
@@ -259,7 +260,7 @@ impl Plan {
                 cover: Bounds::new(point(left, top), size(side, side)),
                 text: Bounds::new(point(column, top), size(width, text)),
                 controls: Bounds::new(point(column, top + high - controls), size(width, controls)),
-                wash: room.height,
+                wash: top + high - controls,
                 height: top + high + metrics::SPACE_L,
             };
         }
@@ -383,6 +384,7 @@ fn cover(
 ) -> AnyElement {
     let radius = metrics::OVERLAY_CORNER_RADIUS;
     let view = &stage.sound;
+    let is_picture = art.is_some();
     let art = div()
         .size_full()
         .relative()
@@ -400,7 +402,9 @@ fn cover(
         }));
     let frame = placed(at)
         .rounded(radius)
-        .shadow(Elevation::Flyout.shadows(theme.mode))
+        .when(is_picture, |frame| {
+            frame.shadow(Elevation::Flyout.shadows(theme.mode))
+        })
         .child(art);
     match view.from {
         None => frame.into_any_element(),
@@ -815,7 +819,7 @@ fn play(stage: &Stage, plays: bool, theme: &Theme, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Mute, and how loud. In a narrow column only the button.
+/// Mute, and how loud. In a very narrow column only the button.
 fn loudness(
     stage: &Stage,
     playback: &gpui::Entity<Playback>,
@@ -831,6 +835,8 @@ fn loudness(
         false => (IconName::Mute, "Unmute"),
     };
     let (mute, slide) = (playback.clone(), playback.clone());
+    // What is left beside the three buttons in the middle and this one.
+    let room = ((column - px(120.)) / 2. - px(36.)).min(px(64.));
     div()
         .absolute()
         .right_0()
@@ -850,9 +856,9 @@ fn loudness(
                     });
                 }),
         )
-        .when(column >= px(312.), |row| {
+        .when(room >= px(40.), |row| {
             row.child(
-                div().w(px(64.)).child(
+                div().w(room).child(
                     Slider::new(stage.part("player.volume", cx), "Volume", shown, percent)
                         .track_focus(&stops.volume)
                         .on_move(move |value, _, _, cx| {

@@ -83,6 +83,10 @@ pub(crate) struct Sounds {
     opened: Option<(EntityId, Place)>,
     asking: bool,
     after_save: Option<Then>,
+    /// The mouse button is down while the form is there.
+    pressed: bool,
+    /// Something else was selected by that press.
+    waiting: bool,
     /// It played when Save was pressed.
     resume: bool,
     saved: Option<Saved>,
@@ -104,6 +108,8 @@ impl Sounds {
             opened: None,
             asking: false,
             after_save: None,
+            pressed: false,
+            waiting: false,
             resume: false,
             saved: None,
             _form: None,
@@ -412,6 +418,7 @@ impl Previews {
             return;
         };
         self.sounds._form = None;
+        (self.sounds.pressed, self.sounds.waiting) = (false, false);
         let shown = self.sounds.saved.as_ref().map(|saved| &saved.cover);
         let cover = form.read(cx).cover.clone();
         if let Cover::New { picture, .. } = cover
@@ -450,6 +457,8 @@ impl Previews {
         }
         if form.saving {
             self.sounds.after_save = Some(then);
+        } else if self.sounds.pressed && matches!(then, Then::Follow) && next.is_some() {
+            self.sounds.waiting = true;
         } else if form.is_dirty(cx) {
             self.ask(then, cx);
         } else {
@@ -457,6 +466,37 @@ impl Previews {
             return false;
         }
         true
+    }
+
+    pub(crate) fn button_is_down(&mut self) {
+        self.sounds.pressed = true;
+    }
+
+    /// What was selected by the press is shown now, unless it was dropped on the form. After a drag that is `heard` a
+    /// little later than the button.
+    pub(crate) fn button_is_up(&mut self, heard: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.sounds.pressed) || !self.sounds.waiting {
+            return;
+        }
+        let wait = std::time::Duration::from_millis(if heard { 150 } else { 0 });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                if std::mem::take(&mut this.sounds.waiting) {
+                    this.follow(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The picture came from the list, and pressing it there has selected it.
+    pub(crate) fn picture_was_dropped(&mut self, cx: &mut Context<Self>) {
+        self.sounds.pressed = false;
+        if std::mem::take(&mut self.sounds.waiting) {
+            self.go_back(cx);
+        }
     }
 
     /// Nobody can see the form any more.

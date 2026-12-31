@@ -96,18 +96,58 @@ pub(super) fn render(
                 paste(cx);
             }
         })
+        .child(watch_button(stage.previews.clone()))
         .children(washes)
         .child(body)
         .child(cover)
-        .child(over_cover(&form, column.origin, side, &theme, window, cx))
+        .child(over_cover(
+            &form,
+            stage.previews.clone(),
+            column.origin,
+            side,
+            &theme,
+            window,
+            cx,
+        ))
         .child(beside_cover(&form, column, side, cx))
         .control("tags", Role::Form, "Edit tags")
         .into_any_element()
 }
 
+/// Tells the previews when the mouse button goes down and up anywhere in the window. A press on a picture in the list
+/// selects it, and may be the start of a drag to this form, which then has to be there still.
+fn watch_button(previews: Entity<crate::Previews>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let of = previews.clone();
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase.capture() && event.button == gpui::MouseButton::Left {
+                    of.update(cx, |previews, _| previews.button_is_down());
+                }
+            });
+            let of = previews.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase.capture() && event.button == gpui::MouseButton::Left {
+                    of.update(cx, |previews, cx| previews.button_is_up(false, cx));
+                }
+            });
+            // Windows keeps the end of a drag for itself.
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase.capture() && event.pressed_button.is_none() {
+                    previews.update(cx, |previews, cx| previews.button_is_up(true, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 /// The picture is a button itself, and takes a file that is dropped on it.
 fn over_cover(
     form: &Entity<TagForm>,
+    previews: Entity<crate::Previews>,
     at: gpui::Point<Pixels>,
     side: Pixels,
     theme: &Theme,
@@ -157,6 +197,7 @@ fn over_cover(
         if let Some(path) = paths.first() {
             let path = path.to_path_buf();
             drop.update(cx, |form, cx| form.take_picture_file(path, cx));
+            previews.update(cx, |previews, cx| previews.picture_was_dropped(cx));
         }
     })
     .into_any_element()
@@ -291,12 +332,23 @@ fn keep_in_view(form: &Entity<TagForm>, window: &mut Window, cx: &mut Context<St
     let on = Part::ALL
         .into_iter()
         .find(|part| now.input(*part).focus_handle(cx).is_focused(window));
-    if on == now.seen {
+    // What is wrong with a text comes below its field, and is measured only once it has been drawn.
+    let wrong = on.is_some_and(|part| now.problem_of(part, cx).is_some());
+    if (on, wrong) == now.seen {
         return;
+    }
+    if wrong && !now.seen.1 {
+        let form = form.clone();
+        window.on_next_frame(move |_, cx| {
+            form.update(cx, |form, cx| {
+                form.seen = (None, true);
+                cx.notify();
+            });
+        });
     }
     let at = on.map(|part| now.probe(part).bounds());
     let scroll = now.scroll.clone();
-    form.update(cx, |form, _| form.seen = on);
+    form.update(cx, |form, _| form.seen = (on, wrong));
     if let Some(at) = at.filter(|at| at.size.height > px(0.)) {
         let view = scroll.bounds();
         let mut offset = scroll.offset();
