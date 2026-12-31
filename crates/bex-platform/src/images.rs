@@ -46,6 +46,14 @@ pub enum IconOf {
     /// The arrow in the corner that marks a link, alone on a transparent picture. Draw it over the icon of symbolic
     /// links and junctions. Shortcuts have it already.
     LinkArrow,
+    /// A program, as [`App::icon`](crate::App::icon) says where its icon is. One without an icon gets the one that Windows
+    /// has for programs.
+    Program {
+        /// An `.exe` or another file with icons in it, or a packaged app as the shell names it.
+        place: Arc<str>,
+        /// Which icon of the file.
+        number: i32,
+    },
 }
 
 impl IconOf {

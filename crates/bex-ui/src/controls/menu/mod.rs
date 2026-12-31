@@ -18,6 +18,9 @@ use crate::{IconName, IconSource, Sizes, metrics};
 /// What a menu item does when it is chosen.
 pub(super) type Choose = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Says what the icon of an item is at the moment.
+type IconNow = Rc<dyn Fn() -> IconSource>;
+
 /// A line of a menu.
 ///
 /// Separators may be put in freely: one at the start, at the end or behind another one is not drawn. So a menu can leave
@@ -75,7 +78,7 @@ impl MenuItemKind {
 pub struct MenuItem {
     id: SharedString,
     name: SharedString,
-    icon: Option<IconSource>,
+    icon: Option<IconNow>,
     icon_size: Pixels,
     shortcut: Option<SharedString>,
     disabled: bool,
@@ -132,7 +135,14 @@ impl MenuItem {
             IconSource::Glyph(IconName::Close) => metrics::DISMISS_GLYPH_SIZE,
             _ => metrics::ICON_SIZE,
         };
-        self.icon = Some(icon);
+        self.icon = Some(Rc::new(move || icon.clone()));
+        self
+    }
+
+    /// Sets an icon that may still be on its way. It is asked for each time the menu is drawn, and has its place from the
+    /// first frame on, so that no name moves when it arrives. Whoever fetches it has to have the window drawn then.
+    pub fn icon_later(mut self, icon: impl Fn() -> IconSource + 'static) -> Self {
+        self.icon = Some(Rc::new(icon));
         self
     }
 

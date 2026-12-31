@@ -33,7 +33,7 @@ use super::{
     super::{disk, error, pcwstr, programs::why_not, text},
     items::{Group, ItemId, about, shell_name, window, window_or_none},
 };
-use crate::{App, OpenAs, Owner};
+use crate::{App, IconOf, OpenAs, Owner};
 
 /// Opens a file. Returns when the program has started, or when the person has answered whatever Windows asked.
 pub fn open(owner: Owner, path: &LocalPath, how: OpenAs) -> Result<()> {
@@ -106,7 +106,10 @@ fn open_with(path: &LocalPath, app: &App) -> Result<()> {
 pub fn apps_for(extension: &str) -> Result<Vec<App>> {
     let mut apps: Vec<App> = handlers(extension)?
         .into_iter()
-        .map(|(app, _)| app)
+        .map(|(app, handler)| App {
+            icon: icon_of(&handler),
+            ..app
+        })
         .collect();
     let default = default_app(extension);
     if let Some(at) = apps
@@ -118,15 +121,56 @@ pub fn apps_for(extension: &str) -> Result<Vec<App>> {
     Ok(apps)
 }
 
+/// Where the icon of a program is. Opens no file.
+fn icon_of(handler: &IAssocHandler) -> IconOf {
+    let (mut place, mut number) = (PWSTR::null(), 0);
+    // SAFETY: fills two variables of ours. The text is read once and then freed.
+    let file = unsafe {
+        let found = handler.GetIconLocation(&mut place, &mut number);
+        found.ok().and_then(|()| take(place))
+    };
+    let place = match file {
+        // `@{Package?ms-resource://...}`: a picture in a packaged app, which comes in many sizes, with and without a
+        // coloured plate. The shell knows which one is meant for a menu when it is asked for the app itself.
+        Some(file) if file.starts_with('@') => {
+            let app = handler.cast::<IObjectWithAppUserModelID>();
+            // SAFETY: as above.
+            let id = app.and_then(|app| unsafe { app.GetAppID() });
+            // SAFETY: as above.
+            let id = id.ok().and_then(|id| unsafe { take(id) });
+            id.map(|id| format!("{APPS}{id}"))
+        }
+        file => file,
+    };
+    IconOf::Program {
+        place: place.unwrap_or_default().into(),
+        number,
+    }
+}
+
+/// The folder of the shell with all apps, each by its id.
+pub const APPS: &str = r"shell:AppsFolder\";
+
+/// A text that Windows gave us to keep.
+///
+/// # Safety
+/// The text is null, or ends with a zero, came from the memory of COM and is not used again.
+unsafe fn take(text: PWSTR) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: the caller says so.
+    unsafe {
+        let own = String::from_utf16_lossy(text.as_wide());
+        CoTaskMemFree(Some(text.0.cast()));
+        Some(own)
+    }
+}
+
 fn handlers(extension: &str) -> Result<Vec<(App, IAssocHandler)>> {
     let mut found = Vec::new();
     // SAFETY: the texts Windows gives us are read once and then freed.
     unsafe {
-        let take = |text: PWSTR| {
-            let own = String::from_utf16_lossy(text.as_wide());
-            CoTaskMemFree(Some(text.0.cast()));
-            own
-        };
         let all = SHAssocEnumHandlers(pcwstr(&dotted(extension)), ASSOC_FILTER_RECOMMENDED);
         let all = all.map_err(error)?;
         loop {
@@ -138,7 +182,15 @@ fn handlers(extension: &str) -> Result<Vec<(App, IAssocHandler)>> {
             // One whose program was removed has no name. The others are still good.
             if let (Ok(name), Ok(id)) = (handler.GetUIName(), handler.GetName()) {
                 let (name, id) = (take(name), take(id));
-                found.push((App { name, id }, handler));
+                let app = App {
+                    name: name.unwrap_or_default(),
+                    id: id.unwrap_or_default(),
+                    icon: IconOf::Program {
+                        place: "".into(), // asked for by `apps_for` alone
+                        number: 0,
+                    },
+                };
+                found.push((app, handler));
             }
         }
     }
@@ -259,7 +311,7 @@ impl Shortcut {
 }
 
 /// `%windir%\x` as `C:\Windows\x`, without the zero at the end.
-fn expand(text: &[u16]) -> Vec<u16> {
+pub fn expand(text: &[u16]) -> Vec<u16> {
     let mut buffer = vec![0u16; 4096];
     // SAFETY: the text ends with a zero, as shell buffers do, and Windows is told the size of the buffer.
     let length =

@@ -358,3 +358,36 @@ fn icons_come_between_many_type_names() {
     assert!(names.iter().map(|(day, _)| day).eq(&days));
     assert_eq!(&*names[7].1, "20240007 File");
 }
+
+#[test]
+fn programs_have_their_own_icons() {
+    let _com = Apartment::enter(apartment::Waker::new());
+    let without = IconOf::Program {
+        place: r"C:\no such folder\a.exe".into(),
+        number: 0,
+    };
+    let without = icon(without, 24);
+    let mut packaged = 0;
+    for extension in ["jpg", "txt", "html", "mp3"] {
+        let apps = answer(|reply| WindowsShell::new().apps_for(extension.into(), reply)).unwrap();
+        assert!(!apps.is_empty(), "{extension}");
+        for app in apps {
+            let IconOf::Program { place, .. } = &app.icon else {
+                panic!("{app:?}")
+            };
+            packaged += usize::from(place.starts_with(launch::APPS));
+            for size in [16, 24, 32] {
+                let start = Instant::now();
+                let image = icon(app.icon.clone(), size);
+                println!("{extension} {} {size}: {:?}", app.name, start.elapsed());
+                assert_eq!((image.width, image.height), (size, size), "{app:?}");
+                let corners = image.pixels.chunks(4).filter(|pixel| pixel[3] < 128);
+                assert!(corners.count() > 0, "{app:?} has a plate or no alpha");
+                if size == 24 {
+                    assert_ne!(image.pixels, without.pixels, "{app:?}");
+                }
+            }
+        }
+    }
+    assert!(packaged > 0, "none from the Store: {packaged}");
+}

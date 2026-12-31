@@ -45,7 +45,7 @@ impl Icons for GenericIcons {
             let shape = match of {
                 IconOf::Folder | IconOf::NetworkDrive { .. } => Shape::Folder,
                 IconOf::LinkArrow => Shape::Arrow,
-                IconOf::Extension(_) => Shape::Page,
+                IconOf::Extension(_) | IconOf::Program { .. } => Shape::Page,
                 IconOf::Item(path) if path.to_path_buf().is_dir() => Shape::Folder,
                 IconOf::Item(_) => Shape::Page,
             };

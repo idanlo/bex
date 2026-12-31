@@ -224,7 +224,7 @@ struct Wanted {
 impl Wanted {
     fn look_up(self) {
         let turn = match self.of {
-            IconOf::Item(_) => Turn::Next,
+            IconOf::Item(_) | IconOf::Program { .. } => Turn::Next,
             _ => Turn::First, // for many rows
         };
         let this = self.clone();

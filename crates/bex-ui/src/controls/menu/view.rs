@@ -1023,7 +1023,8 @@ impl Menu {
             _ => None,
         }
         .map(|mark| Icon::new(mark).size(metrics::ICON_SIZE));
-        let icon = item.icon.clone().map(|icon| {
+        let icon = item.icon.as_ref().map(|icon| {
+            let icon = icon();
             let picture = matches!(icon, IconSource::Image(_));
             slot(Some(Icon::new(icon).size(item.icon_size)))
                 .when(picture && item.disabled, |slot| slot.opacity(0.4))
@@ -1097,8 +1098,8 @@ impl Menu {
                     .type_list(&theme.fonts)
                     .children(
                         item.icon
-                            .clone()
-                            .map(|icon| Icon::new(icon).size(item.icon_size)),
+                            .as_ref()
+                            .map(|icon| Icon::new(icon()).size(item.icon_size)),
                     )
                     .child(div().whitespace_nowrap().child(item.name.clone()));
                 self.render_control(spot, position + column, item, cx)

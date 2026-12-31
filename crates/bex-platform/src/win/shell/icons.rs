@@ -20,6 +20,7 @@ use bex_core::{
 use parking_lot::Mutex;
 use windows::{
     Win32::{
+        Foundation::SIZE,
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
         },
@@ -38,8 +39,8 @@ use windows::{
 
 use super::{
     super::{error, places::drive_kind},
-    bitmap::Icon,
-    launch::{Shortcut, association},
+    bitmap::{Bitmap, Icon},
+    launch::{APPS, Shortcut, association, expand},
     reach::{Look, is_shortcut, is_trusted, look, path_of, would_download},
 };
 use crate::{
@@ -77,6 +78,8 @@ enum Class {
 }
 
 const LINK_ARROW: Class = Class::Stock(SIID_LINK.0);
+/// A program without an icon of its own.
+const PROGRAM: Class = Class::Stock(SIID_APPLICATION.0);
 
 /// What Windows says about an item or a class.
 #[derive(Clone, Debug)]
@@ -178,6 +181,13 @@ impl IconCache {
                     return Some(icon);
                 }
                 self.type_of_item(path, waits)?
+            }
+            IconOf::Program { place, number } => {
+                let icon = program(place, *number, size, waits)?;
+                return Some(match icon {
+                    Some(icon) => Ok(Arc::new(icon)),
+                    None => self.picture_or_any(of, &self.class(PROGRAM), size),
+                });
             }
         };
         Some(self.picture_or_any(of, &found, size))
@@ -539,6 +549,47 @@ fn draw(found: &Found, size: u32) -> Result<Image> {
 fn registered(name: &[u16]) -> Option<(Arc<[u16]>, i32)> {
     let dot = name.iter().position(|&unit| unit == '.' as u16)?;
     icon_in_file(&association(&name[dot..], ASSOCSTR_DEFAULTICON)?)
+}
+
+/// The icon of a program, or `Some(None)` if it has none that can be looked at. `None` as in [`IconCache::icon`].
+fn program(place: &str, number: i32, size: u32, waits: Option<&WaitsFor>) -> Option<Option<Image>> {
+    let name: Vec<u16> = place.encode_utf16().chain([0]).collect();
+    if place.starts_with(APPS) {
+        let image = packaged(&name, size);
+        return Some(
+            image
+                .inspect_err(|e| log::debug!("no icon for {place}: {e}"))
+                .ok(),
+        );
+    }
+    let Some(file) = LocalPath::from_utf16(&expand(&name)) else {
+        return Some(None);
+    };
+    // A program can be on a server that is switched off.
+    Some(match look(&file, waits)? {
+        Look::Is(attrs) if !attrs.is_dehydrated() => {
+            extract(&Source::Known(file.to_shell().into(), number), size)
+        }
+        _ => None,
+    })
+}
+
+/// The picture of a packaged app. The shell chooses the one without a plate where the app has one.
+fn packaged(name: &[u16], size: u32) -> Result<Image> {
+    let side = size as i32;
+    // SAFETY: the name ends with a zero. The bitmap belongs to us.
+    let bitmap = unsafe {
+        let item: IShellItemImageFactory =
+            SHCreateItemFromParsingName(pcwstr(name), None).map_err(error)?;
+        item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY)
+            .map_err(error)?
+    };
+    // Its alpha is straight already.
+    let image = Bitmap(bitmap).image()?;
+    Ok(match image.width.max(image.height) > size {
+        true => image.scaled_down(size, size),
+        false => image,
+    })
 }
 
 /// The icon straight from its file at a size that is not in the lists.

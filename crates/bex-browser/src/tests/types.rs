@@ -27,6 +27,8 @@ struct Windows {
     pictures: Arc<AtomicUsize>,
     /// What the "New" menu offers.
     new: Arc<Mutex<Vec<NewItem>>>,
+    /// The programs that every type can be opened with.
+    apps: Arc<Mutex<Vec<Program>>>,
 }
 
 impl Shell for Windows {
@@ -45,7 +47,9 @@ impl Shell for Windows {
     fn new_items(&self, reply: Reply<Vec<NewItem>>) {
         reply(Ok(self.new.lock().clone()));
     }
-    fn apps_for(&self, _: Arc<str>, _: Reply<Vec<Program>>) {}
+    fn apps_for(&self, _: Arc<str>, reply: Reply<Vec<Program>>) {
+        reply(Ok(self.apps.lock().clone()));
+    }
     fn open(&self, _: Owner, _: LocalPath, _: OpenAs, _: Reply<()>) {}
     fn shortcut_target(&self, _: LocalPath, _: Reply<LocalPath>) {}
     fn properties(&self, _: Owner, _: Vec<LocalPath>, _: Reply<()>) {}
@@ -496,4 +500,61 @@ fn the_new_menu_has_the_icons_of_windows_before_it_opens(cx: &mut TestAppContext
     changed();
     f.settle();
     assert_eq!(asked(&windows), ["docx", "zip"]);
+}
+
+#[gpui::test]
+fn programs_come_with_their_icons_which_are_kept(cx: &mut TestAppContext) {
+    let disk = MemBackend::new();
+    small(&disk);
+    let (mut f, windows) = Windows::fixture(cx, r"C:\work", disk);
+    let of = |name: &str| IconOf::Program {
+        place: format!(r"C:\{name}.exe").into(),
+        number: 0,
+    };
+    let app = |name: &str| Program {
+        name: name.into(),
+        id: name.into(),
+        icon: of(name),
+    };
+    *windows.apps.lock() = vec![app("Paint"), app("Photos")];
+    let ask = |f: &mut Fixture| {
+        let asked =
+            f.cx.update(|_, cx| crate::context_menu::programs("jpg".into(), 16, cx));
+        f.settle();
+        use futures::FutureExt as _;
+        asked.now_or_never().expect("the list waits for no icon")
+    };
+    let asked = |windows: &Windows| {
+        let icons = windows.icons.lock();
+        let program = |(of, _): &&(IconOf, _)| matches!(of, IconOf::Program { .. });
+        icons.iter().filter(program).count()
+    };
+    let empty = |source: IconSource| match source {
+        IconSource::Image(image) => image.size(0).width.0 == 1,
+        IconSource::Glyph(_) => false,
+    };
+    windows.answer(|_| true); // the icon of any file is here, and must not stand in for a program
+
+    let apps = ask(&mut f);
+    let names: Vec<_> = apps.iter().map(|(app, _)| app.name.as_str()).collect();
+    assert_eq!(names, ["Paint", "Photos"]);
+    assert_eq!(asked(&windows), 2);
+    assert!(apps.iter().all(|(_, icon)| empty(icon.source())));
+    windows.answer(|icon| *icon == of("Paint"));
+    f.settle();
+    assert!(!empty(apps[0].1.source()), "in the menu that is open");
+    assert!(empty(apps[1].1.source()));
+    drop(apps);
+
+    windows.answer(|_| true);
+    f.settle();
+    let again = ask(&mut f);
+    assert_eq!(asked(&windows), 0, "kept, though no menu had them");
+    assert!(!empty(again[0].1.source()));
+
+    let changed = windows.changed.lock().clone().expect("somebody listens");
+    changed();
+    f.settle();
+    assert!(empty(ask(&mut f)[0].1.source()));
+    assert_eq!(asked(&windows), 2, "programs have changed");
 }
