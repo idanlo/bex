@@ -20,7 +20,7 @@ use gpui::{App, AppContext as _, Context, Entity, EntityId, SharedString, Subscr
 use crate::{
     playback::{Playback, Step},
     previews::{Pic, Place, Previews, Setup, Subject},
-    tags::{Cover, FormEvent, Part, TagForm},
+    tags::{Cover, FormEvent, Part, TagForm, Written},
 };
 
 /// The sound before and after is looked for among this many rows. Beyond them the buttons are off.
@@ -634,7 +634,8 @@ impl Previews {
                     self.go_back(cx);
                 }
             }
-            FormEvent::Saved { tags, about, cover } => {
+            FormEvent::Saved(written) => {
+                let Written { tags, about, cover } = &**written;
                 let location = form.read(cx).item.location.clone();
                 if let Some(say) = cx.global::<Setup>().say.clone() {
                     cx.defer(move |cx| say(SharedString::from("Tags saved."), cx));

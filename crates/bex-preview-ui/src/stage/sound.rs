@@ -850,7 +850,7 @@ fn loudness(
         .items_center()
         .child(
             IconButton::new(stage.part("player.mute", cx), icon, name)
-                .shortcut(Some("M").filter(|_| stage.place == crate::previews::Place::Pane))
+                .shortcut((stage.place == crate::previews::Place::Pane).then_some("M"))
                 .tooltip_placement(TooltipPlacement::Above)
                 .on_press(move |_, _, cx| {
                     mute.update(cx, |playback, cx| {

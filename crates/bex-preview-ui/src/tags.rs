@@ -199,14 +199,16 @@ pub(crate) struct Problem {
     pub programs: Vec<Program>,
 }
 
+/// What was saved: the tags of the file now, with its size and date.
+pub(crate) struct Written {
+    pub tags: Tags,
+    pub about: Option<std::fs::Metadata>,
+    pub cover: Cover,
+}
+
 /// What the previews do about a form.
 pub(crate) enum FormEvent {
-    /// These are the tags of the file now, with its size and date.
-    Saved {
-        tags: Tags,
-        about: Option<std::fs::Metadata>,
-        cover: Cover,
-    },
+    Saved(Box<Written>),
     /// It was not saved.
     Failed,
 }
@@ -550,11 +552,11 @@ impl TagForm {
             this.update(cx, |form, cx| {
                 form.saving = false;
                 match saved {
-                    Ok((tags, about)) => cx.emit(FormEvent::Saved {
+                    Ok((tags, about)) => cx.emit(FormEvent::Saved(Box::new(Written {
                         tags,
                         about,
                         cover: form.cover.clone(),
-                    }),
+                    }))),
                     Err(problem) => {
                         form.problem = Some(problem);
                         cx.emit(FormEvent::Failed);
