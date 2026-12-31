@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 bex-core = { workspace = true }
 bex-platform = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

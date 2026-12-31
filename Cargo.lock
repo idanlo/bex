@@ -749,6 +749,7 @@ version = "0.1.11"
 dependencies = [
  "bex-core",
  "bex-platform",
+ "flate2",
  "proptest",
  "tempfile",
 ]
