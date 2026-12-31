@@ -48,6 +48,9 @@ pub struct FolderView {
     /// Rows under headers by this column.
     #[serde(with = "saved_group")]
     pub group: Option<SortBy>,
+    /// The groups are in the other direction than usual, see [`group_descending`](Self::group_descending).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_reversed: bool,
     /// Columns of Details in order, with the name first. Empty: the usual ones.
     pub columns: Vec<Column>,
 }
@@ -102,6 +105,12 @@ impl FolderView {
     pub const ICONS: RangeInclusive<u32> = 48..=256;
     /// How much larger they get with one step.
     pub const ICON_STEP: u32 = 16;
+
+    /// Whether the last group comes first. As in File Explorer, that is usual for dates and sizes: Today is on top, and
+    /// names and types go from A to Z.
+    pub fn group_descending(&self) -> bool {
+        self.group.is_some_and(|by| Sort::new(by).descending) != self.group_reversed
+    }
 
     /// How large the icons are, or `None` for Details.
     pub fn icons(&self) -> Option<u32> {
@@ -234,6 +243,7 @@ mod tests {
             icon_size: 0,
             sort: Sort::new(SortBy::Modified),
             group: Some(SortBy::Modified),
+            group_reversed: false,
             columns: vec![Column {
                 id: "size".into(),
                 width: 90.0,
@@ -252,6 +262,24 @@ mod tests {
 
         views.set(&at(r"C:\USERS\me"), None);
         assert!(views.is_empty());
+    }
+
+    #[test]
+    fn groups_have_a_usual_direction() {
+        let descending = |group, group_reversed| {
+            let view = FolderView {
+                group,
+                group_reversed,
+                ..FolderView::default()
+            };
+            let text = serde_json::to_string(&view).unwrap();
+            assert_eq!(text.contains("group_reversed"), group_reversed, "{text}");
+            assert_eq!(serde_json::from_str::<FolderView>(&text).unwrap(), view);
+            view.group_descending()
+        };
+        assert!(descending(Some(SortBy::Modified), false) && descending(Some(SortBy::Size), false));
+        assert!(!descending(Some(SortBy::Name), false) && !descending(Some(SortBy::Type), false));
+        assert!(!descending(Some(SortBy::Modified), true) && descending(Some(SortBy::Name), true));
     }
 
     #[test]

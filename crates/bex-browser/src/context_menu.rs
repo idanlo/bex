@@ -11,7 +11,7 @@ use futures::channel::oneshot;
 use gpui::{App, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Window, point, px};
 
 use crate::{
-    commands::{command_entries, owner_of, sort_menu, view_menu},
+    commands::{command_entries, group_by, owner_of, sort_choices, view_choices},
     network::disconnect_entry,
     shared::{Shared, menu_icon_size},
     tab::{FilesTab, is_archive_file},
@@ -46,6 +46,9 @@ impl FilesTab {
         if self.ready().is_none() {
             return;
         }
+        if let Some(section) = self.header_at(event.position) {
+            return self.header_right_down(section, cx);
+        }
         let row = self.row_at(event.position);
         self.change_selection(cx, |selection, snapshot| match row {
             Some(row) => {
@@ -73,6 +76,9 @@ impl FilesTab {
             return;
         }
         self.menu_at = event.position;
+        if let Some(section) = self.header_at(event.position) {
+            return self.open_group_menu(section, false, window, cx);
+        }
         if event.modifiers.shift {
             self.show_more_options(true, window, cx);
         } else {
@@ -95,6 +101,15 @@ impl FilesTab {
             return;
         };
         let bounds = listing.scroll.0.borrow().base_handle.bounds();
+        if let Some(section) = listing.focused_header() {
+            let header = self.header_bounds(section);
+            let in_sight = header
+                .filter(|at| at.bottom() > bounds.top() && at.top() < bounds.bottom())
+                .map(|at| point(at.left() + px(12.), at.bottom()));
+            self.menu_at =
+                in_sight.unwrap_or_else(|| point(bounds.left() + px(12.), bounds.top() + px(12.)));
+            return self.open_group_menu(section, true, window, cx);
+        }
         let row = listing.selection.focused_row(&listing.snapshot);
         let row = row
             .filter(|_| !listing.selection.is_empty())
@@ -616,8 +631,14 @@ fn empty_space_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
             .into()
     };
     let mut entries: Vec<MenuEntry> = vec![
-        submenu("view", "View", IconName::View, view_menu(scope, cx)),
-        submenu("sort", "Sort by", IconName::Sort, sort_menu(scope, cx)),
+        submenu(
+            "view",
+            "View",
+            IconName::View,
+            view_choices(scope, None, cx),
+        ),
+        submenu("sort", "Sort by", IconName::Sort, sort_choices(scope, cx)),
+        group_by(scope, cx),
         MenuEntry::Separator,
     ];
     entries.extend(command_entries(&["files.paste", "files.undo"], scope, cx));

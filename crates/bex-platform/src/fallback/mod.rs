@@ -12,6 +12,7 @@ use std::{
 };
 
 use bex_core::{
+    dir::Days,
     entry::{Time, civil_from_days},
     error::{Error, Result},
     path::LocalPath,
@@ -143,6 +144,10 @@ impl Format for GenericFormat {
         let minutes = seconds.rem_euclid(86_400) / 60;
         let (hour, half) = (minutes / 60, if minutes < 720 { "AM" } else { "PM" });
         format!("{}:{:02} {half}", (hour + 11) % 12 + 1, minutes % 60)
+    }
+
+    fn days(&self) -> Days {
+        Days::in_utc(Time::now())
     }
 }
 

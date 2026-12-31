@@ -48,6 +48,7 @@ struct Menu {
 pub(crate) fn options() -> ViewOptions {
     ViewOptions {
         sort: Sort::new(SortBy::Name),
+        group: None,
         filter: String::new(),
         show_hidden: true,
         show_protected: true,

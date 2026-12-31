@@ -78,6 +78,7 @@ pub(super) struct Drives {
     changed: Arc<Mutex<Option<Changed>>>,
     /// The folder of the person who is signed in. Windows always has one, and most tests don't care.
     pub(super) profile: Arc<Mutex<Option<LocalPath>>>,
+    pub(super) downloads: Arc<Mutex<Option<LocalPath>>>,
     /// What File Explorer and Clover say. Neither is there without it.
     pub(super) outside: Arc<Mutex<HashMap<PinSource, Result<OutsidePins>>>>,
 }
@@ -96,6 +97,9 @@ impl Places for Drives {
     fn known_folder(&self, which: KnownFolder) -> Option<LocalPath> {
         if which == KnownFolder::Profile {
             return self.profile.lock().clone();
+        }
+        if which == KnownFolder::Downloads {
+            return self.downloads.lock().clone();
         }
         (which == KnownFolder::Documents).then(|| LocalPath::parse(r"C:\work").expect("a path"))
     }

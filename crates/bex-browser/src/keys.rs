@@ -3,10 +3,13 @@
 use std::time::{Duration, Instant};
 
 use bex_core::dir::{Selection, Snapshot};
-use bex_workbench::actions::{ListMove, ListStep, MoveInList};
+use bex_workbench::{
+    OverlayStack,
+    actions::{ListMove, ListStep, MoveInList},
+};
 use gpui::{Context, KeyDownEvent, Pixels, ScrollStrategy, Task, Window, point, px};
 
-use crate::{listing::Listing, tab::FilesTab};
+use crate::{groups::Stop, listing::Listing, tab::FilesTab};
 
 /// After this long without a letter, typing starts over.
 const TYPING_ENDS: Duration = Duration::from_millis(1000);
@@ -69,9 +72,28 @@ impl TypeAhead {
 
 /// The rows that are completely visible, the last one included.
 pub(crate) fn visible_rows(listing: &Listing) -> (usize, usize) {
+    if listing.plan.is_grouped() {
+        let view = in_sight(listing);
+        let whole = |row: &usize| {
+            let at = listing.plan.extent(Stop::Row(*row));
+            at.start >= view.start - px(0.5) && at.end <= view.end + px(0.5)
+        };
+        let pieces = listing.plan.pieces(view.clone()).into_iter();
+        let mut rows = pieces.flat_map(|piece| piece.rows).filter(whole);
+        let first = rows.next().unwrap_or(0);
+        return (first, rows.last().unwrap_or(first));
+    }
     let (first, last) = visible_lines(listing);
     let per_line = listing.lines.per_line;
     (first * per_line, last * per_line + per_line - 1)
+}
+
+/// What of the list is on the screen, from the top of its first row or header.
+fn in_sight(listing: &Listing) -> std::ops::Range<Pixels> {
+    let state = listing.scroll.0.borrow();
+    let scrolled = -state.base_handle.offset().y;
+    let height = state.last_item_size.map_or(px(0.), |size| size.item.height);
+    scrolled..scrolled + height
 }
 
 /// The same for lines, of which each is a row in Details.
@@ -121,6 +143,24 @@ fn target(step: ListStep, listing: &Listing) -> Option<usize> {
     })
 }
 
+/// The same in a list with headers. `walks`: only from row to row, for Quick Look, which has nothing to show for a header.
+fn stop_for(step: ListStep, listing: &Listing, walks: bool) -> Option<Stop> {
+    let from = listing.focused_stop()?;
+    let arrow = !matches!(
+        step,
+        ListStep::First | ListStep::Last | ListStep::PageUp | ListStep::PageDown
+    );
+    if arrow && listing.fresh {
+        return Some(from);
+    }
+    if walks && matches!(step, ListStep::Up | ListStep::Down) {
+        let row = listing.selection.focused_row(&listing.snapshot)?;
+        let next = listing.plan.next_shown(row, step == ListStep::Down);
+        return Some(next.map_or(from, Stop::Row));
+    }
+    Some(listing.plan.step(step, from, in_sight(listing)))
+}
+
 impl FilesTab {
     pub(crate) fn move_in_list(
         &mut self,
@@ -132,11 +172,16 @@ impl FilesTab {
             return self.page_move(action, window, cx);
         }
         self.typed.forget();
+        let is_sideways = matches!(action.to, ListStep::Left | ListStep::Right);
+        let plain = action.how == ListMove::Select;
+        if is_sideways && plain && self.turn_header(action.to == ListStep::Right, cx) {
+            return;
+        }
         let Some(listing) = self.ready() else {
             return;
         };
-        let is_sideways = matches!(action.to, ListStep::Left | ListStep::Right);
-        if is_sideways && listing.lines.cells.is_none() {
+        let on_header = listing.focused_header().is_some();
+        if is_sideways && listing.lines.cells.is_none() && !on_header {
             let handle = listing.scroll.0.borrow().base_handle.clone();
             let step = if action.to == ListStep::Left {
                 SIDEWAYS
@@ -148,7 +193,19 @@ impl FilesTab {
             handle.set_offset(point(across, handle.offset().y));
             return cx.notify();
         }
-        let Some(row) = target(action.to, listing) else {
+        let row = if listing.plan.is_grouped() {
+            // Whatever lies over the list and leaves it the keyboard is Quick Look.
+            let walks = !OverlayStack::of(window, cx).read(cx).is_empty();
+            let stop = self.ready().and_then(|now| stop_for(action.to, now, walks));
+            match stop {
+                Some(Stop::Header(section)) => return self.go_to_header(section, action.how, cx),
+                Some(Stop::Row(row)) => Some(row),
+                None => None,
+            }
+        } else {
+            target(action.to, listing)
+        };
+        let Some(row) = row else {
             return;
         };
         self.change_selection(cx, |selection, snapshot| match action.how {
@@ -160,9 +217,10 @@ impl FilesTab {
         self.show_row(row);
     }
 
-    /// Scrolls just as far as it takes to see a row.
-    pub(crate) fn show_row(&self, row: usize) {
-        if let Some(listing) = &self.listing {
+    /// Scrolls just as far as it takes to see a row, and opens its group if that is closed.
+    pub(crate) fn show_row(&mut self, row: usize) {
+        if let Some(listing) = &mut self.listing {
+            listing.open_group_of(row);
             listing.scroll_to_row(row, ScrollStrategy::Nearest);
         }
     }
@@ -173,19 +231,22 @@ impl FilesTab {
         let Some(listing) = &self.listing else {
             return self.keep_focused_thing_in_view(cx);
         };
-        let Some(row) = listing.selection.focused_row(&listing.snapshot) else {
+        let Some(stop) = listing.focused_stop() else {
             return;
         };
         let handle = listing.scroll.0.borrow().base_handle.clone();
-        let top = listing.lines.top_of(row) + handle.offset().y;
-        if top + listing.lines.height > px(0.) && top < handle.bounds().size.height {
-            self.show_row(row);
+        let (at, scrolled) = (listing.plan.extent(stop), handle.offset().y);
+        if at.end + scrolled > px(0.) && at.start + scrolled < handle.bounds().size.height {
+            self.show_stop(stop);
         }
     }
 
     /// Ctrl+Space.
     pub(crate) fn toggle_focused(&mut self, cx: &mut Context<Self>) {
         self.typed.forget();
+        if let Some(section) = self.ready().and_then(Listing::focused_header) {
+            return self.toggle_items(section, cx);
+        }
         self.on_focused(cx, Selection::toggle);
     }
 
@@ -207,6 +268,9 @@ impl FilesTab {
         if self.typed.is_live(cx.background_executor().now()) {
             self.type_letter(" ", cx);
             return true;
+        }
+        if let Some(done) = self.space_on_header(cx) {
+            return done;
         }
         let Some(listing) = self.ready() else {
             return self.listing.is_some(); // the page decides for itself
@@ -256,7 +320,19 @@ impl FilesTab {
         };
         let focus = listing.selection.focused_row(&listing.snapshot);
         let (snapshot, fresh) = (listing.snapshot.clone(), listing.fresh);
-        let find = |text: &str, start| snapshot.find_prefix(text, start);
+        let plan = listing.plan.clone();
+        // What is in closed groups is passed over, as in File Explorer.
+        let find = |text: &str, start: usize| {
+            let mut from = start;
+            for _ in 0..=plan.sections().len() {
+                let found = snapshot.find_prefix(text, from)?;
+                match plan.stop_of(found) {
+                    Stop::Row(row) => return Some(row),
+                    Stop::Header(section) => from = plan.sections()[section].rows.end,
+                }
+            }
+            None
+        };
         let found = self.typed.add(typed, now, focus, fresh, find);
         self.typed.ends = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_ENDS).await;

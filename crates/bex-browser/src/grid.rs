@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::{
+    groups::Piece,
     header::{FOLDER_ROOM, ROW_MARGIN},
     list::{Look, RowState, name_field},
     mouse::LIST_TOP,
@@ -38,6 +39,8 @@ pub(crate) struct Lines {
     pub height: Pixels,
     /// `None` in Details.
     pub cells: Option<Cells>,
+    /// How high the header of a group is, in a list that has any.
+    pub header: Pixels,
 }
 
 /// The cells of a grid.
@@ -71,6 +74,7 @@ impl Lines {
             per_line: 1,
             height: row_height.max(px(1.)),
             cells: None,
+            header: px(0.),
         }
     }
 
@@ -87,7 +91,12 @@ impl Lines {
             per_line: per_line.max(1.) as usize,
             height: cells.size.height + metrics::ICON_CELL_GAP,
             cells: Some(cells),
+            header: px(0.),
         }
+    }
+
+    pub fn with_header(self, header: Pixels) -> Self {
+        Self { header, ..self }
     }
 
     /// The size of the pictures, in a grid.
@@ -131,10 +140,11 @@ impl FilesTab {
     /// How a list with this view is laid out, in the room it had when it was drawn last.
     pub(crate) fn lines_for(&self, view: &FolderView, cx: &App) -> Lines {
         let theme = cx.theme();
-        match view.icons() {
+        let lines = match view.icons() {
             Some(size) => Lines::grid(px(size as f32), self.list_width, theme.fonts.scale),
             None => Lines::details(theme.sizes.row_height),
-        }
+        };
+        lines.with_header(theme.sizes.group_header_height)
     }
 
     /// The grid. How many cells fit beside each other is known once the list knows its width, in this very frame.
@@ -164,7 +174,16 @@ impl FilesTab {
                 if asked.get() <= MEASURED && range == (0..1) && count > 1 {
                     return vec![div().w_full().h(lines.height).into_any_element()];
                 }
-                tab.render_lines(range, lines, &look, window, cx)
+                let rows = tab.shown().map_or(0, |listing| listing.snapshot.len());
+                let all = Piece {
+                    section: 0,
+                    header: false,
+                    from: 0,
+                    rows: lines.rows_in(range.clone(), rows),
+                    lines: range,
+                };
+                let drawn = tab.render_lines(&[all], lines, &look, window, cx);
+                drawn.into_iter().flatten().collect()
             }),
         )
         .track_scroll(&scroll)
@@ -175,20 +194,19 @@ impl FilesTab {
         .into_any_element()
     }
 
-    fn render_lines(
+    /// Lines of cells, for each piece of the list on the screen.
+    pub(crate) fn render_lines(
         &mut self,
-        range: Range<usize>,
+        pieces: &[Piece],
         lines: Lines,
         look: &Look,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<Vec<AnyElement>> {
         let tab = cx.entity_id();
-        let (Some(listing), Some(cells)) = (self.shown(), lines.cells) else {
+        let Some(cells) = lines.cells else {
             return Vec::new();
         };
-        let rows = lines.rows_in(range.clone(), listing.snapshot.len());
-        let first = rows.start;
         let width = self.list_width;
         let far = self.is_on_network(cx);
         let scale = self.scale;
@@ -196,7 +214,8 @@ impl FilesTab {
         let icons = Shared::of(cx).icons.clone();
         icons.update(cx, |icons, _| icons.show_large(size));
         self.in_grid = true;
-        let in_view = self.rows_in_view(rows, cx);
+        let ranges: Vec<_> = pieces.iter().map(|piece| piece.rows.clone()).collect();
+        let in_view = self.rows_in_view(&ranges, cx);
         let wanted: Vec<_> = in_view
             .iter()
             .map(|(row, ..)| row.picture.clone())
@@ -205,38 +224,41 @@ impl FilesTab {
         let own = pictures.update(cx, |pictures, cx| {
             pictures.in_view(tab, &wanted, size, far, cx)
         });
-        range
-            .map(|line| {
-                let beside = lines.rows_in(line..line + 1, first + in_view.len());
-                let mut renamed = None;
-                let mut children = Vec::with_capacity(beside.len());
-                for index in beside {
-                    let (row, state, renaming) = &in_view[index - first];
-                    let left = lines.left_of(index);
-                    let picture = match &own[index - first] {
-                        Some(own) => {
-                            draw(&own.image, own.fills, own.is_thumbnail, &cells, scale, cx)
-                        }
-                        None => type_icon(row, &cells, scale, cx),
-                    };
-                    let hides_name = renaming.is_some();
-                    let cell =
-                        render_cell(row, *state, picture, hides_name, &cells, look, window, cx);
-                    children.push(cell.absolute().top_0().left(left).into_any_element());
-                    if let Some(renaming) = renaming {
-                        renamed = Some(name_box(renaming, left, &cells, width, cx));
-                    }
+        let mut items = in_view.iter().zip(&own);
+        let mut line = |cells_in_it: usize| {
+            let mut renamed = None;
+            let mut children = Vec::with_capacity(cells_in_it);
+            for (beside, ((row, state, renaming), own)) in
+                items.by_ref().take(cells_in_it).enumerate()
+            {
+                let left = lines.left_of(beside);
+                let picture = match own {
+                    Some(own) => draw(&own.image, own.fills, own.is_thumbnail, &cells, scale, cx),
+                    None => type_icon(row, &cells, scale, cx),
+                };
+                let hides_name = renaming.is_some();
+                let cell = render_cell(row, *state, picture, hides_name, &cells, look, window, cx);
+                children.push(cell.absolute().top_0().left(left).into_any_element());
+                if let Some(renaming) = renaming {
+                    renamed = Some(name_box(renaming, left, &cells, width, cx));
                 }
-                // Over the names beside it: a name needs more room than a cell has.
-                children.extend(renamed.map(IntoElement::into_any_element));
-                div()
-                    .relative()
-                    .w_full()
-                    .h(lines.height)
-                    .children(children)
-                    .into_any_element()
-            })
-            .collect()
+            }
+            // Over the names beside it: a name needs more room than a cell has.
+            children.extend(renamed.map(IntoElement::into_any_element));
+            div()
+                .relative()
+                .w_full()
+                .h(lines.height)
+                .children(children)
+                .into_any_element()
+        };
+        let drawn = pieces.iter().map(|piece| {
+            let inside = piece.rows.end - piece.from;
+            let each = piece.lines.clone();
+            each.map(|at| line(lines.rows_in(at..at + 1, inside).len()))
+                .collect()
+        });
+        drawn.collect()
     }
 
     /// The tab shows rows, or nothing: no picture is fetched for it any more.

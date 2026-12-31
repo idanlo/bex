@@ -50,6 +50,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
     };
     let view = || ViewOptions {
         sort: Sort::new(SortBy::Name),
+        group: None,
         filter: Default::default(),
         show_hidden: true,
         show_protected: true,

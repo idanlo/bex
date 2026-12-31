@@ -103,6 +103,9 @@ These are targets for the build, not measurements.
 | Ctrl with any of these | Moves focus only | MS |
 | Ctrl+Shift with any of these | Adds the range to what was already selected | Known |
 | Ctrl+Space | Selects or deselects the focused item | Known |
+| Up, Down to a group header | Selects the items of the group. In the icon views Left and Right go there too, over the edge of a group | Known |
+| Left, Right on a group header | Closes the group, opens it. Right on an open one goes to its first item | Known |
+| Enter on a group header | Closes or opens the group | Bex |
 | Space | If the focused item isn't selected, selects it. Otherwise opens Quick Look, and Space again closes it | Bex |
 | Ctrl+A | Selects everything. Includes collapsed groups | MS |
 | Letters, digits, most punctuation | Type-ahead, described below | Known |
@@ -190,7 +193,7 @@ Three separate things: the **selection** (any number of items), the **focus** (o
 | Right-click on an unselected item | Only this item | This item | This item |
 | Right-click on empty space | Nothing | Stays | Stays |
 | Type-ahead | Only the match | The match | The match |
-| Click on a group header | The items in the group | First of them | First of them |
+| Click on a group header | The items in the group. On its chevron: nothing changes, and the group closes or opens. A double-click does that too | First of them | First of them |
 
 - Selection happens when the button goes **down**. The exception is a plain press on one of several selected items: it waits for the button to come up, because it may be the start of a drag.
 - The anchor and the selection follow the items, not their positions. Sorting, grouping, a new file appearing or a refresh keep both. If the anchor disappears, the focused item takes over.
@@ -486,7 +489,7 @@ Enabled when:
 - **New:** Folder (Ctrl+Shift+N) · Shortcut — the file types Windows registers, such as Text Document. On this PC, Folder and each type have the icon that Windows shows for them; until Windows has given it, a drawn one.
 - **Sort:** Name · Date modified · Type · Size — Ascending · Descending — Group by ▸
 - **View:** Extra large icons · Large icons · Medium icons · Details — Row height ▸ (Compact, Default, Comfortable) · Group by ▸ — File name extensions · Hidden items · Folder sizes — Preview pane (Alt+P). The first group is one choice, the third is on or off for each. At a size between the three, none of the first group is marked.
-- **Group by:** None · Name · Date modified · Type · Size.
+- **Group by:** None · Name · Date modified · Type · Size — Ascending · Descending. The last two are for the groups, and greyed out without any. Choosing a grouping starts with the newest or the largest first, and with names and types from A.
 - **See more:** Undo move (Ctrl+Z) · Redo — Select all · Select none · Invert selection — Copy as path · Open in terminal · Scan storage · Open in File Explorer — Properties — Put tabs on the side · Settings. The last two belong to the window and end the menu of every kind of tab: in a terminal after Find… · Select all.
 
 "Undo" names what it undoes: "Undo move", "Undo rename", "Undo delete".
@@ -503,7 +506,14 @@ Tooltips on icon-only buttons give name and shortcut: "Rename (F2)". Buttons wit
 - **Sizes** are in the largest unit with three digits: `9.41 KB`, `74.6 KB`, `612 MB`, `1.84 GB`. Under 1,024 bytes: "812 bytes". Units are 1,024-based, as in Windows. The tooltip on a size gives exact bytes.
 - **Dates** use the short formats from Windows region settings.
 - **Changes on disk** appear within 200 ms and don't move what is under the pointer. If more than 1,000 changes come at once, the folder reloads instead.
-- **Groups** by date: Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Earlier this year, A long time ago. A chevron closes a group. Its menu has "Collapse all groups" and "Expand all groups".
+- **Groups** are File Explorer's. A header has a chevron, the name and the number of items; it spans the width in the icon views too, and the cells begin a new line below it. Empty groups are not there. Inside a group the folder's own order holds, which choosing a grouping doesn't change.
+  - Name: 0 – 9, A – H, I – P, Q – Z, Other. Hebrew names are in Other.
+  - Date modified: A long time ago, Earlier this year, Last month, Earlier this month, Last week, Earlier this week, Yesterday, Today, Tomorrow, Later this week, Next week, Later this month, Later this year, Sometime in the future. A week begins on the day set in Windows. The nearest name wins: yesterday is "Yesterday" also when it was last month. After midnight the groups change when the folder is sorted, refreshed or opened, or when its tab or window comes to the front, not by themselves.
+  - Type: the text of the Type column, from A to Z.
+  - Size: Empty (0 KB), Tiny (0 - 16 KB), Small (16 KB - 1 MB), Medium (1 - 128 MB), Large (128 MB - 1 GB), Huge (1 - 4 GB), Gigantic (>4 GB), Unspecified. Folders are Unspecified.
+  - The menu of a header has "Collapse all groups" and "Expand all groups". A closed group is filled as a selected row is when all its items are selected. Selecting from above a closed group to below it takes its items along. Letters pass closed groups by, and so does walking in Quick Look. An item that is looked for, made or renamed opens its group.
+  - Closed groups stay closed while the tab is open, also after Back. Another grouping and the next start open them.
+  - Headers scroll with the list. Search results start without groups. Of an S3 folder that is still being read, the groups have what has come so far.
 - **Item tooltip**, after a second on the icon or name: the full name if it was shortened, then type, size and date. For folders the first five names inside, if already known.
 
 ### Rename
@@ -1297,7 +1307,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `files` | "Files". Description: the folder's path | `List` | List |
 | `files.row:0` and on, a row or a cell of an icon view | File name. Description: "PDF Document, 3.61 MB, modified 12/23/2026 8:55 AM" and "cut" when it is | `ListItem`, selected, position and size of set | ListItem |
 | `files.row:0.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | The text in that column. The icon views have only `.name` | `Label` | Text |
-| `files.group:Today` | "Today, 4 items" | `Button`, expanded | Button |
+| `files.group:Today` and so on, by the name of the group | "Today, 4 items" | `Button`, expanded | Button |
 | `files.header.name`, `.modified`, `.type`, `.size`, in search results also `.folder` | "Name", and so on. Description: "Sorted, ascending" | `ColumnHeader` | DataItem |
 | `files.rename` | "Rename". Value: the text | `TextInput` | Edit |
 | `files.message` | The empty or error text | `Label` | Text |
@@ -1332,6 +1342,8 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | **Menus** | | | |
 | `menu` | "Context menu", or the button's name | `Menu` | Menu |
 | `menu.open`, `menu.quicklook`, `menu.extracthere`, … | The item's text | `MenuItem` | MenuItem |
+| `menu.group`, `menu.group.none`, `.name`, `.datemodified`, `.type`, `.size`, `.ascending`, `.descending` | "Group by", and its choices | `MenuItem`, `MenuItemRadio` | MenuItem, RadioButton |
+| `menu.collapsegroups`, `menu.expandgroups` | "Collapse all groups", "Expand all groups" | `MenuItem` | MenuItem |
 | `menu.copynetworkpath` | "Copy network path" | `MenuItem` | MenuItem |
 | `menu.moveup`, `menu.movedown` | "Move up", "Move down", for a pinned folder | `MenuItem` | MenuItem |
 | `menu.fileexplorer` | "Open in File Explorer" | `MenuItem` | MenuItem |

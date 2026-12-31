@@ -1,6 +1,6 @@
 //! Numbers, sizes and dates as text.
 
-use bex_core::entry::Time;
+use bex_core::{dir::Days, entry::Time};
 
 /// Writes values the way Windows does for the person's region and settings.
 ///
@@ -25,4 +25,8 @@ pub trait Format: Send + Sync {
 
     /// Short time of day: `3:04 PM`. Empty for an unknown time.
     fn time(&self, time: Time) -> String;
+
+    /// When today, last week and the others begin, in the local time zone and with weeks as the person has them. For
+    /// rows that are grouped by date. Asks for the time: not per row.
+    fn days(&self) -> Days;
 }

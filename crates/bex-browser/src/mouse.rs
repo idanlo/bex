@@ -11,7 +11,12 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use crate::{grid::Lines, header::ROW_MARGIN, tab::FilesTab, tips::Part};
+use crate::{
+    groups::{Plan, Stop},
+    header::ROW_MARGIN,
+    tab::FilesTab,
+    tips::Part,
+};
 
 /// How far the pointer moves before a press becomes a drag: Windows' own distance.
 const DRAG_DISTANCE: Pixels = px(4.);
@@ -72,19 +77,40 @@ pub(crate) struct Marquee {
 }
 
 /// Where things are in the list on the screen.
-#[derive(Clone, Copy)]
-struct Geometry {
+#[derive(Clone)]
+pub(crate) struct Geometry {
     bounds: Bounds<Pixels>,
     offset: Pixels,
     /// How far the list is scrolled sideways: zero or less.
     across: Pixels,
     /// Where the last column ends. What is right of it belongs to the folder.
     end: Pixels,
-    lines: Lines,
-    rows: usize,
+    plan: Plan,
 }
 
 impl Geometry {
+    /// The left edge of the list, in the window.
+    pub fn left(&self) -> Pixels {
+        self.bounds.left()
+    }
+
+    /// The header at a point of the window. It is as wide as the list, however far that is scrolled sideways.
+    pub fn header_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let beside = at.x - self.bounds.left();
+        let on = beside >= ROW_MARGIN && at.x < self.bounds.right() - metrics::LIST_MARGIN_END;
+        match self.plan.at(self.inside(at).y)? {
+            (section, None) if on => Some(section),
+            _ => None,
+        }
+    }
+
+    /// Where a header is in the window.
+    pub fn header_bounds(&self, section: usize) -> Bounds<Pixels> {
+        let at = self.plan.extent(Stop::Header(section));
+        let origin = self.bounds.origin + point(ROW_MARGIN, LIST_TOP + self.offset + at.start);
+        Bounds::new(origin, size(px(200.), at.end - at.start))
+    }
+
     /// A point of the window, from the top left of the first row.
     fn inside(&self, at: Point<Pixels>) -> Point<Pixels> {
         point(
@@ -99,40 +125,58 @@ impl Geometry {
         if inside.y < px(0.) || inside.x < ROW_MARGIN || inside.x >= self.end {
             return None;
         }
-        let line = (inside.y / self.lines.height).floor() as usize;
-        let mut row = line * self.lines.per_line;
-        if let Some(cells) = &self.lines.cells {
+        let lines = &self.plan.lines;
+        let (section, line) = self.plan.at(inside.y)?;
+        let line = line?;
+        let rows = &self.plan.sections()[section].rows;
+        let mut row = rows.start + line * lines.per_line;
+        if let Some(cells) = &lines.cells {
             // What is between the cells belongs to the folder.
             row += ((inside.x - ROW_MARGIN) / cells.pitch()).floor() as usize;
-            let in_cell = inside - point(self.lines.left_of(row), self.lines.top_of(row));
+            if row >= rows.end {
+                return None;
+            }
+            let in_cell = inside - point(self.plan.left_of(row), self.plan.top_of(row));
             if in_cell.x >= cells.size.width || in_cell.y >= cells.size.height {
                 return None;
             }
         }
-        (row < self.rows).then_some(row)
+        (row < rows.end).then_some(row)
     }
 
     /// Where a row is in the window. In Details it is as wide as a menu that opens at it needs.
     fn bounds_of(&self, row: usize) -> Bounds<Pixels> {
         let origin = self.bounds.origin + point(self.across, LIST_TOP + self.offset);
         Bounds::new(
-            origin + point(self.lines.left_of(row), self.lines.top_of(row)),
-            match &self.lines.cells {
+            origin + point(self.plan.left_of(row), self.plan.top_of(row)),
+            match &self.plan.lines.cells {
                 Some(cells) => cells.size,
-                None => size(px(200.), self.lines.height),
+                None => size(px(200.), self.plan.lines.height),
             },
         )
     }
 
-    /// The rows that a rectangle between two points touches, in one range for each line of a grid.
+    /// The rows that a rectangle between two points touches. Headers and what is behind them don't count.
     fn touched(&self, a: Point<Pixels>, b: Point<Pixels>) -> Touched {
-        let height = self.lines.height;
+        let sections = self.plan.sections().iter().enumerate();
+        let open = sections.filter(|(_, section)| !section.closed);
+        let blocks = open.filter_map(|(at, section)| {
+            let body = point(px(0.), self.plan.body(at));
+            let block = self.touched_in(section.rows.len(), a - body, b - body);
+            (!block.is_empty()).then_some((section.rows.start, block))
+        });
+        Touched(blocks.collect())
+    }
+
+    /// The same in a section of so many rows, from its first line.
+    fn touched_in(&self, rows: usize, a: Point<Pixels>, b: Point<Pixels>) -> Block {
+        let height = self.plan.lines.height;
         let (top, bottom) = (a.y.min(b.y), a.y.max(b.y));
         let first = (top / height).floor().max(0.) as usize;
         let end = (bottom / height).ceil().max(0.) as usize;
-        let per_line = self.lines.per_line;
-        let Some(cells) = &self.lines.cells else {
-            return Touched::new(first..end, 0..1, 1, self.rows);
+        let per_line = self.plan.lines.per_line;
+        let Some(cells) = &self.plan.lines.cells else {
+            return Block::new(first..end, 0..1, 1, rows);
         };
         // The space between cells is at the bottom and at the right of each.
         let below = top - height * first as f32 >= cells.size.height;
@@ -140,25 +184,52 @@ impl Geometry {
         let first_beside = (left / cells.pitch()).floor().max(0.) as usize;
         let beyond = left - cells.pitch() * first_beside as f32 >= cells.size.width;
         let end_beside = (right / cells.pitch()).ceil().max(0.) as usize;
-        Touched::new(
+        Block::new(
             first + usize::from(below)..end,
             first_beside + usize::from(beyond)..end_beside.min(per_line),
             per_line,
-            self.rows,
+            rows,
         )
     }
 }
 
-/// The cells that the selection rectangle touches: so many lines, and in each the same ones beside each other.
+/// What the selection rectangle touches: in each group it reaches, by the first row of the group.
+#[derive(Debug)]
+struct Touched(Vec<(usize, Block)>);
+
+impl Touched {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The rows, in as few pieces as possible.
+    fn ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        self.0.iter().flat_map(|(from, block)| {
+            let ranges = block.ranges();
+            ranges.map(move |rows| from + rows.start..from + rows.end)
+        })
+    }
+
+    /// The one in a corner: where the pointer is.
+    fn corner(&self, at_end: bool, at_right: bool) -> Option<usize> {
+        let (from, block) = match at_end {
+            true => self.0.last()?,
+            false => self.0.first()?,
+        };
+        Some(from + block.corner(at_end, at_right)?)
+    }
+}
+
+/// Cells of one group: so many lines, and in each the same ones beside each other.
 #[derive(Debug, PartialEq, Eq)]
-struct Touched {
+struct Block {
     lines: Range<usize>,
     beside: Range<usize>,
     per_line: usize,
     rows: usize,
 }
 
-impl Touched {
+impl Block {
     fn new(lines: Range<usize>, beside: Range<usize>, per_line: usize, rows: usize) -> Self {
         let first = beside.start.min(per_line);
         let beside = first..beside.end.max(first);
@@ -211,7 +282,7 @@ impl Touched {
 }
 
 impl FilesTab {
-    fn geometry(&self) -> Option<Geometry> {
+    pub(crate) fn geometry(&self) -> Option<Geometry> {
         let listing = self.ready()?;
         let handle = listing.scroll.0.borrow().base_handle.clone();
         let lines = listing.lines;
@@ -223,8 +294,7 @@ impl FilesTab {
                 Some(_) => lines.left_of(lines.per_line - 1) + lines.width(),
                 None => ROW_MARGIN + self.columns.width(),
             },
-            lines,
-            rows: listing.snapshot.len(),
+            plan: listing.plan.clone(),
         })
     }
 
@@ -279,14 +349,14 @@ impl FilesTab {
     ) -> Option<(usize, Part, Bounds<Pixels>)> {
         let geometry = self.geometry()?;
         let row = geometry.row_at(at)?;
-        if geometry.lines.cells.is_some() {
+        if geometry.plan.lines.cells.is_some() {
             return Some((row, Part::Name, geometry.bounds_of(row)));
         }
         let x = geometry.inside(at).x;
         let top = geometry.bounds_of(row).top();
         let part = |part, from: Pixels, to: Pixels| {
             let origin = point(geometry.bounds.left() + geometry.across + from, top);
-            let bounds = Bounds::new(origin, size(to - from, geometry.lines.height));
+            let bounds = Bounds::new(origin, size(to - from, geometry.plan.lines.height));
             (x >= from && x < to).then_some((row, part, bounds))
         };
         // The name is the first column, and a long one is cut at its end.
@@ -339,6 +409,9 @@ impl FilesTab {
         let Some(listing) = self.ready() else {
             return;
         };
+        if let Some(section) = self.header_at(event.position) {
+            return self.header_down(section, event, cx);
+        }
         let row = self.row_at(event.position);
         let slot = row.and_then(|row| listing.snapshot.slot(row));
         let was_selected = slot.is_some_and(|slot| listing.selection.contains(slot));
@@ -684,6 +757,7 @@ fn follow(tab: &Entity<FilesTab>, window: &mut Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::Lines;
 
     /// Three cells of 112 x 148 beside each other, and eight items.
     fn grid() -> Geometry {
@@ -692,8 +766,7 @@ mod tests {
             offset: px(0.),
             across: px(0.),
             end: px(4. + 3. * 116. - 4.),
-            lines: Lines::grid(px(96.), px(44. + 3. * 116.), 1.),
-            rows: 8,
+            plan: Plan::plain(Lines::grid(px(96.), px(44. + 3. * 116.), 1.), 8),
         }
     }
 

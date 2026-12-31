@@ -430,6 +430,8 @@ impl FilesTab {
         // The best first, until a header is clicked.
         let view = view.unwrap_or_else(|| FolderView {
             sort: Sort::new(SortBy::Arrival),
+            group: None,
+            group_reversed: false,
             ..folder.view.clone()
         });
         let options = view_options(&view, None, cx);

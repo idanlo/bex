@@ -53,7 +53,7 @@ impl Ahead {
         let folder = on_disk.map(|folder| {
             // The tab corrects it if it thinks otherwise, as it does for Downloads.
             let view = views.get(folder).cloned().unwrap_or_default();
-            let options = options_for(&view, None, settings);
+            let options = options_for(&view, None, settings, &*platform.format);
             Opened::start(folder, options, dirs, &*platform.watcher)
         });
         let (found, places) = oneshot::channel();

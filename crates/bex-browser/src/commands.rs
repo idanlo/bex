@@ -4,7 +4,7 @@ use std::{ops::ControlFlow, rc::Rc};
 
 use bex_core::{Entry, Location, dir::SortBy, entry::Kind, job::Cancel};
 use bex_platform::{FileIntent, OpenAs, Owner};
-use bex_settings::ViewMode;
+use bex_settings::{FolderView, ViewMode};
 use bex_ui::IconName;
 use bex_workbench::{
     AppSettings, AppState, Availability, BarItem, BarMenu, Command, CommandBarLayout, CommandScope,
@@ -12,8 +12,8 @@ use bex_workbench::{
     Workbench, register_action, register_command, show_dialog,
 };
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, InteractiveElement, SharedString, Task, WeakEntity,
-    Window, actions,
+    App, AppContext as _, AsyncApp, Context, Entity, InteractiveElement, SharedString, Task,
+    WeakEntity, Window, actions,
 };
 
 use crate::{
@@ -470,6 +470,9 @@ impl FilesTab {
         let element = crate::rename::actions(self.file_actions(element, cx), cx);
         element
             .on_action(cx.listener(|tab, _: &Open, window, cx| {
+                if tab.toggle_focused_group(cx) {
+                    return; // Enter on a header
+                }
                 tab.open_selected(OpenIn::Here, window, cx);
             }))
             .on_action(cx.listener(|tab, _: &OpenInNewTab, window, cx| {
@@ -971,14 +974,87 @@ pub(crate) fn command_entries(ids: &[&str], scope: &CommandScope, cx: &App) -> V
     entries
 }
 
-pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
-    let Some(tab) = tab_of(scope) else {
-        return Vec::new();
-    };
-    // The preview has one order. The button is above the current tab, and sorts that.
-    let tab = match tab.read(cx).behind {
+/// The tab whose order the menus change. The preview has one order: the button is above the current tab, and sorts that.
+fn ordered_tab(scope: &CommandScope, cx: &App) -> Option<Entity<FilesTab>> {
+    let tab = tab_of(scope)?;
+    Some(match tab.read(cx).behind {
         Some(_) => tab.read(cx).in_front(cx).unwrap_or(tab),
         None => tab,
+    })
+}
+
+/// "Sort" in the command bar.
+pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    let mut entries = sort_choices(scope, cx);
+    entries.extend([MenuEntry::Separator, group_by(scope, cx)]);
+    entries
+}
+
+/// "Group by", with its choices.
+pub(crate) fn group_by(scope: &CommandScope, cx: &App) -> MenuEntry {
+    let choices = ordered_tab(scope, cx).map(|tab| group_choices(&tab, cx));
+    MenuItem::new("group", "Group by")
+        .icon(IconName::Group)
+        .kind(MenuItemKind::Submenu(choices.unwrap_or_default()))
+        .into()
+}
+
+fn group_choices(tab: &Entity<FilesTab>, cx: &App) -> Vec<MenuEntry> {
+    let (view, can) = {
+        let tab = tab.read(cx);
+        (tab.view(), tab.listing.is_some())
+    };
+    let choice = |id: &'static str, name: &'static str, now: &FolderView, can: bool| -> MenuEntry {
+        let (tab, chosen) = (tab.downgrade(), (now.group, now.group_reversed));
+        MenuItem::new(id, name)
+            .kind(MenuItemKind::Radio(
+                (view.group, view.group_reversed) == chosen,
+            ))
+            .disabled(!can)
+            .on_choose(move |_, cx| {
+                tab.update(cx, |tab, cx| {
+                    let mut view = tab.view();
+                    (view.group, view.group_reversed) = chosen;
+                    tab.set_view(view, cx);
+                })
+                .ok();
+            })
+            .into()
+    };
+    let by = |id: &'static str, name: &'static str, by: Option<SortBy>| {
+        // The one that is chosen keeps its direction.
+        let now = FolderView {
+            group: by,
+            group_reversed: view.group == by && view.group_reversed,
+            ..FolderView::default()
+        };
+        choice(id, name, &now, can)
+    };
+    let to = |id: &'static str, name: &'static str, descending: bool| {
+        let mut now = view.clone();
+        now.group_reversed ^= now.group_descending() != descending;
+        choice(id, name, &now, can && view.group.is_some())
+    };
+    vec![
+        by("group.none", "None", None),
+        by("group.name", "Name", Some(SortBy::Name)),
+        by(
+            "group.datemodified",
+            "Date modified",
+            Some(SortBy::Modified),
+        ),
+        by("group.type", "Type", Some(SortBy::Type)),
+        by("group.size", "Size", Some(SortBy::Size)),
+        MenuEntry::Separator,
+        to("group.ascending", "Ascending", false),
+        to("group.descending", "Descending", true),
+    ]
+}
+
+/// "Sort by", for the menu of the empty space.
+pub(crate) fn sort_choices(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    let Some(tab) = ordered_tab(scope, cx) else {
+        return Vec::new();
     };
     let (sort, can) = {
         let tab = tab.read(cx);
@@ -1038,7 +1114,17 @@ pub(crate) fn sort_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
 
 type Choose = dyn Fn(&mut FilesTab, &mut Context<FilesTab>);
 
+/// "View" in the command bar.
 pub(crate) fn view_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
+    view_choices(scope, Some(group_by(scope, cx)), cx)
+}
+
+/// The same with this below the views. The menu of the empty space has "Group by" itself.
+pub(crate) fn view_choices(
+    scope: &CommandScope,
+    group: Option<MenuEntry>,
+    cx: &App,
+) -> Vec<MenuEntry> {
     let view = tab_of(scope).map(|tab| tab.read(cx).view());
     let views = [
         ("view.extra_large_icons", ViewMode::ExtraLargeIcons),
@@ -1054,6 +1140,9 @@ pub(crate) fn view_menu(scope: &CommandScope, cx: &App) -> Vec<MenuEntry> {
         entries.extend(item.map(|item| item.kind(MenuItemKind::Radio(on)).into()));
     }
     entries.push(MenuEntry::Separator);
+    if let Some(group) = group {
+        entries.extend([group, MenuEntry::Separator]);
+    }
     entries.extend(command_entries(
         &[
             "view.extensions",

@@ -3,12 +3,21 @@
 //! The format is read anew on every call, which costs less than a microsecond, so a change in Windows' settings needs
 //! no handling here.
 
-use bex_core::entry::Time;
+use bex_core::{
+    dir::{Date, Days},
+    entry::Time,
+};
 use windows::{
     Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
         Globalization::*,
-        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx},
+        System::{
+            SystemInformation::GetLocalTime,
+            Time::{
+                FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+                TzSpecificLocalTimeToSystemTimeEx,
+            },
+        },
         UI::Shell::{StrFormatByteSizeW, StrFormatKBSizeW},
     },
     core::{PCWSTR, PWSTR},
@@ -81,6 +90,41 @@ impl Format for WindowsFormat {
         local(time)
             .map(|local| time_of_day(&local))
             .unwrap_or_default()
+    }
+
+    fn days(&self) -> Days {
+        // SAFETY: takes nothing.
+        let now = unsafe { GetLocalTime() };
+        let today = Date {
+            year: now.wYear.into(),
+            month: now.wMonth.into(),
+            day: now.wDay.into(),
+        };
+        // 0 is Monday, as in `Days`.
+        let first_weekday = text(&locale(LOCALE_IFIRSTDAYOFWEEK)).parse().unwrap_or(0);
+        Days::new(today, first_weekday, midnight)
+    }
+}
+
+/// When a day begins where the person is. Unknown where Windows can't say.
+fn midnight(date: Date) -> Time {
+    let local = SYSTEMTIME {
+        wYear: date.year.clamp(0, u16::MAX.into()) as u16,
+        wMonth: date.month as u16,
+        wDay: date.day as u16,
+        ..SYSTEMTIME::default()
+    };
+    let (mut utc, mut ticks) = (SYSTEMTIME::default(), FILETIME::default());
+    // SAFETY: structures of ours, only used during the calls.
+    let known = unsafe {
+        TzSpecificLocalTimeToSystemTimeEx(None, &local, &mut utc)
+            .and_then(|()| SystemTimeToFileTime(&utc, &mut ticks))
+    };
+    match known {
+        Ok(()) => Time::from_filetime(
+            (i64::from(ticks.dwHighDateTime) << 32) | i64::from(ticks.dwLowDateTime),
+        ),
+        Err(_) => Time::UNKNOWN,
     }
 }
 
@@ -164,5 +208,18 @@ mod tests {
     #[test]
     fn groups() {
         assert_eq!(["3;0", "3;2;0", "3", "0"].map(grouping), [3, 32, 30, 0]);
+    }
+
+    #[test]
+    fn days_begin_at_midnight_here() {
+        let start = midnight(Date {
+            year: 2026,
+            month: 7,
+            day: 14,
+        });
+        let local = local(start).expect("a time");
+        let date = (local.wYear, local.wMonth, local.wDay);
+        assert_eq!((date, local.wHour, local.wMinute), ((2026, 7, 14), 0, 0));
+        assert_eq!(WindowsFormat.days(), WindowsFormat.days());
     }
 }

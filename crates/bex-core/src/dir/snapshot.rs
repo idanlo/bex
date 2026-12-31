@@ -4,6 +4,7 @@ use std::{fmt, ops::Range, sync::Arc, time::Duration};
 
 use super::{
     entries::{Entries, Slot},
+    group::Group,
     view::ViewOptions,
 };
 use crate::{
@@ -30,6 +31,7 @@ pub struct Snapshot {
     pub(super) types: Arc<Vec<FileType>>,
     pub(super) order: Vec<Slot>,
     pub(super) folders: usize,
+    pub(super) groups: Vec<Group>,
     pub(super) view: ViewOptions,
     pub(super) state: LoadState,
     pub(super) total: usize,
@@ -156,6 +158,7 @@ impl Snapshot {
             types: self.types.clone(),
             order: Vec::new(),
             folders: 0,
+            groups: Vec::new(),
             view: self.view.clone(),
             state: self.state.clone(),
             total: 0,
@@ -192,7 +195,18 @@ impl Snapshot {
         self.hidden
     }
 
-    /// Number of folders in front of the files. 0 when folders are not kept first.
+    /// The groups from the top down, which hold every row between them. Empty when the rows are not grouped.
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+
+    /// The number of the group a row is in.
+    pub fn group_of(&self, row: usize) -> Option<usize> {
+        let at = self.groups.partition_point(|group| group.rows.end <= row);
+        (at < self.groups.len()).then_some(at)
+    }
+
+    /// Number of folders in front of the files. 0 when folders are not kept first, and when the rows are grouped.
     pub fn leading_folders(&self) -> usize {
         self.folders
     }
