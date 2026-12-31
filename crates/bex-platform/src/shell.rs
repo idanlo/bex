@@ -178,6 +178,18 @@ pub trait Shell: Send + Sync {
         reply(Err(bex_core::Error::unsupported()));
     }
 
+    /// Opens the Recycle Bin in File Explorer: Bex has no view of it.
+    fn open_recycle_bin(&self, reply: Reply<()>) {
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
+    /// Deletes for good what is in the Recycle Bin, on all drives. Windows asks first, and shows how far it is. `NotFound`
+    /// if there is nothing in it. The answer takes as long as the person and the deleting do.
+    fn empty_recycle_bin(&self, owner: Owner, reply: Reply<()>) {
+        let _ = owner;
+        reply(Err(bex_core::Error::unsupported()));
+    }
+
     /// Asks which programs have these files open, by their names for people: "PowerPoint". For the text of an `InUse`
     /// error, so ask only after one. Empty if nobody has, or if Windows can't tell: that is the case for folders and
     /// for what other computers do to a share. Windows' own way is the Restart Manager (windows-shell.md, section 8).

@@ -315,14 +315,17 @@ impl FilesTab {
 type Shell = dyn bex_platform::Shell;
 
 /// Asks Windows something that may show a window. The answer takes as long as the person does.
-fn ask(cx: &App, question: impl FnOnce(&Shell, Reply<()>)) -> oneshot::Receiver<Result<()>> {
+pub(crate) fn ask(
+    cx: &App,
+    question: impl FnOnce(&Shell, Reply<()>),
+) -> oneshot::Receiver<Result<()>> {
     let (reply, answer) = oneshot::channel();
     let shell = &Shared::of(cx).services.platform.shell;
     question(&**shell, Box::new(move |result| _ = reply.send(result)));
     answer
 }
 
-async fn answer_of(asked: oneshot::Receiver<Result<()>>) -> Result<()> {
+pub(crate) async fn answer_of(asked: oneshot::Receiver<Result<()>>) -> Result<()> {
     asked.await.unwrap_or_else(|_| Err(Error::unsupported()))
 }
 

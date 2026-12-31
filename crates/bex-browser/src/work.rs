@@ -856,7 +856,7 @@ impl FilesTab {
         show_dialog(dialog, window, cx);
     }
 
-    fn delete_now(
+    pub(crate) fn delete_now(
         &mut self,
         items: Vec<Source>,
         permanently: bool,

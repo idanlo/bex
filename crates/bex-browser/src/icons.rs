@@ -285,7 +285,10 @@ impl Icons {
         }
         let known = |of: IconOf| Some((self.icons.get(&(of, *size))?.source(), *size));
         match of {
-            IconOf::Folder | IconOf::LinkArrow | IconOf::NetworkDrive { .. } => None,
+            IconOf::Folder
+            | IconOf::LinkArrow
+            | IconOf::NetworkDrive { .. }
+            | IconOf::RecycleBin => None,
             IconOf::Item(_) => match own_icon(of) {
                 Some(extension) => known(IconOf::Extension(extension)),
                 None => known(IconOf::Folder),

@@ -14,6 +14,7 @@
 //! is answered, and what it hung on isn't asked again for a while ([`hangs`](crate::hangs)).
 
 pub mod apartment;
+mod bin;
 mod bitmap;
 mod choose;
 mod connect;
@@ -359,6 +360,14 @@ impl Shell for WindowsShell {
 
     fn disconnect(&self, drive: LocalPath, anyway: bool, reply: Reply<()>) {
         act(reply, move || connect::disconnect(&drive, anyway));
+    }
+
+    fn open_recycle_bin(&self, reply: Reply<()>) {
+        act(reply, bin::open);
+    }
+
+    fn empty_recycle_bin(&self, owner: Owner, reply: Reply<()>) {
+        act(reply, move || bin::empty(owner));
     }
 
     fn who_uses(&self, files: Vec<LocalPath>, reply: Reply<Vec<String>>) {

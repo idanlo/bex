@@ -138,6 +138,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   `half_a_million_files` in `bex-browser`'s `tests.rs` gave up waiting ("never happens: all are there", after 11.7 s
   where it takes 6) once the same evening in `tools/check`, with two Windows builds beside it and a load of 15; passed
   three times alone under a load of 12, and with the whole workspace right after.
+  `hidden_ones_count_while_somebody_keeps_them` in `tests/pins.rs` failed once on 31 Dec 2026 (line 406: 0 hidden pins instead of 2)
+  under a load of about 10, and in none of some 20 runs of the crate after it. Not looked into.
 
 - **`bex-platform`, "Open folders from other apps in Bex": other programs can't open a folder once `bex.exe` is deleted** while the
   switch is on. A path fails at once, and "Show in folder" shows "Application not found" and holds the program for 20 s more. The
@@ -207,6 +209,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-browser`: a program that is installed while Bex runs is missing under "New"** until Bex is started again, and so is a
   type that has gone. `install` in `shared.rs` asks for the types once, and `on_types_changed` clears the icons and the names
   of types only (read in the code on 31 Dec 2026, not tried).
+
+- **`bex-platform`: now and then a drag out of a list shows an empty white box and no tag** ("Move to ...") for as long as it lasts;
+  the drop works all the same. Seen on 31 Dec 2026 in lane 5 with a debug build of the branch with the Recycle Bin row, over that
+  row and over a folder of the navigation pane, in about half of the drags, which a script made with few and quick moves. Not
+  compared with 0.1.11, and the cause is not known; `show` and `ICON_WITHIN` in `win/drag_drop.rs` make the picture.
 
 Whoever finds another one writes it here.
 

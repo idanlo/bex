@@ -123,6 +123,9 @@ back, choose "Use File Explorer's order" in Settings, Files and folders. To pin 
 where the line appears. Dropped **on** a pinned folder, it is moved or copied into it. The bookmark folders of Clover can't
 be moved.
 
+"Recycle Bin", above Pinned, opens Windows' Recycle Bin in File Explorer. Files that you drop on it are deleted as with
+the Delete key, and "Empty Recycle Bin" is in its menu.
+
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
 knows as recent. Bex only reads File Explorer's lists.

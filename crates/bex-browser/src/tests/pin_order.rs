@@ -293,6 +293,24 @@ fn a_row_is_dragged_to_another_place(cx: &mut TestAppContext) {
     assert_eq!(f.order(), "plans work team old team acme");
     assert_eq!(f.place(), place);
 
+    // The Recycle Bin is above the section: nothing gets there, or between it and the header.
+    let from = f.at_row("nav.pinned:team", 0.5);
+    let bin = f.at_row("nav.recyclebin", 0.9);
+    f.down(from);
+    f.move_to(bin, true);
+    let line = f.cx.debug_bounds("nav.line").expect("a line");
+    let first = f.cx.debug_bounds("nav.pinned:plans").expect("a row");
+    assert_eq!(line.center().y, first.top());
+    f.keys("escape");
+    f.up(bin);
+    let from = f.at_row("nav.recyclebin", 0.5);
+    f.down(from);
+    f.move_to(last, true);
+    assert!(!f.shows("nav.line") && !f.shows("nav.lifted"));
+    f.up(last);
+    assert_eq!(f.order(), "plans work team old team acme");
+    assert_eq!(f.place(), place);
+
     // A click is still one.
     f.press("nav.pinned:plans", MouseButton::Left);
     f.loaded();
@@ -359,7 +377,7 @@ fn the_menu_and_the_keyboard_move_rows(cx: &mut TestAppContext) {
 
     // The keyboard goes with the row.
     f.press("nav.pinned:plans", MouseButton::Left);
-    f.keys("shift-f6 home down down down alt-shift-up alt-shift-up");
+    f.keys("shift-f6 home down down down down alt-shift-up alt-shift-up");
     assert_eq!(f.order(), "plans team work old team acme");
     f.keys("alt-shift-down");
     assert_eq!(f.order(), "team plans work old team acme");

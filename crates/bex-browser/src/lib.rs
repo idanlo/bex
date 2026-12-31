@@ -60,6 +60,7 @@ mod pins;
 mod places;
 mod questions;
 mod recents;
+mod recycle_bin;
 mod rename;
 mod rows;
 mod search;
@@ -97,6 +98,7 @@ pub fn init(services: BrowserServices, cx: &mut App) {
     work::register(cx);
     drops::register(cx);
     network::register(cx);
+    recycle_bin::register(cx);
     register_tab_kind(
         TabKind::new(KIND, 0, |request, workbench, window, cx| {
             let request = request.clone();
