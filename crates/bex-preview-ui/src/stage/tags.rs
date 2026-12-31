@@ -443,18 +443,27 @@ fn footer(
 ) -> impl IntoElement + use<> {
     let now = form.read(cx);
     let problem = now.problem.clone().map(|problem| {
-        let bar = InfoBar::new("tags.problem", Severity::Critical, problem.says);
         let previews = previews.clone();
-        match close_button(&problem.programs) {
-            Some(name) => bar.action(
+        // The button is below the sentence and not in the bar, where a narrow pane leaves no room beside it.
+        let close = close_button(&problem.programs).map(|name| {
+            div().flex().child(
                 Button::new("tags.close_program", name)
                     .disabled(now.saving)
                     .on_press(move |_, _, cx| {
                         previews.update(cx, |previews, cx| previews.close_programs(cx));
                     }),
-            ),
-            None => bar,
-        }
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::SPACE_S)
+            .child(InfoBar::new(
+                "tags.problem",
+                Severity::Critical,
+                problem.says,
+            ))
+            .children(close)
     });
     let name: SharedString = if now.saving { "Saving…" } else { "Save" }.into();
     div()

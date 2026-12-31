@@ -245,12 +245,16 @@ impl Plan {
         };
         let controls = metrics::SPACE_XL + px(16.) * scale + metrics::SPACE_S + PLAY;
         if room.width >= WIDE {
-            let gap = px(32.);
+            // At first there is just enough for the volume, and later for more air.
+            let (gap, edge) = match room.width < px(720.) {
+                true => (metrics::SPACE_XL, metrics::SPACE_XL),
+                false => (px(32.), px(40.)),
+            };
             let side = COVER
                 .min(room.height - metrics::SPACE_XL * 2.)
-                .min((room.width - gap) * 0.45)
+                .min((room.width - gap) * 0.42)
                 .max(LEAST_COVER);
-            let width = (room.width - side - gap - px(40.) * 2.).min(px(420.));
+            let width = (room.width - side - gap - edge * 2.).min(px(420.));
             let text = text(width);
             let high = side.max(text + metrics::SPACE_L + controls);
             let left = (room.width - side - gap - width) / 2.;
@@ -856,7 +860,7 @@ fn loudness(
                     });
                 }),
         )
-        .when(room >= px(40.), |row| {
+        .when(room >= px(32.), |row| {
             row.child(
                 div().w(room).child(
                     Slider::new(stage.part("player.volume", cx), "Volume", shown, percent)

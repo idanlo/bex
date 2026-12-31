@@ -148,38 +148,24 @@ impl Part {
     }
 }
 
-/// The genres that are offered. Anything else can be typed.
-pub(crate) const GENRES: [&str; 30] = [
-    "Acoustic",
+/// The genres that are offered, no more than a menu shows at once. Anything else can be typed.
+pub(crate) const GENRES: [&str; 16] = [
     "Alternative",
-    "Ambient",
     "Audiobook",
     "Blues",
-    "Children's Music",
     "Classical",
     "Country",
-    "Dance",
-    "Disco",
     "Electronic",
     "Folk",
-    "Funk",
-    "Gospel",
     "Hip-Hop",
-    "House",
-    "Indie",
     "Jazz",
-    "Latin",
     "Metal",
     "Pop",
     "Podcast",
-    "Punk",
     "R&B",
-    "Rap",
     "Reggae",
     "Rock",
-    "Soul",
     "Soundtrack",
-    "World",
 ];
 
 /// What becomes of the picture.

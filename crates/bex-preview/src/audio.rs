@@ -223,7 +223,8 @@ pub fn tint(cover: &Bitmap) -> Option<[u8; 3]> {
             let (most, least) = (red.max(green).max(blue), red.min(green).min(blue));
             let lively = f32::from(most - least) / 255.0;
             // Black borders and white paper are on most covers, and say nothing about any of them.
-            let weight = 0.05 + lively * lively.sqrt() * (0.3 + f32::from(most) / 255.0);
+            // Past a point a livelier one counts no more, or a small yellow spot would win over all the green around it.
+            let weight = 0.05 + (lively / 0.35).min(1.0) * (0.3 + f32::from(most) / 255.0);
             let pot = colour
                 .iter()
                 .fold(0, |pot, part| pot << 3 | usize::from(part >> 5));
@@ -255,6 +256,14 @@ mod tests {
             false => [255, 255, 255, 255],
         });
         assert_eq!(tint(&red), Some([200, 30, 40]));
+        // A yellow spot on a calm green.
+        let spot = painted(100, 100, |x, y| {
+            match (30..70).contains(&x) && (25..75).contains(&y) {
+                true => [240, 200, 80, 255],
+                false => [34, 120, 110, 255],
+            }
+        });
+        assert_eq!(tint(&spot), Some([34, 120, 110]));
         let grey = painted(5, 3, |_, _| [90, 90, 90, 255]);
         assert_eq!(tint(&grey), Some([90, 90, 90]));
         assert_eq!(tint(&painted(40, 40, |_, _| [9, 9, 9, 0])), None);
