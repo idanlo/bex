@@ -208,6 +208,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   type that has gone. `install` in `shared.rs` asks for the types once, and `on_types_changed` clears the icons and the names
   of types only (read in the code on 31 Dec 2026, not tried).
 
+- **`bex-platform`: now and then a drag out of a list shows an empty white box and no tag** ("Move to ...") for as long as it lasts;
+  the drop works all the same. Seen on 31 Dec 2026 in lane 5 with a debug build of the branch with the Recycle Bin row, over that
+  row and over a folder of the navigation pane, in about half of the drags, which a script made with few and quick moves. Not
+  compared with 0.1.11, and the cause is not known; `show` and `ICON_WITHIN` in `win/drag_drop.rs` make the picture.
+
 Whoever finds another one writes it here.
 
 ## Commands
