@@ -1,6 +1,10 @@
 //! Lists under group headers.
 
-use bex_core::{dir::SortBy, entry::Time, path::LocalPath};
+use bex_core::{
+    dir::{GroupBy, SortBy},
+    entry::Time,
+    path::LocalPath,
+};
 use bex_settings::FolderView;
 use bex_workbench::OverlayStack;
 use gpui::Bounds;
@@ -26,9 +30,26 @@ impl Fixture {
         });
         self.until("it is grouped", |tab| {
             let listing = tab.listing.as_ref().expect("a folder");
-            listing.plan.is_grouped() == by.is_some() && listing.is_finished()
+            // Another thread sorts. Until it has, the list may still be grouped by what it was grouped by before.
+            let shown = listing.snapshot.view().group.map(|group| match group.by {
+                GroupBy::Name => SortBy::Name,
+                GroupBy::Modified(_) => SortBy::Modified,
+                GroupBy::Type => SortBy::Type,
+                GroupBy::Size => SortBy::Size,
+            });
+            shown == by && listing.plan.is_grouped() == by.is_some() && listing.is_finished()
         });
         self.settle();
+    }
+
+    /// Waits for these headers, see [`Self::groups`].
+    fn until_groups(&mut self, headers: &[&str]) {
+        self.until("it has these groups", |tab| {
+            let listing = tab.listing.as_ref().expect("a folder");
+            let sections = listing.plan.sections().iter();
+            let now = sections.map(|s| format!("{} {}", s.name, s.rows.len()));
+            now.eq(headers.iter().copied())
+        });
     }
 
     /// The headers from the top down, with how many items each has and a `>` if it is closed.
@@ -456,16 +477,16 @@ fn the_menus_have_the_groupings(cx: &mut TestAppContext) {
         f.settle();
     };
     choose(&mut f, "menu.group.name");
-    assert_eq!(f.groups(), BY_NAME);
+    f.until_groups(&BY_NAME);
     choose(&mut f, "menu.group.descending");
-    assert_eq!(f.groups(), ["Q – Z 2", "I – P 2", "A – H 8"]);
+    f.until_groups(&["Q – Z 2", "I – P 2", "A – H 8"]);
     assert_eq!(
         f.names()[2..5],
         ["i.txt", "j.txt", "a.txt"],
         "the rows keep their order"
     );
     choose(&mut f, "menu.group.size");
-    assert_eq!(f.groups(), ["Unspecified 2", "Tiny (0 - 16 KB) 10"]);
+    f.until_groups(&["Unspecified 2", "Tiny (0 - 16 KB) 10"]);
     choose(&mut f, "menu.group.none");
     assert_eq!(f.view_now().group, None);
 }
