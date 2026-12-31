@@ -25,6 +25,7 @@ pub mod rtf;
 pub mod sheet;
 mod xml;
 
+pub(crate) use picture::Picture;
 #[cfg(test)]
 pub(crate) use {docx::tests::noise, file::tests::Counting, package::tests::pack};
 

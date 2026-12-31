@@ -1,0 +1,19 @@
+[package]
+name = "bex-tags"
+description = "The tags of MP3 files: reads ID3v1 and ID3v2.2 to 2.4, writes ID3v2.3."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bex-core = { workspace = true }
+bex-platform = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

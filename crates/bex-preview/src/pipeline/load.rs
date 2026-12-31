@@ -93,6 +93,8 @@ pub(super) enum Event {
     Thumbnail {
         number: u64,
         bitmap: Bitmap,
+        /// The colour of a poster.
+        tint: Option<[u8; 3]>,
         poster: bool,
     },
     Page {
@@ -608,6 +610,7 @@ mod tests {
                 part: 0,
                 px: (300, 300),
                 dark: false,
+                cover: 360,
             },
             item: Item {
                 location,

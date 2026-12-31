@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::{
+    sounds::Sounds,
     stage::{Kind, RowTabs, Stage, kind_of_preview},
     web::{Said, WebHost},
     words,
@@ -55,18 +56,23 @@ pub struct Environment {
     pub services: Services,
 }
 
-type ItemAt = Rc<dyn Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem>>;
+pub(crate) type ItemAt = Rc<dyn Fn(&dyn TabHandle, isize, &App) -> Option<SelectedItem>>;
 
 /// Opens or drags an item with a tab.
-type OpenItem = Rc<dyn Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool>;
+pub(crate) type OpenItem = Rc<dyn Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool>;
 
-struct Setup {
+/// Says something in the status bar.
+pub(crate) type Say = Rc<dyn Fn(SharedString, &mut App)>;
+
+pub(crate) struct Setup {
     environment: Environment,
     /// The same for every window: what is cached in it is shared.
     pipeline: Env,
-    item_at: Option<ItemAt>,
+    pub(crate) item_at: Option<ItemAt>,
     open_item: Option<OpenItem>,
     drag_item: Option<OpenItem>,
+    pub(crate) select_item: Option<OpenItem>,
+    pub(crate) say: Option<Say>,
     row_tabs: Option<Rc<dyn RowTabs>>,
     by_workbench: HashMap<EntityId, Entity<Previews>>,
 }
@@ -82,6 +88,8 @@ pub(crate) fn set_up(environment: Environment, cx: &mut App) {
         item_at: None,
         open_item: None,
         drag_item: None,
+        select_item: None,
+        say: None,
         row_tabs: None,
         by_workbench: HashMap::new(),
     });
@@ -106,6 +114,17 @@ pub(crate) fn set_drag_item(
     cx: &mut App,
 ) {
     cx.global_mut::<Setup>().drag_item = Some(Rc::new(drag));
+}
+
+pub(crate) fn set_select_item(
+    select: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.global_mut::<Setup>().select_item = Some(Rc::new(select));
+}
+
+pub(crate) fn set_say(say: impl Fn(SharedString, &mut App) + 'static, cx: &mut App) {
+    cx.global_mut::<Setup>().say = Some(Rc::new(say));
 }
 
 pub(crate) fn set_row_tabs(tabs: impl RowTabs + 'static, cx: &mut App) {
@@ -297,7 +316,7 @@ struct Clock {
 /// The previews of one window. The pane and Quick Look draw what is in here.
 pub struct Previews {
     workbench: WeakEntity<Workbench>,
-    window: AnyWindowHandle,
+    pub(crate) window: AnyWindowHandle,
     session: Option<Session<Pic>>,
     subject: Subject,
     /// Counts the items shown, so that a view knows when to start from the top again.
@@ -317,6 +336,7 @@ pub struct Previews {
     icons: HashMap<(SharedString, u32), Option<Arc<RenderImage>>>,
     icon_answers: mpsc::UnboundedSender<Icon>,
     pub(crate) web: WebHost,
+    pub(crate) sounds: Sounds,
     clock: Clock,
     release: Option<Task<()>>,
     /// What the session was made for.
@@ -336,6 +356,11 @@ impl Previews {
     pub fn of_window(window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let workbench = crate::workbench(window, cx)?;
         Some(Self::of(&workbench, window, cx))
+    }
+
+    pub(crate) fn existing(workbench: &Entity<Workbench>, cx: &App) -> Option<Entity<Self>> {
+        let all = &cx.global::<Setup>().by_workbench;
+        all.get(&workbench.entity_id()).cloned()
     }
 
     pub(crate) fn of(
@@ -408,6 +433,7 @@ impl Previews {
             icons: HashMap::new(),
             icon_answers,
             web: WebHost::new(crate::web::owner(window)),
+            sounds: Sounds::new(cx),
             clock: Clock {
                 since: Instant::now(),
                 first: true,
@@ -464,6 +490,7 @@ impl Previews {
             self.resize(true);
             self.follow(cx);
         } else {
+            self.form_is_hidden(cx);
             self.close_files(cx);
             self.release = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RELEASE_AFTER).await;
@@ -590,6 +617,15 @@ impl Previews {
             }
             _ => Vec::new(),
         };
+        let next = match &subject {
+            Subject::Nothing => None,
+            Subject::One(item) => Some(item),
+            Subject::Several(several) => several.items.get(several.at),
+        };
+        let next = next.map(|item| item.location.clone());
+        if self.form_holds(next.as_ref(), cx) {
+            return;
+        }
         self.subject = subject;
         self.show(near, cx);
     }
@@ -617,13 +653,15 @@ impl Previews {
 
     /// Goes to another of several selected items. Returns whether there are several.
     pub(crate) fn step_item(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
-        let Subject::Several(several) = &mut self.subject else {
+        let Subject::Several(several) = &self.subject else {
             return false;
         };
         let last = several.items.len().saturating_sub(1);
         let to = several.at.saturating_add_signed(by).min(last);
-        if to != several.at {
-            several.at = to;
+        if to != several.at && !self.form_holds_step(by, cx) {
+            if let Subject::Several(several) = &mut self.subject {
+                several.at = to;
+            }
             self.show(Vec::new(), cx);
         }
         true
@@ -640,6 +678,14 @@ impl Previews {
         }
     }
 
+    pub(crate) fn item_mut(&mut self) -> Option<&mut SelectedItem> {
+        match &mut self.subject {
+            Subject::Nothing => None,
+            Subject::One(item) => Some(item),
+            Subject::Several(several) => several.items.get_mut(several.at),
+        }
+    }
+
     /// The one item that is shown in this place. With several selected Quick Look shows one of them, while the pane behind
     /// it goes on summing them up.
     pub(crate) fn item_in(&self, place: Place) -> Option<&SelectedItem> {
@@ -653,7 +699,7 @@ impl Previews {
         &self.subject
     }
 
-    fn show(&mut self, near: Vec<SelectedItem>, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, near: Vec<SelectedItem>, cx: &mut Context<Self>) {
         let item = self.item().cloned();
         let location = item.as_ref().map(|item| item.location.clone());
         if location != self.before {
@@ -668,7 +714,8 @@ impl Previews {
                 self.zoom = 1.;
                 self.resize(false);
             }
-            self.before = location;
+            self.before.clone_from(&location);
+            self.turn_sound_to(location.as_ref(), cx);
         }
         match item {
             Some(item) => {
@@ -735,7 +782,7 @@ impl Previews {
     }
 
     /// Moves the keyboard to a part of the window.
-    fn focus(&self, pane: Pane, cx: &mut Context<Self>) {
+    pub(crate) fn focus(&self, pane: Pane, cx: &mut Context<Self>) {
         let (window, workbench) = (self.window, self.workbench.clone());
         cx.defer(move |cx| {
             let moved = window.update(cx, |_, window, cx| {
@@ -832,6 +879,7 @@ impl Previews {
         if !is_web {
             self.web.hide(cx);
         }
+        self.sound_arrived(cx);
         if !self.clock.first && matches!(state, State::Loading | State::Ready) {
             let has_any = self.view().preview.is_some();
             self.clock.first = has_any;
@@ -874,6 +922,7 @@ impl Previews {
             session.clear();
         }
         self.before = None;
+        self.turn_sound_to(None, cx);
         self.web.hide(cx);
         self.free_pictures(cx);
         cx.notify();
@@ -914,9 +963,9 @@ impl Previews {
         if view.state == State::Previous {
             return facts;
         }
-        let mut add = |name: &'static str, value: String| {
+        let mut add = |name: &str, value: String| {
             if !facts.iter().any(|(known, _)| known.as_ref() == name) {
-                facts.push((name.into(), value.into()));
+                facts.push((name.to_owned().into(), value.into()));
             }
         };
         match view.preview {
@@ -953,6 +1002,11 @@ impl Previews {
                 {
                     let first = if sheet.capped { "First " } else { "" };
                     add("Rows", format!("{first}{}", format.number(sheet.rows)));
+                }
+            }
+            Some(Preview::Sound(sound)) => {
+                for (name, value) in &sound.info.facts {
+                    add(name, value.to_string());
                 }
             }
             Some(Preview::Tree(doc)) => {

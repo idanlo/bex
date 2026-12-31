@@ -600,6 +600,7 @@ version = "0.1.11"
 dependencies = [
  "bex-core",
  "bex-platform",
+ "bex-tags",
  "bzip2",
  "calamine",
  "chardetng",
@@ -638,6 +639,7 @@ dependencies = [
  "bex-core",
  "bex-platform",
  "bex-preview",
+ "bex-tags",
  "bex-ui",
  "bex-workbench",
  "futures",
@@ -739,6 +741,17 @@ dependencies = [
  "gpui",
  "log",
  "serde_json",
+]
+
+[[package]]
+name = "bex-tags"
+version = "0.1.11"
+dependencies = [
+ "bex-core",
+ "bex-platform",
+ "flate2",
+ "proptest",
+ "tempfile",
 ]
 
 [[package]]

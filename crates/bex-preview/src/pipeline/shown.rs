@@ -10,6 +10,7 @@ use std::{
 use super::load::Task;
 use crate::{
     api::{Bitmap, Cancel, Content, Fact, Fail, FileKind, Identity, PagedDoc},
+    audio::SoundInfo,
     model::{Block, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc},
 };
 
@@ -29,6 +30,8 @@ pub enum Preview<P> {
     Tree(Arc<dyn TreeDoc>),
     /// A page for the browser control.
     Web(WebDoc),
+    /// A sound, for a player.
+    Sound(Sound<P>),
     /// Facts, or the reason why there is no preview.
     Card(Card<P>),
 }
@@ -50,6 +53,18 @@ pub struct Card<P> {
     pub info: InfoCard,
     /// A poster, a cover, a font sample, or the small picture of a file that can't be shown in full.
     pub picture: Option<Picture<P>>,
+}
+
+/// A sound and its cover.
+pub struct Sound<P> {
+    /// What it says about itself, and its file.
+    pub info: Arc<SoundInfo>,
+    /// The cover.
+    pub cover: Option<Picture<P>>,
+    /// There is a cover, and it follows.
+    pub cover_follows: bool,
+    /// The colour of the cover, as red, green and blue.
+    pub tint: Option<[u8; 3]>,
 }
 
 /// A document and the pages of it that have been drawn.
@@ -246,6 +261,12 @@ impl<P> Preview<P> {
             Content::Table(doc) => Self::Table(doc),
             Content::Tree(doc) => Self::Tree(doc),
             Content::Web(doc) => Self::Web(doc),
+            Content::Sound(sound) => Self::Sound(Sound {
+                tint: sound.info.tint,
+                info: sound.info,
+                cover: sound.cover.map(|cover| Picture::new(cover, convert)),
+                cover_follows: sound.cover_follows,
+            }),
             Content::Card(mut info) => {
                 let picture = info.picture.take();
                 let picture = picture.map(|p| Arc::try_unwrap(p).unwrap_or_else(|p| (*p).clone()));
@@ -271,6 +292,9 @@ impl<P> Preview<P> {
             Self::Table(doc) => doc.byte_len(),
             Self::Tree(doc) => doc.byte_len(),
             Self::Web(doc) => doc.bytes.len() + doc.source.byte_len(),
+            Self::Sound(sound) => {
+                sound.info.byte_len() + sound.cover.as_ref().map_or(0, Picture::bytes)
+            }
             Self::Card(card) => card.picture.as_ref().map_or(0, Picture::bytes),
             Self::Blocks(blocks) => blocks.iter().map(Block::byte_len).sum(),
         }
@@ -289,6 +313,12 @@ impl<P> Preview<P> {
                     picture.let_go(dropped);
                 }
                 None
+            }
+            Self::Sound(sound) => {
+                if let Some(cover) = sound.cover {
+                    cover.let_go(dropped);
+                }
+                Some(Box::new(sound.info))
             }
             Self::Pages(pages) => Some(Box::new(pages.let_go(dropped))),
             Self::Text(doc) => Some(Box::new(doc)),

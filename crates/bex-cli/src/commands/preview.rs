@@ -167,6 +167,7 @@ fn one(
             part: 0,
             px: options.px,
             dark: options.dark,
+            cover: 360,
         },
         source,
         kind,
@@ -311,6 +312,14 @@ fn tell(
         Content::Table(doc) => table(out, &**doc, lines, cancel)?,
         Content::Blocks(blocks) => self::blocks(out, blocks, 1)?,
         Content::Web(doc) => writeln!(out, "    {doc:?}")?,
+        Content::Sound(sound) => {
+            let cover = sound.cover.as_ref().map(|it| (it.width(), it.height()));
+            writeln!(
+                out,
+                "    {:?}, {:?}, cover {cover:?}",
+                sound.info.tags, sound.info.length
+            )?;
+        }
         Content::Card(card) => {
             for (label, value) in &card.facts {
                 writeln!(out, "    {label}: {value}")?;

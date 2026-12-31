@@ -327,7 +327,7 @@ pub const DEFAULT_KEYS: &[Keys] = &[
     // Quick Look gets these before the list does, which keeps the keyboard. All others go to the list: Up and Down
     // change the selection, and Enter, F2 and Delete do what they always do.
     within(QUICK_LOOK, "overlay.dismiss", "escape"),
-    within(QUICK_LOOK, "overlay.dismiss", "space"),
+    within(QUICK_LOOK, "quicklook.play_or_close", "space"),
     within(QUICK_LOOK, "quicklook.full_screen", "f11"),
     within(QUICK_LOOK, "quicklook.previous", "left"),
     within(QUICK_LOOK, "quicklook.next", "right"),

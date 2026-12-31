@@ -121,6 +121,7 @@ fn run(context: &mut Context, mut args: Args) -> Result<(), Failure> {
             part: 0,
             px: options.px,
             dark: false,
+            cover: 360,
         },
         source,
         kind,

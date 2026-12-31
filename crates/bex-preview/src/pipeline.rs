@@ -51,7 +51,9 @@ use bex_platform::Thumbnails;
 pub use load::Item;
 pub use rules::{Rules, nearby};
 pub use session::Session;
-pub use shown::{Card, Pages, Picture, Preview};
+#[cfg(windows)]
+pub(crate) use session::unreadable;
+pub use shown::{Card, Pages, Picture, Preview, Sound};
 
 use crate::{
     api::{Fact, FileKind, Provider},

@@ -1023,6 +1023,7 @@ fn request(bytes: impl Into<Arc<[u8]>>) -> Request {
             part: 0,
             px: (640, 480),
             dark: false,
+            cover: 360,
         },
         source,
         kind: FileKind::Pptx,

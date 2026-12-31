@@ -38,6 +38,7 @@
 //! | `stage` | What is between them: one file for every kind of content |
 //! | `web` | The browser control for HTML, on a thread of its own |
 //! | `beside` | The style sheets, pictures and fonts that a page has in its folder |
+//! | `playback`, `sounds`, `tags` | What plays, the sound before and after it, and the form for its tags |
 //! | [`demo`] | `bex.exe --preview <folder>`, a window to try all of it |
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
@@ -52,10 +53,14 @@ mod actions;
 mod beside;
 pub mod demo;
 mod pane;
+mod playback;
 mod previews;
 mod quick_look;
+mod slider;
+mod sounds;
 mod stage;
 mod syntax;
+mod tags;
 mod web;
 #[cfg(windows)]
 mod win;
@@ -67,7 +72,8 @@ pub use quick_look::{close_quick_look, is_quick_look_open, open_quick_look, togg
 pub use stage::RowTabs;
 
 use bex_workbench::{
-    SelectedItem, ShellLayout, TabHandle, Workbench, register_action, register_preview,
+    CloseDecision, SelectedItem, ShellLayout, TabHandle, Workbench, register_action,
+    register_preview,
 };
 use gpui::{App, Window};
 
@@ -76,10 +82,29 @@ pub fn init(environment: Environment, cx: &mut App) {
     previews::set_up(environment, cx);
     register_preview(pane::PreviewPane::new, cx);
     actions::register(cx);
+    bex_workbench::register_close_guard(20, ask_before_closing, cx);
     register_action(
         |_: &ToggleQuickLook, _, window, cx| toggle_quick_look(window, cx),
         cx,
     );
+}
+
+/// The window closes while tags have been changed.
+fn ask_before_closing(
+    workbench: &gpui::Entity<Workbench>,
+    _: &mut Window,
+    cx: &mut App,
+) -> CloseDecision {
+    let previews = Previews::existing(workbench, cx);
+    let edited = previews.filter(|previews| previews.read(cx).has_unsaved(cx));
+    match edited.and_then(|previews| previews.read(cx).edited_name(cx)) {
+        Some(name) => CloseDecision::Ask {
+            title: "Close without saving the tags?".into(),
+            message: format!("The changes to the tags of “{name}” aren't saved.").into(),
+            confirm: "Close without saving".into(),
+        },
+        None => CloseDecision::Close,
+    }
 }
 
 /// Says how to find the items around the selected one, so that they can be loaded ahead.
@@ -112,6 +137,21 @@ pub fn provide_drag(
     cx: &mut App,
 ) {
     previews::set_drag_item(drag, cx);
+}
+
+/// Says how to select an item in a tab's list, for the player's previous and next.
+///
+/// `select(tab, item, window, cx)` moves the selection there and scrolls to it. It returns whether the tab can do that.
+pub fn provide_select(
+    select: impl Fn(&dyn TabHandle, SelectedItem, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    previews::set_select_item(select, cx);
+}
+
+/// Says how to tell something in the status bar for a moment: "Tags saved."
+pub fn provide_status(say: impl Fn(gpui::SharedString, &mut App) + 'static, cx: &mut App) {
+    previews::set_say(say, cx);
 }
 
 /// Lets the rows in the preview of a folder or an archive act like those of a list: a press selects one, and the menu, the

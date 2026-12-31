@@ -16,6 +16,7 @@ use std::{fmt, io, path::Path, sync::Arc};
 pub use bex_core::Cancel;
 use bex_core::{Backend, Location, entry::Time};
 
+use crate::audio::Sound;
 use crate::model::{Block, Cut, InfoCard, TableDoc, TextDoc, TreeDoc, WebDoc};
 
 /// Pixels: 8 bits per channel in the order blue, green, red, alpha, alpha not multiplied in, rows from the top, no
@@ -243,6 +244,8 @@ pub struct Key {
     pub px: (u16, u16),
     /// Whether the result is for the dark theme. Matters for what is drawn on the theme's background: text, SVG.
     pub dark: bool,
+    /// The largest side of a cover, in device pixels: however large the box is, a cover isn't shown larger.
+    pub cover: u16,
 }
 
 /// What a file is, for choosing a provider. Found from the extension and corrected by the first 4 KiB
@@ -497,6 +500,8 @@ pub enum Content {
     Tree(Arc<dyn TreeDoc>),
     /// A page that the WebView2 host draws: HTML.
     Web(WebDoc),
+    /// A sound with its player.
+    Sound(Sound),
     /// Facts about the file, for everything else and for whatever could not be shown.
     Card(InfoCard),
 }
@@ -511,6 +516,7 @@ impl fmt::Debug for Content {
             Content::Table(_) => f.write_str("Table"),
             Content::Tree(_) => f.write_str("Tree"),
             Content::Web(_) => f.write_str("Web"),
+            Content::Sound(_) => f.write_str("Sound"),
             Content::Card(_) => f.write_str("Card"),
         }
     }

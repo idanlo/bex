@@ -2,7 +2,11 @@
 //! the keyboard, are here.
 
 use bex_ui::IconName;
-use bex_workbench::{Command, register_command};
+use bex_workbench::{
+    Command,
+    actions::{FocusNext, FocusPrevious},
+    register_command,
+};
 use gpui::{App, actions};
 
 actions!(
@@ -40,6 +44,18 @@ actions!(
         SelectAllText,
         /// Gives the keyboard back to the list.
         LeavePane,
+        /// Space in Quick Look: plays a sound or pauses it, and closes everything else.
+        PlayOrClose,
+        /// Plays the sound, or pauses it.
+        TogglePlay,
+        /// No sound, or sound again.
+        ToggleMute,
+        /// Writes the changed tags into the file.
+        SaveTags,
+        /// Leaves the form for the tags.
+        LeaveTags,
+        /// Takes the picture on the clipboard as the cover.
+        PastePicture,
     ]
 );
 
@@ -47,6 +63,12 @@ actions!(
 pub(crate) const PANE: &str = "Preview";
 /// In the pane, but not in its password field.
 const IN_PANE: &str = "Preview && !TextField";
+
+/// The pane while it shows a player.
+pub(crate) const PLAYER: &str = "Preview Player";
+const IN_PLAYER: &str = "Player && !TextField";
+/// Around the form for the tags.
+pub(crate) const TAGS: &str = "TagsForm";
 
 pub(crate) fn register(cx: &mut App) {
     let commands = [
@@ -100,6 +122,32 @@ pub(crate) fn register(cx: &mut App) {
             .internal(),
         Command::new("preview.leave", "Back to the list", LeavePane)
             .key("escape", IN_PANE)
+            .internal(),
+        Command::new("quicklook.play_or_close", "Play or close", PlayOrClose).internal(),
+        Command::new("player.toggle", "Play or pause", TogglePlay)
+            .key("k", IN_PLAYER)
+            .key("space", IN_PLAYER)
+            .internal(),
+        Command::new("player.toggle_mute", "Mute", ToggleMute)
+            .key("m", IN_PLAYER)
+            .internal(),
+        Command::new("tags.save_now", "Save", SaveTags)
+            .key("ctrl-s", TAGS)
+            .key("enter", "TagsForm > TextField")
+            .internal(),
+        Command::new("tags.leave", "Cancel", LeaveTags)
+            .key("escape", TAGS)
+            .key("escape", "TagsForm > TextField")
+            .internal(),
+        Command::new("tags.paste_picture", "Paste picture", PastePicture)
+            .key("ctrl-v", "TagsForm && !TextField")
+            .internal(),
+        // Quick Look has none of the keys of the window while something is typed in it.
+        Command::new("tags.next_field", "Next field", FocusNext)
+            .key("tab", "QuickLookField")
+            .internal(),
+        Command::new("tags.previous_field", "Previous field", FocusPrevious)
+            .key("shift-tab", "QuickLookField")
             .internal(),
     ];
     for command in commands {

@@ -34,6 +34,7 @@ pub fn request_for(
             part: 0,
             px,
             dark: false,
+            cover: 360,
         },
         source,
         kind,

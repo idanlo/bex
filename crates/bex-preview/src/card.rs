@@ -7,6 +7,7 @@ mod program;
 
 use crate::{
     api::{Content, Cost, Fact, Fail, FileKind, Provider, Reach, Request, Tier},
+    audio::SoundInfo,
     model::{CardAction, CardReason, InfoCard},
     source::from_internet,
 };
@@ -98,6 +99,11 @@ impl Provider for Cards {
         emit(Content::Card(card));
         Ok(())
     }
+}
+
+/// What Windows knows about a sound that isn't an MP3.
+pub(crate) fn sound(req: &Request, mime: &'static str) -> Result<SoundInfo, Fail> {
+    media::sound(req, mime)
 }
 
 /// Kinds that nobody here shows. A file of any other kind only comes this far if it isn't what its name says.

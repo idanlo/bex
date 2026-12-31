@@ -206,6 +206,10 @@ icons! {
     Navigation = '\u{E700}', "GlobalNavButton";
     /// Media preview: next.
     Next = '\u{E893}', "Next";
+    /// Media preview: a sound without a cover.
+    Music = '\u{EC4F}', "MusicNote";
+    /// Edit what a file says about itself.
+    Edit = '\u{E70F}', "Edit";
 }
 
 impl IconName {
@@ -356,8 +360,9 @@ mod tests {
             );
             assert!(seen.insert(icon.glyph()), "{icon:?} repeats a glyph");
         }
-        // The 81 of the design, `ChevronLeft` for the scrolling tab strip and `Navigation` for narrow windows.
-        assert_eq!(IconName::ALL.len(), 83);
+        // The 81 of the design, `ChevronLeft` for the scrolling tab strip, `Navigation` for narrow windows, and `Music`
+        // and `Edit` for the player.
+        assert_eq!(IconName::ALL.len(), 85);
     }
 
     #[test]

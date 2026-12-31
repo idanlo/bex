@@ -272,6 +272,7 @@ fn load(path: &Path, width: u16, tier: Tier) -> Result<Content, Fail> {
             part: 0,
             px: (width, u16::MAX),
             dark: false,
+            cover: 360,
         },
         source,
         kind: FileKind::Pptx,

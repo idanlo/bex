@@ -456,6 +456,8 @@ All 81 codepoints were compared by script with Microsoft's published list of 1,5
 | `mute` * | `U+E74F` | Mute | Media preview: sound off |
 | `previous` * | `U+E892` | Previous | Media preview: previous |
 | `next` * | `U+E893` | Next | Media preview: next |
+| `music` * | `U+EC4F` | MusicNote | Media preview: a sound without a cover |
+| `edit` * | `U+E70F` | Edit | Media preview: edit tags |
 
 \* Not drawn in the mockups.
 

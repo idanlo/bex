@@ -23,7 +23,7 @@ mod offer;
 mod pages;
 mod saved;
 
-actions!(test_tab, [Rename, Delete, QuickLook, NextItem]);
+actions!(test_tab, [Rename, Delete, QuickLook, NextItem, PlayOrClose]);
 
 const KIND: &str = "test";
 
@@ -1595,6 +1595,7 @@ impl Render for TestPanel {
             .key_context(context::QUICK_LOOK)
             .track_focus(&self.focus_handle)
             .control("quicklook", Role::Region, "Quick Look")
+            .on_action(cx.listener(|_, _: &PlayOrClose, _, cx| cx.emit(DismissEvent)))
             .size_64();
         if self.items > 1 {
             panel.on_action(cx.listener(|panel, _: &NextItem, _, _| panel.index += 1))
@@ -1610,6 +1611,10 @@ fn open_panel(fixture: &mut Fixture, items: usize) -> Entity<TestPanel> {
     let panel = fixture.cx.update(|window, cx| {
         register_command(
             Command::new("quicklook.next", "Next item", NextItem).internal(),
+            cx,
+        );
+        register_command(
+            Command::new("quicklook.play_or_close", "Play or close", PlayOrClose).internal(),
             cx,
         );
         let panel = cx.new(|cx| TestPanel {

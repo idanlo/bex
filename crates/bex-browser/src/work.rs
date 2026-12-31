@@ -99,6 +99,12 @@ struct Said {
     _ends: Task<()>,
 }
 
+/// Says something in the status bar for a moment that is about no operation: "Tags saved."
+pub fn say(text: SharedString, cx: &mut App) {
+    let work = crate::shared::Shared::of(cx).work.clone();
+    work.update(cx, |work, cx| work.tell(text, cx));
+}
+
 impl Work {
     pub fn new(engine: &bex_ops::Engine, cx: &mut Context<Self>) -> Self {
         let (changed, mut changes) = mpsc::unbounded();

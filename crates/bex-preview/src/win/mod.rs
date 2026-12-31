@@ -2,6 +2,7 @@
 
 pub mod fonts;
 pub mod media;
+pub mod player;
 pub mod stream;
 pub mod time;
 pub mod wic;

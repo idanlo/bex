@@ -21,6 +21,7 @@ bex-s3 = { path = "crates/bex-s3" }
 bex-scan = { path = "crates/bex-scan" }
 bex-preview = { path = "crates/bex-preview" }
 bex-term = { path = "crates/bex-term" }
+bex-tags = { path = "crates/bex-tags" }
 bex-settings = { path = "crates/bex-settings" }
 bex-update = { path = "crates/bex-update" }
 bex-ui = { path = "crates/bex-ui" }
@@ -47,7 +48,7 @@ gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c267f38
 # copy until the integrator adds it to this list.
 windows = { version = "0.62.2", features = [
     "Data", "Data_Pdf", "Data_Xml", "Data_Xml_Dom", "Foundation", "Foundation_Collections",
-    "Foundation_Numerics", "Graphics", "Graphics_Imaging", "Storage", "Storage_Streams", "UI",
+    "Foundation_Numerics", "Graphics", "Graphics_Imaging", "Media", "Media_Core", "Media_Playback", "Storage", "Storage_Streams", "UI",
     "UI_Notifications", "UI_ViewManagement", "Wdk", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System",
     "Wdk_System_SystemServices", "Win32", "Win32_Devices", "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics",

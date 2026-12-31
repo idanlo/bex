@@ -126,6 +126,18 @@ impl FilesTab {
         true
     }
 
+    /// [`choose_item`](Self::choose_item), and scrolls to it: the preview's player went on to the next sound.
+    pub fn go_to_item(&mut self, item: &SelectedItem, cx: &mut Context<Self>) -> bool {
+        let chosen = self.choose_item(item, cx);
+        let row = self
+            .ready()
+            .and_then(|listing| listing.selection.focused_row(&listing.snapshot));
+        if let Some(row) = row.filter(|_| chosen) {
+            self.show_row(row);
+        }
+        chosen
+    }
+
     /// Whether what is selected here is certain: the folder was read as far as it will be, or the item was found before.
     pub fn is_settled(&self) -> bool {
         self.ready()
