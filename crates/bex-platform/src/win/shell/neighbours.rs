@@ -359,7 +359,8 @@ mod tests {
             let mut name = [0; 260];
             assert!(SHGetPathFromIDListW(folder, &mut name).as_bool());
             ILFree(Some(folder));
-            let name = LocalPath::from_utf16(&name).unwrap();
+            let end = name.iter().position(|&unit| unit == 0).unwrap();
+            let name = LocalPath::from_utf16(&name[..end]).unwrap();
             assert!(name.is_same(&windows));
             let mut sorted = [SORTCOLUMN::default(); 2];
             assert_eq!(view.GetSortColumnCount().unwrap(), 2);

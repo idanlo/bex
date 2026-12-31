@@ -868,6 +868,29 @@ pub fn open_with_dialog(owner: HWND, file: &Path) -> Result<()> {
 - Folders, and shortcuts to folders, open in Bex. Resolve the `.lnk` with `IShellLinkW` on `bex-shell`; do not hand it to `ShellExecuteExW`, which would open Explorer.
 - GPUI's `cx.open_with_system` does "open" and logs failures. It is not enough. **[read]**
 
+### The files around it
+
+Photos goes on to the next picture of a folder only if whoever opened it says what is around it. With a path alone its arrows do nothing. What was tried on 31 Dec 2026, in Windows 11 24H2 (26100.4349) with Photos 2608.1401.21.0, in a folder whose orders by name, date and size all differ:
+
+| Way | Next and previous | Their order |
+| --- | --- | --- |
+| File Explorer | yes | That of its window, also by date and by size **[ran]** |
+| `ShellExecuteExW` with the path (Bex up to 0.1.11) | none | **[ran]** |
+| `Launcher.LaunchFileAsync` with `NeighboringFilesQuery` | yes, also from a program that isn't packaged, on an STA thread of its own; 125 to 370 ms from PowerShell | **Always by name**, whatever `SortOrder` says, although the same query lists its files in the right order **[ran]** |
+| `ShellExecuteExW` with a site that is a list | yes | That of the list **[ran]**. This is what Bex does: `win/shell/neighbours.rs` |
+
+The site is `hInstApp` with `SEE_MASK_FLAG_HINST_IS_SITE`, an object with `IServiceProvider`. Windows asks it for about 25 services and is content without nearly all of them. For a packaged app it wants `SID_SFolderView` (`cde725b0-ccc9-4519-917e-325d72fab4ce`) as `IFolderView2`, and then asks the view, in this order **[ran]**:
+
+1. `GetSelectedItem`. With an error, the file opens alone.
+2. `IPersistIDList::GetIDList`: the folder. Without that interface, the file opens alone.
+3. `GetViewModeAndIconSize`, `GetGroupBy` (its second argument is null), `GetSortColumnCount`, `GetSortColumns`, then `IColumnManager` with `GetColumnCount` and `GetColumns`. **An error in any of these makes the whole call fail and nothing opens**, with the error of the view (`E_NOTIMPL`, `E_NOINTERFACE`).
+
+It never asks for the items: the app gets a query and Windows reads the folder. So a list of a hundred thousand files costs no more, and what a filter hides in Bex is among the neighbours.
+
+- The new Media Player (11.2610.16.0) takes no neighbours for a video, from File Explorer either: "next" is grey **[ran]**.
+- `IAssocHandler::Invoke` has no place for a site. For "Open with", the class of the handler (`IObjectWithProgID`) goes into `lpClass` with `SEE_MASK_CLASSNAME`.
+- All of these interfaces are older than Windows 10, and File Explorer uses the same way there. Not run on Windows 10.
+
 ## 7. Context menu
 
 **The plan holds**: our own menu at once, the native one behind "Show more options". The measurements support it:
