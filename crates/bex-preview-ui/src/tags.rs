@@ -24,8 +24,11 @@ use crate::{
 /// How long saving waits for the player to let go of the file. A server that doesn't answer is not waited for longer:
 /// saving there fails by itself.
 const LET_GO: Duration = Duration::from_secs(3);
-/// A picture file larger than this is not put into a tag: every program that shows the song would have to read it.
-const LARGEST_PICTURE: u64 = 32 << 20;
+/// `bex_tags::write` takes no larger one.
+const LARGEST_PICTURE: u64 = 16 << 20;
+const TOO_LARGE: &str = "The picture is larger than 16 MB.";
+/// From here on other players may take a while to open the file.
+const LARGE_PICTURE: u64 = 2 << 20;
 /// The largest side of the chosen picture in memory. It is shown at 96 px.
 const THUMB: u16 = 288;
 
@@ -138,7 +141,7 @@ impl Part {
                 }
             }
             Self::Year if text.len() != 4 || !text.bytes().all(|b| b.is_ascii_digit()) => {
-                Some("Enter four digits.")
+                Some("Year takes four digits.")
             }
             _ => None,
         }
@@ -316,6 +319,21 @@ impl TagForm {
         }
     }
 
+    /// What is said about a large picture that was chosen. It can be saved all the same.
+    pub fn picture_note(&self, cx: &App) -> Option<SharedString> {
+        let Cover::New { file, .. } = &self.cover else {
+            return None;
+        };
+        let size = file.len() as u64;
+        (size > LARGE_PICTURE).then(|| {
+            let size = Previews::environment(cx).services.format.size(size);
+            format!(
+                "This picture is {size}. Large pictures make the file slow to open in some players."
+            )
+            .into()
+        })
+    }
+
     pub fn has_picture(&self) -> bool {
         match self.cover {
             Cover::Keep => self.had_cover,
@@ -451,9 +469,12 @@ impl TagForm {
         self.problem = None;
         let read = cx.background_spawn(async move {
             let file = read().map_err(|error| match error.kind() {
-                std::io::ErrorKind::FileTooLarge => "The picture is larger than 32 MB.",
+                std::io::ErrorKind::FileTooLarge => TOO_LARGE,
                 _ => "The picture can't be read.",
             })?;
+            if file.len() as u64 > LARGEST_PICTURE {
+                return Err(TOO_LARGE);
+            }
             const NEITHER: &str = "Choose a JPEG or PNG picture.";
             let picture = bex_tags::Picture::new(file.clone()).ok_or(NEITHER)?;
             let shown = audio::cover(file, THUMB, &Cancel::new()).ok_or(NEITHER)?;
@@ -611,6 +632,10 @@ fn sentence(error: &Error, name: &str, place: &Location, used_by: &[Program]) ->
         return format!("“{name}” is read-only.").into();
     }
     match error.kind() {
+        // Not Windows says no but Bex itself: the new file would not have the permissions of the old one.
+        ErrorKind::AccessDenied if error.code().is_none() => {
+            format!("Bex can't save “{name}” here without changing who may open it.")
+        }
         ErrorKind::AccessDenied => format!("You don't have permission to change “{name}”."),
         ErrorKind::InUse => {
             let mut programs: Vec<&str> = used_by.iter().map(|it| it.name.as_str()).collect();

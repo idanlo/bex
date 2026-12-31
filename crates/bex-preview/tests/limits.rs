@@ -226,6 +226,7 @@ fn preview(name: &str, bytes: Vec<u8>) {
             part: 0,
             px: (1000, 1400),
             dark: false,
+            cover: 360,
         },
         source,
         kind,

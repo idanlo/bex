@@ -124,7 +124,7 @@ fn mp3(req: &Request, emit: &mut dyn FnMut(Content)) -> Result<(), Fail> {
         log::debug!("no tags of {}: {error}", req.name);
         Fail::Io(std::io::Error::from(error))
     })?;
-    if audio.bytes.is_empty() {
+    if audio.sample_rate.is_none() {
         emit(Content::Card(InfoCard {
             reason: Some(CardReason::NoSound),
             ..InfoCard::default()

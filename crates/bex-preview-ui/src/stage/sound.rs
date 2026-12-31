@@ -903,7 +903,7 @@ mod tests {
             0.14
         );
         // On a grey ground the text barely has its contrast, and a black cover may add little.
-        let grey = rgba(0xd8d8d8ff);
+        let grey = rgba(0x909090ff);
         assert!(strength(rgba(0x000000ff), grey, on_light, ThemeMode::Light) < 0.14);
     }
 

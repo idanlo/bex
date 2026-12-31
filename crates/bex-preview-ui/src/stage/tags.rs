@@ -257,6 +257,13 @@ fn fields(
                 .flex()
                 .flex_col()
                 .gap(metrics::SPACE_M)
+                .children(form.read(cx).picture_note(cx).map(|note| {
+                    div()
+                        .type_list(&theme.fonts)
+                        .text_color(theme.colors.text_fill_color_secondary)
+                        .child(note.clone())
+                        .control("tags.picture_note", Role::Label, note)
+                }))
                 .child(one(Part::Title))
                 .child(one(Part::Artist))
                 .child(one(Part::Album))
