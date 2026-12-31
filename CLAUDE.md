@@ -129,6 +129,9 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`whom_a_button_names_is_asked_when_it_is_pressed` in `bex-s3-ui`'s `fetch_tests.rs` fails now and then**: at line 250 the
   issuer's server was asked twice before anybody pressed the button. On 29 Dec 2026 in 2 of 8 runs of the test alone on `3139c716`, and
   about as often on a branch after it. Not looked into: perhaps another test that uses port 47816, in this checkout or another one, asks it.
+- **Two tests of `bex-browser`'s `tests/groups.rs` fail now and then when the whole crate is tested**: `the_menus_have_the_groupings` (line 461)
+  and `closed_groups_are_closed_after_coming_back`. On 31 Dec 2026 in 8 of 12 runs of 0.1.11 with two at once, and in 2 of 7 one after
+  the other; never in six runs of the first one alone. Not looked into.
 - **Two more tests that run against real time**: `a_result_renamed_while_it_is_compared_is_there_once` and
   `an_undo_while_names_are_compared_is_seen` in `bex-browser`'s `tests/search.rs` failed once together on 26 Dec 2026
   (`until_shown`, line 519), while a Windows build ran beside them. Not again in six runs of `tests::search`, and not in
