@@ -265,7 +265,12 @@ impl QuickLook {
                             .on_press(move |_, window, cx| forth(&(), window, cx)),
                     )
                     .child(div().px(px(4.)).child(Divider::vertical().length(px(20.))))
-                    .children(text_form::pencil("quicklook.edit", &self.previews, cx))
+                    .children(text_form::pencil(
+                        "quicklook.edit",
+                        Place::QuickLook,
+                        &self.previews,
+                        cx,
+                    ))
                     // The pencil leaves its place empty: the next button would come under the pointer and show its tooltip,
                     // and the first Esc would be for that.
                     .when(self.previews.read(cx).text_form().is_some(), |buttons| {

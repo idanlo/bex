@@ -169,7 +169,12 @@ impl PreviewPane {
                         format!("Page {} of {count}", page + 1),
                     )
             }))
-            .children(text_form::pencil("preview.edit", &self.previews, cx))
+            .children(text_form::pencil(
+                "preview.edit",
+                Place::Pane,
+                &self.previews,
+                cx,
+            ))
             // By the name, so that it doesn't come and go while the file is read. A list has its total above it.
             .when(
                 entry.is_some_and(|it| !it.kind.is_container() && !words::is_archive(it)),
