@@ -97,7 +97,7 @@ crates/
   bex-s3           S3 client, the S3 backend, saved connections.
   bex-scan         Storage scan, size tree, treemap layout, search below a folder.
   bex-preview      Preview providers and the preview pipeline. Produces pixels and text, not GPUI elements.
-  bex-tags         The tags of an MP3: reading ID3 of every version, writing ID3v2.3, and the length of the sound.
+  bex-tags         The tags of an MP3: reading ID3 of every version, writing ID3v2.3 (2.4 for several album artists), and the length of the sound.
   bex-term         Terminal sessions: PTY, emulator, grid snapshots. No GPUI.
   bex-update       Updating: the signed file on the server, the download, and the swap of bex.exe (updates.md).
   bex-settings     Settings, window and tab state, per-folder view state, pins. The data folder.

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! tags show a.mp3
-//! tags set a.mp3 title=... artist=... album= picture=cover.jpg lyrics=...
+//! tags set a.mp3 title=... "artist=One|Two" album= picture=cover.jpg lyrics=...
 //! tags time a.mp3 200
 //! ```
 
@@ -13,11 +13,12 @@ use bex_tags::{Error, Picture, Result, Tags, read, write};
 fn set(tags: &mut Tags, field: &str, value: &str) -> Result<()> {
     let text = Some(value.to_owned()).filter(|value| !value.is_empty());
     let number = value.parse().ok();
+    let names = value.split('|').map(str::to_owned).collect();
     match field {
         "title" => tags.title = text,
-        "artist" => tags.artist = text,
+        "artist" => tags.artists = names,
         "album" => tags.album = text,
-        "album_artist" => tags.album_artist = text,
+        "album_artist" => tags.album_artists = names,
         "track" => tags.track = number,
         "track_total" => tags.track_total = number,
         "disc" => tags.disc = number,

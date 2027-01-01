@@ -52,6 +52,8 @@ actions!(
         ToggleMute,
         /// Writes the changed tags into the file.
         SaveTags,
+        /// Enter in a field of the form: another artist after the last one, and everywhere else it saves.
+        EnterInTags,
         /// Leaves the form for the tags.
         LeaveTags,
         /// Takes the picture on the clipboard as the cover.
@@ -133,6 +135,8 @@ pub(crate) fn register(cx: &mut App) {
             .internal(),
         Command::new("tags.save_now", "Save", SaveTags)
             .key("ctrl-s", TAGS)
+            .internal(),
+        Command::new("tags.enter", "Enter", EnterInTags)
             .key("enter", "TagsForm > TextField")
             .internal(),
         Command::new("tags.leave", "Cancel", LeaveTags)

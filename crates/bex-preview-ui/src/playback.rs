@@ -144,7 +144,7 @@ impl Playback {
             source: info.source.clone(),
             mime: info.mime,
             title: title.into(),
-            artist: text(&info.tags.artist),
+            artist: info.tags.artists.join(", "),
             album: text(&info.tags.album),
         };
         let (volume, muted) = volume(cx);

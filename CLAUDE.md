@@ -222,9 +222,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-tags`, saving tags on a far share is slow**: on a share whose every answer came 20 ms late, one Save took 2.6 s, and 16.6 s
   at 150 ms (lane 5, 31 Dec 2026). From these times that is some 110 to 130 questions to the server, one after the other; which of
   them `bex-tags` or `bex_platform::rewrite` could leave out was not looked into. The window goes on meanwhile (21 ms at worst).
-- **`bex-tags`: a comment whose language is "und" stays so when it is edited**, and Windows shows no comment for such a file
-  (seen on 31 Dec 2026 with a file that `ffmpeg` had tagged; the editing itself is from the code, `put_described` in `fields.rs`).
-  Bex and other players show it. Writing "eng" in place of "und" may be enough; not tried.
 
 Whoever finds another one writes it here.
 

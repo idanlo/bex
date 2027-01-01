@@ -10,6 +10,8 @@ use proptest::prelude::*;
 use super::*;
 use crate::frame::{Frame, HEADER, Header, as_synchsafe, parse};
 
+mod artists;
+
 const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0 a picture \xFF\0\xFF\xD9";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n another one";
 
@@ -69,6 +71,10 @@ fn some(text: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
 struct Mp3 {
     folder: tempfile::TempDir,
     path: PathBuf,
@@ -86,7 +92,7 @@ impl Mp3 {
         fs::read(&self.path).unwrap()
     }
 
-    fn change(&self, change: impl FnOnce(&mut Tags)) -> Result<()> {
+    fn change(&self, change: impl FnOnce(&mut Tags)) -> Result<Tags> {
         let mut tags = self.tags();
         change(&mut tags);
         write(&self.path, &tags)
@@ -124,9 +130,9 @@ impl Mp3 {
 fn everything() -> Tags {
     Tags {
         title: some("שיר של בוקר"),
-        artist: some("להקת הבדיקה"),
+        artists: names(&["להקת הבדיקה"]),
         album: some("Album"),
-        album_artist: some("Björk"),
+        album_artists: names(&["Björk"]),
         track: Some(3),
         track_total: Some(12),
         disc: Some(1),
@@ -179,7 +185,7 @@ fn every_version_is_read() {
         f4(b"TDRC", b"\x002004-12-31"),
     ];
     let tags = tags_of(tag(4, 0, &new, 50));
-    assert_eq!((tags.title, tags.artist), (some("שיר"), some("A")));
+    assert_eq!((tags.title, tags.artists), (some("שיר"), names(&["A"])));
     assert_eq!(tags.year, some("2004"));
 
     // The same frames with sizes as iTunes wrote them, and with the right ones.
@@ -265,7 +271,7 @@ fn the_old_tag_at_the_end_is_read_and_brought_up_to_date() {
     let mp3 = Mp3::new(&file);
     mp3.change(|tags| {
         tags.title = some("A title of more than thirty letters");
-        tags.artist = some("זמר");
+        tags.artists = names(&["זמר"]);
         tags.genre = None;
     })
     .unwrap();
@@ -340,7 +346,7 @@ fn what_is_not_edited_keeps_its_bytes() {
     assert_eq!(tags.album, some("Packed"));
     assert_eq!(tags.genre, some("Rock/Techno/more"));
     assert_eq!(tags.comment, some("hello"));
-    assert_eq!((tags.artist, tags.track), (None, None));
+    assert_eq!((tags.artists, tags.track), (vec![], None));
     assert_eq!(tags.picture, Picture::new(JPEG));
     let before = mp3.frames();
     mp3.change(|tags| {
@@ -365,7 +371,7 @@ fn what_has_no_value_any_more_is_gone() {
     let mp3 = Mp3::new(&sound(4));
     write(&mp3.path, &everything()).unwrap();
     mp3.change(|tags| {
-        tags.artist = None;
+        tags.artists.clear();
         tags.comment = some("");
         tags.track = None;
         tags.lyrics = None;
@@ -633,13 +639,31 @@ fn survives(file: &[u8], title: &str) {
     tags.title = some(title);
     match write(&mp3.path, &tags) {
         Err(_) => assert_eq!(mp3.bytes(), file),
-        Ok(()) => {
+        Ok(written) => {
             let (rest, old) = (mp3.rest(), &file[end..]);
             assert_eq!(rest.len(), old.len());
             let sound = old.len().saturating_sub(128);
             assert_eq!(rest[..sound], old[..sound]);
-            assert_eq!(mp3.tags(), tags);
-            mp3.frames();
+            assert_eq!(mp3.tags(), written);
+            let is_newer = tags.album_artists.len() > 1;
+            assert_eq!(mp3.bytes().starts_with(b"ID3\x04"), is_newer);
+            if !is_newer {
+                // A slash in a name of 2.4 separates two in 2.3.
+                let joined = text::names(&tags.artists.join("/"), true);
+                assert_eq!(
+                    written,
+                    Tags {
+                        artists: joined,
+                        ..tags
+                    }
+                );
+                mp3.frames();
+            } else {
+                assert_eq!(written.album_artists, tags.album_artists);
+                assert_eq!(written.artists, tags.artists);
+                assert_eq!((written.title, written.comment), (tags.title, tags.comment));
+                assert_eq!(written.picture, tags.picture);
+            }
         }
     }
     assert!(mp3.is_alone());
@@ -649,7 +673,7 @@ fn a_tag() -> impl Strategy<Value = Vec<u8>> {
     let id = prop::sample::select(vec![
         *b"TIT2", *b"TPE1", *b"TCON", *b"TDRC", *b"TDOR", *b"TIPL", *b"TMCL", *b"TXXX", *b"COMM",
         *b"USLT", *b"APIC", *b"CHAP", *b"CTOC", *b"SYLT", *b"GEOB", *b"COMR", *b"OWNE", *b"PRIV",
-        *b"TT2\0", *b"PIC ", *b"TRCK", *b"TYER",
+        *b"TT2\0", *b"PIC ", *b"TRCK", *b"TYER", *b"TPE2", *b"TPE2", *b"TPE2",
     ]);
     let body = prop::collection::vec(prop_oneof![4 => 0..4u8, 1 => any::<u8>()], 0..60);
     let one = (id, any::<[u8; 2]>(), any::<bool>(), body, any::<bool>());

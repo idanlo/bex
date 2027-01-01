@@ -383,8 +383,8 @@ All 81 codepoints were compared by script with Microsoft's published list of 1,5
 | `chevronRight` | `U+E974` | ChevronRightMed | Breadcrumb separator, submenu, collapsed node |
 | `chevronDown` | `U+E972` | ChevronDownMed | Dropdown, expanded node |
 | `chevronUp` | `U+E971` | ChevronUpMed | Sort ascending |
-| `add` | `U+E710` | Add | New tab, New, Add S3 location |
-| `close` | `U+E8BB` | ChromeClose | Close window, close tab, dismiss |
+| `add` | `U+E710` | Add | New tab, New, Add S3 location, add an artist |
+| `close` | `U+E8BB` | ChromeClose | Close window, close tab, dismiss, remove an artist |
 | `minimize` | `U+E921` | ChromeMinimize | Minimize |
 | `maximize` | `U+E922` | ChromeMaximize | Maximize |
 | `restore` | `U+E923` | ChromeRestore | Restore down |
@@ -716,6 +716,7 @@ What is done tens of times a day moves barely or not at all. An animation never 
 | Treemap, back up | The reverse | `bex-duration-drill-out` 140 ms | `bex-ease-in-out` | Same, faster |
 | Card of the first start, only when it comes after the first frame | Opacity 0 to 1, in place. The list has its new height at once | `bex-duration-dialog-in` 160 ms | `bex-ease-out` | The person didn't ask for it, so it must be seen arriving. Usually it is in the first frame, and nothing moves |
 | Tab dragged past another | The other tab slides to its new place | `bex-duration-move` 120 ms | `bex-ease-in-out` | Shows which tab made room |
+| Field for another artist added to the tags | Opacity 0 to 1, in place. The form has its new height at once | `bex-duration-move` 120 ms | `bex-ease-out` | Shows which field is new. It can be typed in from the first frame |
 | Pinned folder dragged and let go | It settles from where the pointer held it, and the rows between make room | `bex-duration-move` 120 ms | `bex-ease-out` for the one that was held, `bex-ease-in-out` for the others | Shows where it went, and which rows moved. Nothing moves with the menu or the keys |
 | Tab opened, with the mouse or a key | Only the strip: the tab grows to its width from 0 and the others make room, while it fades in and comes up 12 px from the edge. With room to spare it gets 5% too wide and comes back. Down the side it grows in height and comes in 16 px from the left | `bex-duration-tab-in` 180 ms | `bex-ease-pop` | The owner asked for it (29 Dec 2026): a little fun, and it shows where the new tab went. Its content is there on the next frame and takes keys |
 | Tab closed, with the mouse or a key | Only the strip: a picture of the tab shrinks and fades the way it came, and the others move up. Tabs that get wider or narrower do it at the same pace | `bex-duration-tab-out` 120 ms | `bex-ease-out` | Shows which tab went. Its content is gone on the next frame, and the picture takes no click and no drop |

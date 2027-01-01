@@ -50,15 +50,16 @@ impl SoundInfo {
         let tags = &self.tags;
         let texts = [
             &tags.title,
-            &tags.artist,
             &tags.album,
-            &tags.album_artist,
             &tags.genre,
             &tags.composer,
             &tags.comment,
             &tags.lyrics,
         ];
-        size_of::<Self>() + texts.into_iter().flatten().map(String::len).sum::<usize>()
+        let names = tags.artists.iter().chain(&tags.album_artists);
+        let names = names.map(|name| size_of::<String>() + name.len());
+        let texts = texts.into_iter().flatten().map(String::len);
+        size_of::<Self>() + texts.chain(names).sum::<usize>()
     }
 }
 
