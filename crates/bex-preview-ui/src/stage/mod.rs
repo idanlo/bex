@@ -6,12 +6,12 @@ mod card;
 mod pages;
 mod picked;
 mod picture;
-mod scroll;
 mod sound;
 mod strip;
 mod table;
 mod tags;
 mod text;
+pub(crate) mod text_form;
 mod tree;
 mod whole;
 
@@ -41,6 +41,7 @@ pub(crate) use sound::PlayerKey;
 use crate::{
     previews::{Pic, Place, Previews, Subject},
     sounds::SoundNow,
+    text_edit::{TextForm, Top},
     web::Scroll,
     words,
 };
@@ -233,9 +234,25 @@ impl Stage {
         self.card.is_typing(window, cx) || self.has_form(cx)
     }
 
-    /// Whether the tags of a sound are being changed here.
+    /// Whether the tags of a sound or a text are being changed here.
     pub fn has_form(&self, cx: &App) -> bool {
-        self.leads(cx) && self.previews.read(cx).sounds.form.is_some()
+        let previews = self.previews.read(cx);
+        let edits = |form: &Entity<TextForm>| form.read(cx).area.is_some();
+        self.leads(cx)
+            && (previews.tags_form().is_some() || previews.text_form().is_some_and(edits))
+    }
+
+    /// The place at the top of a text. `None` at its start.
+    pub fn text_top(&mut self) -> Option<Top> {
+        match self.kind() {
+            Kind::Text => self.text.place(),
+            _ => None,
+        }
+    }
+
+    /// Shows a text from this place on, which was at the top while it was edited.
+    pub fn go_to_text(&mut self, top: Option<Top>) {
+        self.text.go_to(top);
     }
 
     pub fn has_selection(&self) -> bool {
@@ -523,7 +540,19 @@ impl Render for Stage {
             }
         }
         let described = self.describe(&shown, cx);
+        let form = self
+            .previews
+            .read(cx)
+            .text_form()
+            .filter(|_| leads)
+            .cloned();
+        let area = form.as_ref().and_then(|form| form.read(cx).area.clone());
         let content: AnyElement = match shown {
+            _ if let Some(area) = area => {
+                let zoom = self.zoom_now(cx);
+                area.update(cx, |area, cx| area.set_zoom(zoom, cx));
+                area.into_any_element()
+            }
             Shown::Nothing => card::waiting(self, state, window, cx),
             Shown::Picture(picture) => Self::in_room(cx, move |stage, room, window, cx| {
                 picture::render(stage, picture, state, room, window, cx)
@@ -573,6 +602,10 @@ impl Render for Stage {
                 sound::render(stage, *sound, room, window, cx)
             }),
             Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
+        };
+        let content = match form {
+            Some(form) => text_form::render(self, &form, content, cx),
+            None => content,
         };
         if self.kind() != Kind::Pages {
             self.tell_page(cx);

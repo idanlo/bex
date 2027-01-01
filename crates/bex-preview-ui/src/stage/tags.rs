@@ -14,7 +14,8 @@ use gpui::{
 use super::Stage;
 use crate::{
     actions,
-    tags::{GENRES, Part, TagForm, close_button},
+    forms::close_button,
+    tags::{GENRES, Part, TagForm},
 };
 
 /// The form gets no wider than this in Quick Look.
@@ -129,7 +130,7 @@ pub(super) fn render(
 
 /// Tells the previews when the mouse button goes down and up anywhere in the window. A press on a picture in the list
 /// selects it, and may be the start of a drag to this form, which then has to be there still.
-fn watch_button(previews: Entity<crate::Previews>) -> impl IntoElement {
+pub(super) fn watch_button(previews: Entity<crate::Previews>) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
         move |_, _, window, _| {

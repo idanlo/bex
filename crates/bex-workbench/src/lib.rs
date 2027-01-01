@@ -234,8 +234,8 @@ pub use workbench::{OpenIn, Pane, TabPosition, Workbench, WorkbenchEvent};
 #[doc = include_str!("../../../docs/building-on-the-foundation.md")]
 mod guide {}
 
-use bex_ui::{CaretStep, EditText, IconName, TextField, TextMenuPlace, TooltipLayer};
-use gpui::{App, Entity, Focusable as _, Window};
+use bex_ui::{CaretStep, EditText, IconName, TextField, TextMenu, TooltipLayer};
+use gpui::{App, Window};
 
 use crate::{actions::*, registry::Registry};
 
@@ -442,31 +442,25 @@ fn register_text_commands(cx: &mut App) {
 }
 
 /// The context menu of every text field: what Windows has in its own.
-fn show_text_menu(
-    field: &Entity<TextField>,
-    place: TextMenuPlace,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (can_undo, is_empty, has_selection, may_leave) = {
-        let field = field.read(cx);
-        (
-            field.can_undo(),
-            field.text().is_empty(),
-            !field.selection().is_empty(),
-            !field.is_password(),
-        )
-    };
+fn show_text_menu(menu: TextMenu, window: &mut Window, cx: &mut App) {
+    let TextMenu {
+        place,
+        focus,
+        can_undo,
+        can_change,
+        is_empty,
+        has_selection,
+        may_leave,
+    } = menu;
     let item =
         |id: &'static str, name: &'static str, command: &str, enabled: bool, action: EditText| {
-            let field = field.downgrade();
+            let focus = focus.downgrade();
             MenuItem::new(id, name)
                 .shortcut(keymap::shortcut(command, cx))
                 .disabled(!enabled)
                 .on_choose(move |window, cx| {
-                    if let Some(field) = field.upgrade() {
-                        let handle = field.focus_handle(cx);
-                        handle.dispatch_action(&action, window, cx);
+                    if let Some(focus) = focus.upgrade() {
+                        focus.dispatch_action(&action, window, cx);
                     }
                 })
         };
@@ -479,7 +473,7 @@ fn show_text_menu(
             "cut",
             "Cut",
             "text.cut",
-            has_selection && may_leave,
+            has_selection && may_leave && can_change,
             EditText::Cut,
         )
         .icon(IconName::Cut)
@@ -493,14 +487,14 @@ fn show_text_menu(
         )
         .icon(IconName::Copy)
         .into(),
-        item("paste", "Paste", "text.paste", true, EditText::Paste)
+        item("paste", "Paste", "text.paste", can_change, EditText::Paste)
             .icon(IconName::Paste)
             .into(),
         item(
             "delete",
             "Delete",
             "text.erase_right",
-            has_selection,
+            has_selection && can_change,
             EditText::Erase(CaretStep::Right),
         )
         .icon(IconName::Delete)

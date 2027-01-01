@@ -11,7 +11,7 @@ use bex_preview::{
     model::{TextDoc, TextLine, Tone},
     pipeline::State,
 };
-use bex_ui::{ActiveTheme as _, ProgressBar, ScrollPane, Scrollbar, TERMINAL};
+use bex_ui::{ActiveTheme as _, ProgressBar, ScrollPane, ScrollRows, Scrollbar, TERMINAL};
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
     CursorStyle, Font, IndentAdjustment, InteractiveElement as _, IntoElement, LineFragment,
@@ -23,9 +23,7 @@ use gpui::{
 use super::{
     Stage,
     both_ways::{Marked, has_right_to_left, index_at},
-    mark,
-    scroll::Rows,
-    word_around,
+    mark, word_around,
 };
 use crate::{syntax, words};
 
@@ -95,7 +93,7 @@ struct Wrapped {
 
 /// A place in the text that stays at the top when its rows are others: the line, a byte of it, and how much of the row
 /// that has it is above the edge.
-type Place = (u64, usize, f64);
+type Place = crate::text_edit::Top;
 
 /// What a text can't be drawn without in the place of the one that was there.
 #[derive(Debug, PartialEq)]
@@ -111,7 +109,7 @@ const SCROLLED: f64 = 0.05;
 
 #[derive(Default)]
 pub(super) struct TextView {
-    pub rows: Rows,
+    pub rows: ScrollRows,
     drawn: Vec<Row>,
     /// `None` for code, logs and what is too long: those scroll sideways.
     wrapped: Option<Wrapped>,
@@ -255,7 +253,7 @@ impl TextView {
     }
 
     /// The place that is to stay at the top. `None` at the start of the text.
-    fn place(&mut self) -> Option<Place> {
+    pub fn place(&mut self) -> Option<Place> {
         if let Some(place) = self.not_there_yet() {
             return Some(place);
         }
@@ -269,6 +267,11 @@ impl TextView {
             None => (row, 0, above),
         };
         (top > 0.).then_some(place)
+    }
+
+    /// Goes to a place as soon as the text is drawn.
+    pub fn go_to(&mut self, place: Option<Place>) {
+        self.stays = Some((place.unwrap_or_default(), None));
     }
 
     /// Goes to the place that stays, or as near to it as there are rows. `last`: no more will come.

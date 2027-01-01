@@ -20,7 +20,7 @@ use gpui::{
 use crate::{
     actions,
     previews::{self, Place, Previews, Subject},
-    stage::{Kind, PADDING, PlayerKey, Stage, item_icon},
+    stage::{Kind, PADDING, PlayerKey, Stage, item_icon, text_form},
     words,
 };
 
@@ -169,6 +169,7 @@ impl PreviewPane {
                         format!("Page {} of {count}", page + 1),
                     )
             }))
+            .children(text_form::pencil("preview.edit", &self.previews, cx))
             // By the name, so that it doesn't come and go while the file is read. A list has its total above it.
             .when(
                 entry.is_some_and(|it| !it.kind.is_container() && !words::is_archive(it)),

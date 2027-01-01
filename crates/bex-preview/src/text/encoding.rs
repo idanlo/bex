@@ -62,6 +62,8 @@ pub struct Guess {
     pub mark: usize,
     /// Only ASCII so far, so nearly every encoding would do. Look again when other bytes turn up.
     pub open: bool,
+    /// Every letter so far is one in this encoding, or a mark says which one it is. Otherwise it is the most likely one.
+    pub exact: bool,
 }
 
 /// Guesses from the start of a file. `whole` says that there is nothing after it.
@@ -71,12 +73,14 @@ pub fn guess(head: &[u8], whole: bool) -> Guess {
             encoding: Charset::Web(encoding),
             mark,
             open: false,
+            exact: true,
         };
     }
     let sure = |encoding| Guess {
         encoding: Charset::Web(encoding),
         mark: 0,
         open: false,
+        exact: false,
     };
     if let Some(encoding) = utf16_without_mark(head) {
         return sure(encoding);
@@ -84,13 +88,18 @@ pub fn guess(head: &[u8], whole: bool) -> Guess {
     if head.is_ascii() {
         return Guess {
             open: true,
+            exact: true,
             ..sure(UTF_8)
         };
     }
+    let exact = || Guess {
+        exact: true,
+        ..sure(UTF_8)
+    };
     match std::str::from_utf8(head) {
-        Ok(_) => return sure(UTF_8),
+        Ok(_) => return exact(),
         // The cut went through a letter, which is not a mistake.
-        Err(e) if !whole && e.error_len().is_none() => return sure(UTF_8),
+        Err(e) if !whole && e.error_len().is_none() => return exact(),
         Err(_) if is_nearly_utf8(head) => return sure(UTF_8),
         Err(_) => {}
     }
@@ -99,6 +108,7 @@ pub fn guess(head: &[u8], whole: bool) -> Guess {
             encoding: Charset::HebrewDos,
             mark: 0,
             open: false,
+            exact: false,
         };
     }
     sure(legacy(head))

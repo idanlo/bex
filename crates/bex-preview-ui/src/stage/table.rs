@@ -18,7 +18,7 @@ use gpui::{
     div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
-use super::{Stage, kind_of, scroll::Rows};
+use super::{Stage, kind_of};
 use crate::{previews::Previews, words};
 
 const CELL_PADDING: Pixels = px(8.);
@@ -38,7 +38,7 @@ const DRAGGED: Range<Pixels> = px(16.)..px(4000.);
 
 #[derive(Default)]
 pub(super) struct TableView {
-    pub rows: Rows,
+    pub rows: bex_ui::ScrollRows,
     sheet: usize,
     /// How much of a sheet that is saved right to left was out of sight sideways when it was drawn last.
     hidden: Option<Pixels>,

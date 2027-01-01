@@ -40,14 +40,14 @@ impl Letter {
 
 /// The letters of one line, in the order of the text.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Letters {
+pub(crate) struct Letters {
     letters: Vec<Letter>,
     len: usize,
 }
 
 impl Letters {
     /// `line` was shaped from `text`, with `in_front` bytes before it that nobody sees.
-    pub(super) fn new(text: &str, line: &LineLayout, in_front: usize) -> Self {
+    pub(crate) fn new(text: &str, line: &LineLayout, in_front: usize) -> Self {
         let glyphs = line
             .runs
             .iter()
@@ -56,9 +56,26 @@ impl Letters {
         Self::from_glyphs(text, glyphs, line.width)
     }
 
+    /// The letters `part` of `text`, which `line` was shaped from as a whole. `rtl`: the whole runs from right to left.
+    pub(crate) fn of_part(text: &str, part: Range<usize>, rtl: bool, line: &LineLayout) -> Self {
+        let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter());
+        let glyphs = glyphs.map(|glyph| (glyph.index, glyph.position.x));
+        Self::build(text, part, rtl, glyphs, line.width)
+    }
+
     /// `glyphs` are byte offsets and left sides, from left to right.
     fn from_glyphs(
         text: &str,
+        glyphs: impl Iterator<Item = (usize, Pixels)>,
+        width: Pixels,
+    ) -> Self {
+        Self::build(text, 0..text.len(), false, glyphs, width)
+    }
+
+    fn build(
+        text: &str,
+        part: Range<usize>,
+        rtl: bool,
         glyphs: impl Iterator<Item = (usize, Pixels)>,
         width: Pixels,
     ) -> Self {
@@ -77,11 +94,14 @@ impl Letters {
         }
         pieces.sort_by_key(|(index, _, _)| *index);
 
-        let leftwards = directions(text);
+        let leftwards = directions(text, rtl);
         let mut letters: Vec<Letter> = Vec::new();
         // How many letters share the last piece: a ligature is one drawing of several.
         let mut sharing = 0;
+        let whole = part.start;
+        let text = text.get(part).unwrap_or_default();
         for (start, grapheme) in text.grapheme_indices(true) {
+            let start = whole + start;
             let bytes = start..start + grapheme.len();
             let first = pieces.partition_point(|(index, _, _)| *index < bytes.start);
             let sides = pieces[first..]
@@ -108,7 +128,7 @@ impl Letters {
             };
             letters.push(Letter {
                 leftwards: leftwards.get(start).copied().unwrap_or(false),
-                bytes,
+                bytes: bytes.start - whole..bytes.end - whole,
                 left,
                 right,
             });
@@ -123,7 +143,7 @@ impl Letters {
     ///
     /// Between a Latin and a Hebrew letter there are two places that are both at `offset`. Windows takes the one behind
     /// the letter that was just typed or passed, and so does this.
-    pub(super) fn caret(&self, offset: usize) -> Pixels {
+    pub(crate) fn caret(&self, offset: usize) -> Pixels {
         let passed = self
             .letters
             .partition_point(|letter| letter.bytes.end <= offset);
@@ -135,7 +155,7 @@ impl Letters {
     }
 
     /// The place between two letters that is nearest to `x`.
-    pub(super) fn nearest(&self, x: Pixels) -> usize {
+    pub(crate) fn nearest(&self, x: Pixels) -> usize {
         // The letter under x, or the one closest to it: the line may be shorter than the field.
         let distance = |letter: &&Letter| {
             if x < letter.left {
@@ -163,7 +183,7 @@ impl Letters {
     }
 
     /// The parts of the screen that a piece of the text covers, from left to right.
-    pub(super) fn cover(&self, bytes: &Range<usize>) -> Vec<Range<Pixels>> {
+    pub(crate) fn cover(&self, bytes: &Range<usize>) -> Vec<Range<Pixels>> {
         let mut parts: Vec<Range<Pixels>> = self
             .letters
             .iter()
@@ -211,14 +231,18 @@ fn divide(
     sides(sharing - 1)
 }
 
-/// For each byte whether it is part of text that runs from right to left. Empty when nothing does. The line as a whole
-/// runs from left to right.
-fn directions(text: &str) -> Vec<bool> {
+/// For each byte whether it is part of text that runs from right to left. Empty when nothing does. `rtl`: the line as a
+/// whole runs from right to left.
+fn directions(text: &str, rtl: bool) -> Vec<bool> {
     // Hebrew is the first script that runs leftwards, at U+0590, and nearly every name ends before it.
     if text.chars().all(|c| c < '\u{590}') {
         return Vec::new();
     }
-    let bidi = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
+    let level = match rtl {
+        true => unicode_bidi::Level::rtl(),
+        false => unicode_bidi::Level::ltr(),
+    };
+    let bidi = unicode_bidi::BidiInfo::new(text, Some(level));
     let mut leftwards = vec![false; text.len()];
     for paragraph in &bidi.paragraphs {
         for (byte, level) in bidi

@@ -189,11 +189,12 @@ pub use control::{BoundsProbe, BoundsProbeExt, ControlExt, FocusExt, focus_ring_
 pub use controls::{
     Badge, BadgeTone, Breadcrumb, BreadcrumbBar, BreadcrumbEvent, BreadcrumbMenu, Button,
     CaretStep, Checkbox, Choice, Column, ColumnHeader, ColumnHeaderEvent, ColumnWidth, DialogFrame,
-    Divider, Dropdown, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries, Menu,
-    MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter, NameLine, Press,
-    ProgressBar, ProgressRing, RadioGroup, ScrollPane, Scrollbar, Sentence, Severity, Shorten,
-    ShowAs, Splitter, Switch, TextField, TextFieldEvent, TextMenuPlace, TooltipExt, TooltipLayer,
-    TooltipPlacement, name_from_left, name_lines, name_without_extension,
+    Divider, Dropdown, EditLines, EditText, FieldLook, IconButton, InfoBar, Label, LazyEntries,
+    LineStep, Menu, MenuCommands, MenuEntry, MenuItem, MenuItemKind, MenuKey, MenuPlace, Meter,
+    NameLine, Press, ProgressBar, ProgressRing, RadioGroup, ScrollPane, ScrollRows, Scrollbar,
+    Sentence, Severity, Shorten, ShowAs, Splitter, Switch, TextArea, TextAreaEvent, TextDocument,
+    TextField, TextFieldEvent, TextMenu, TextMenuPlace, TooltipExt, TooltipLayer, TooltipPlacement,
+    name_from_left, name_lines, name_without_extension,
 };
 pub use elevation::{Elevation, ElevationExt};
 pub use icons::{Icon, IconName, IconSource};

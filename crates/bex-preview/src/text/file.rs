@@ -128,6 +128,8 @@ impl Ends {
 /// A text file. Opening it reads the first 64 KiB; the rest is counted and decoded when it is asked for.
 pub struct TextFile {
     source: Arc<dyn ByteSource>,
+    /// What is shown is not what is in the file.
+    made_up: bool,
     state: Mutex<State>,
     /// Held while one more stretch of the file is being counted, so that two threads don't count the same.
     counting: Mutex<()>,
@@ -151,6 +153,8 @@ struct Index {
     encoding: Charset,
     /// Nothing but ASCII was seen yet, so the encoding is not settled.
     open: bool,
+    /// Nothing was guessed about it.
+    exact: bool,
     /// Bytes of the byte order mark.
     mark: usize,
     ends: Ends,
@@ -186,6 +190,7 @@ impl Index {
         Self {
             encoding: guess.encoding,
             open: guess.open,
+            exact: guess.exact,
             mark: guess.mark,
             ends,
             counted: 0,
@@ -202,7 +207,8 @@ impl Index {
             // The start was plain ASCII, so the lines that were decoded already are right in any encoding.
             let from = chunk.iter().position(|b| !b.is_ascii()).unwrap_or(0);
             let sample = &chunk[from..chunk.len().min(from + BLOCK)];
-            self.encoding = encoding::guess(sample, false).encoding;
+            let guess = encoding::guess(sample, false);
+            (self.encoding, self.exact) = (guess.encoding, guess.exact);
             if matches!(self.ends, Ends::Byte(_)) && self.encoding.wide().is_some() {
                 self.encoding = Charset::Web(WINDOWS_1252); // it can't change its width half way
             }
@@ -355,6 +361,7 @@ impl TextFile {
         let file = Self {
             colours: OnceLock::new(),
             source,
+            made_up: false,
             state: Mutex::new(State::new(index, before)),
             counting: Mutex::new(()),
             failed: AtomicBool::new(false),
@@ -365,6 +372,12 @@ impl TextFile {
             file.set_syntax(syntax);
         }
         file
+    }
+
+    /// Says that the source is not the file but something that was made from it.
+    pub(super) fn made_up(mut self) -> Self {
+        self.made_up = true;
+        self
     }
 
     /// Colours the text as this language from now on, unless it is too large for that or has one already.
@@ -871,12 +884,14 @@ impl TextDoc for TextFile {
             encoding,
             mark: state.index.mark,
             open: false,
+            exact: false,
         };
         // The lines are where they were, unless the letters have another width now.
         let new = if ends == state.index.ends {
             let index = Index {
                 encoding,
                 open: false,
+                exact: false,
                 ..state.index
             };
             State::new(index, state.before.clone())
@@ -885,6 +900,7 @@ impl TextDoc for TextFile {
         };
         let new = Self {
             source: self.source.clone(),
+            made_up: self.made_up,
             state: Mutex::new(new),
             counting: Mutex::new(()),
             failed: AtomicBool::new(false),
@@ -898,6 +914,13 @@ impl TextDoc for TextFile {
 
     fn cut(&self) -> Option<Cut> {
         self.source.cut()
+    }
+
+    fn is_editable(&self) -> bool {
+        !self.made_up
+            && self.source.len() <= super::LARGEST_EDITED
+            && self.source.cut().is_none()
+            && self.state.lock().index.exact
     }
 
     fn encoding(&self) -> Arc<str> {
