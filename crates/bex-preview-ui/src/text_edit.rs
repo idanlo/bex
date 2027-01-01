@@ -337,6 +337,12 @@ fn store(path: &Path, bytes: &[u8], before: Print) -> Result<Stored> {
     if now != before {
         return Ok(Stored::Changed(now));
     }
+    // The folder alone decides who may put a new file in the place of this one, also for a file that nobody may write to.
+    if let Err(error) = fs::File::options().write(true).open(path)
+        && error.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return Err(error.into());
+    }
     let to = LocalPath::from_path(&std::path::absolute(path)?).ok_or_else(Error::unsupported)?;
     let mut sink = bex_platform::rewrite(&to, bytes.len() as u64)?;
     sink.write_all(bytes)?;

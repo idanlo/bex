@@ -223,6 +223,11 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   at 150 ms (lane 5, 31 Dec 2026). From these times that is some 110 to 130 questions to the server, one after the other; which of
   them `bex-tags` or `bex_platform::rewrite` could leave out was not looked into. The window goes on meanwhile (21 ms at worst).
 
+- **`bex-tags`: tags can be saved into an MP3 whose own permissions forbid writing** (read in the code on 1 Jan 2027, not tried
+  with an MP3): `bex_platform::rewrite` puts a new file in the place of the old one, and for that Windows asks only about the
+  folder and about deleting. The new file has the same permissions, but the date it was made is lost. Seen with a text file, where
+  `store` in `text_edit.rs` of `bex-preview-ui` now opens the file for writing first; the same two lines would do for tags.
+
 Whoever finds another one writes it here.
 
 ## Commands

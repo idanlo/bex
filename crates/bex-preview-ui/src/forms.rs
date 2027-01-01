@@ -589,9 +589,16 @@ pub(crate) fn apart<T: Send + 'static>(
 }
 
 /// The programs that are in the way of saving, if that is what was wrong. Blocks.
+///
+/// Without this one: its preview gives way to a save, but Windows names it beside the program that doesn't, or even alone
+/// where it can't see the other one, as on a share.
 pub(crate) fn used_by(error: &Error, place: &Location, ops: &dyn FastOps) -> Vec<Program> {
     match (error.kind(), place.local()) {
-        (ErrorKind::InUse, Some(path)) => ops.used_by(path),
+        (ErrorKind::InUse, Some(path)) => {
+            let mut programs = ops.used_by(path);
+            programs.retain(|program| program.id != std::process::id());
+            programs
+        }
         _ => Vec::new(),
     }
 }
