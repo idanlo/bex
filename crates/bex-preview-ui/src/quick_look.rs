@@ -266,6 +266,11 @@ impl QuickLook {
                     )
                     .child(div().px(px(4.)).child(Divider::vertical().length(px(20.))))
                     .children(text_form::pencil("quicklook.edit", &self.previews, cx))
+                    // The pencil leaves its place empty: the next button would come under the pointer and show its tooltip,
+                    // and the first Esc would be for that.
+                    .when(self.previews.read(cx).text_form().is_some(), |buttons| {
+                        buttons.child(div().flex_none().size(metrics::ICON_BUTTON_SIZE))
+                    })
                     .child(
                         header_button("quicklook.open", IconName::OpenNew, "Open")
                             .shortcut(Some("Enter"))

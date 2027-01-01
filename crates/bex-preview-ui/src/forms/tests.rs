@@ -505,3 +505,23 @@ fn the_source_of_a_page_is_changed(cx: &mut TestAppContext) {
     f.until_closed();
     assert_eq!(f.bytes("empty.csv"), b"a");
 }
+
+#[gpui::test]
+fn escape_leaves_the_editor_in_quick_look(cx: &mut TestAppContext) {
+    let mut f = fixture(&[("a.txt", b"one"), ("b.md", b"# one")], cx);
+    for name in ["a.txt", "b.md"] {
+        f.select(name);
+        f.until_settled();
+        f.cx.update(crate::open_quick_look);
+        f.draw();
+        f.until("the pencil", |f| f.has("quicklook.edit"));
+        let next = f.cx.debug_bounds("quicklook.next");
+        f.click("quicklook.edit");
+        assert_eq!(f.cx.debug_bounds("quicklook.next"), next);
+        f.until("the text can be edited", |f| f.has("textedit.text"));
+        f.keys("escape");
+        assert!(!f.is_open(), "{name}");
+        f.cx.update(crate::close_quick_look);
+        f.draw();
+    }
+}
