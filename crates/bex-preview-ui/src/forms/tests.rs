@@ -117,10 +117,12 @@ fn fixture(files: &[(&str, &[u8])], cx: &mut TestAppContext) -> Fixture {
     cx.update(|cx| {
         Theme::init(bex_ui::ThemeChoice::Light, cx);
         bex_workbench::init(cx);
-        let mut backends = bex_core::Backends::new();
+        let backends = bex_core::Backends::new();
         backends.register(bex_core::location::Scheme::Local, |_, _| {
             let root = bex_core::LocalPath::from_path(Path::new("/")).unwrap();
-            Ok(std::sync::Arc::new(bex_platform::LocalBackend::new(root.root())))
+            Ok(std::sync::Arc::new(bex_platform::LocalBackend::new(
+                root.root(),
+            )))
         });
         let environment = crate::Environment {
             backends,

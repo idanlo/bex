@@ -679,6 +679,10 @@ impl TextArea {
             None if first => (0, 0, 0.),
             None => self.top(),
         };
+        if self.document.row_count() > self.document.lines() {
+            // A broken row was as wide as the room before.
+            self.widest = px(0.);
+        }
         self.breaks.resize(self.across.as_f32(), self.wraps);
         self.document.break_all(&mut self.breaks);
         self.broken_for = Some(made_for);

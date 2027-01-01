@@ -663,6 +663,28 @@ The pencil ("Edit tags") at the top right is there for `.mp3` files. It is off, 
 | A picture that can't be read | "The picture can't be read." |
 | Saving fails | "“a.mp3” is read-only." "“a.mp3” is open in VLC." with "Close VLC" below it, which closes the program and saves. "You don't have permission to change “a.mp3”." "Bex can't save “a.mp3” here without changing who may open it." "The connection to nas was lost." "“a.mp3” was moved or deleted." "There isn't enough space on the drive." "Another program has just changed “a.mp3”. Save again." Otherwise "The tags of “a.mp3” could not be saved." The form stays with all that was typed |
 
+#### Editing a text file
+
+The pencil ("Edit text") in the header of the pane and of Quick Look is there while plain text or code is shown that Bex can write again exactly as it was: up to 1 MB, in UTF-8 with or without a byte order mark, or in UTF-16 with one. A larger file, one that is cut off, one whose encoding was guessed, and the views of a Markdown, CSV or web page have none. It is off, and its tooltip says why, for a read-only file, in an archive and in S3, with the sentences of the tags. Nothing of the editor exists before the pencil is pressed.
+
+- The text becomes an editor in the same place, at the same scroll position and zoom, with the caret at the top line that is shown. It has no colours while it is edited. A thin accent line at its left and "Not saved" below it say that something is different; they go when it is as it was again.
+- **Save** (Ctrl+S) is off until something is different. The file keeps its encoding, its byte order mark or the lack of it, the line end of every line that wasn't touched, its attributes, rights, creation date and streams. A new line ends like its neighbour. The preview comes back, and the status bar says "File saved."
+- **Cancel** and **Esc** go back to the preview, and ask first if something was changed. So do selecting something else, closing the pane, Quick Look or the tab, and going to another tab: "Save changes to “notes.txt”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the text as it was. A tab that is closed already has no Cancel. Closing the window asks the same.
+- If another program changed the file meanwhile, the editor stays as it is, and Save asks "“notes.txt” was changed by another program." "If you overwrite it, those changes are lost." with "Overwrite" and "Cancel". The keyboard starts on Cancel.
+- Where a file can't be opened for editing, the reason is shown in the place of the text, with "Close". "“notes.txt” has letters that Bex can't be sure to save as they are." "“notes.txt” is too long to be edited here." "“notes.txt” could not be read."
+- Saving fails with the sentences of the tags; otherwise it says "“notes.txt” could not be saved." The editor stays with all that was typed.
+- More than 32 MB of text isn't taken: "This is too much text to paste here."
+
+| Key, in the editor | |
+| --- | --- |
+| Arrows, Ctrl+Left, Ctrl+Right | One letter or line, one word. With Shift they select, as do all keys below |
+| Home, End, Ctrl+Home, Ctrl+End | Start and end of the line, and of the text |
+| PageUp, PageDown | One page |
+| Ctrl+A, Ctrl+X, Ctrl+C, Ctrl+V | Select all, cut, copy, paste |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Tab | A tab. Shift+Tab leaves the text |
+| Ctrl+S, Esc | Save, Cancel |
+
 ### Quick Look
 
 - **Space** opens it for the selection and closes it. While it shows a sound, Space plays and pauses instead, and Esc closes. It opens on the next frame with name and icon.
@@ -1427,6 +1449,15 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `tags.save`, `tags.cancel` | "Save" ("Saving…" meanwhile), "Cancel" | `Button` | Button |
 | `tags.problem`, `tags.close_program` | Why it wasn't saved, and "Close VLC" | `Alert`, `Button` | Text, Button |
 | `tags.unsaved` | The question about changes | `AlertDialog` | Window |
+| `preview.edit`, `quicklook.edit` | "Edit text". Description, when it is off: why | `Button` | Button |
+| `textedit` | "Edit text" | `Form` | Group |
+| `textedit.text` | "Text". Value: the text up to 16 KB, otherwise the lines that are shown | `MultilineTextInput` | Edit |
+| `textedit.text.scroll`, `.scroll_across` | "Vertical scroll bar", "Horizontal scroll bar" | `ScrollBar` | ScrollBar |
+| `textedit.opening` | "Opening the text" | `ProgressIndicator` | ProgressBar |
+| `textedit.state` | "Not saved" | `Label` | Text |
+| `textedit.save`, `textedit.cancel` | "Save" ("Saving…" meanwhile), "Cancel", or "Close" when it can't be edited | `Button` | Button |
+| `textedit.problem`, `textedit.close_program` | Why it wasn't saved or opened, and "Close VLC" | `Alert`, `Button` | Text, Button |
+| `text.unsaved`, `text.changed` | The questions about changes, and about another program's | `AlertDialog` | Window |
 | `preview.details` | "Details" | `Button`, toggled | Button |
 | `preview.total` | "12 files, 3 folders, 1.2 GB", above the list of a folder or an archive | `Label` | Text |
 | `preview.entries`, `quicklook.entries` | "Contents", the list of a folder or an archive | `List` | List |

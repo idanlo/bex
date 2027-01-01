@@ -529,5 +529,6 @@ fn a_very_long_line_goes_on_in_the_next_row(cx: &mut TestAppContext) {
     f.keys("down end x");
     f.cx.run_until_parked();
     let wide = f.area.read_with(&f.cx, |area, _| area.widest);
-    assert!(wide < px(320.), "{wide:?}");
+    let window = f.cx.update(|window, _| window.viewport_size().width);
+    assert!(wide < window, "{wide:?} in {window:?}");
 }

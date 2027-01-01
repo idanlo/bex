@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext as _, KeyBinding, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
+    AppContext as _, Entity, KeyBinding, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
     VisualTestContext, div, point, px, size,
 };
 
