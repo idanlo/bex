@@ -13,12 +13,14 @@ use super::{Stage, tags::watch_button};
 use crate::{
     Previews, actions,
     forms::{Editable, close_button},
+    previews::Place,
     text_edit::TextForm,
 };
 
 /// The button that begins it, for the header over the preview. `None` where there is nothing to edit.
 pub(crate) fn pencil(
     id: &'static str,
+    place: Place,
     previews: &Entity<Previews>,
     cx: &App,
 ) -> Option<IconButton> {
@@ -27,8 +29,10 @@ pub(crate) fn pencil(
     if editable == Editable::Never || now.text_form().is_some() {
         return None;
     }
+    let focus = now.forms.pencil(place).clone();
     let previews = previews.clone();
     let button = IconButton::new(id, IconName::Edit, "Edit text")
+        .track_focus(&focus)
         .tooltip_placement(TooltipPlacement::Above)
         .on_press(move |_, window, cx| {
             previews.update(cx, |previews, cx| previews.edit_text(window, cx));

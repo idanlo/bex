@@ -632,7 +632,9 @@ fn pencil(stage: &Stage, cx: &mut Context<Stage>) -> Option<AnyElement> {
         return None;
     }
     let previews = stage.previews.clone();
+    let focus = previews.read(cx).forms.pencil(stage.place).clone();
     let mut button = IconButton::new(stage.part("player.edit", cx), IconName::Edit, "Edit tags")
+        .track_focus(&focus)
         .tooltip_placement(TooltipPlacement::Below)
         .on_press(move |_, window, cx| {
             previews.update(cx, |previews, cx| previews.edit_tags(window, cx));

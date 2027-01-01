@@ -436,7 +436,7 @@ impl Previews {
             icon_answers,
             web: WebHost::new(crate::web::owner(window)),
             sounds: Sounds::new(cx),
-            forms: Forms::default(),
+            forms: Forms::new(cx),
             clock: Clock {
                 since: Instant::now(),
                 first: true,

@@ -149,9 +149,12 @@ impl Form {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Forms {
     pub open: Option<Form>,
+    /// The pencils of the pane and of Quick Look. They go while a form is open, and get the keyboard again after it.
+    pencils: [FocusHandle; 2],
+    /// What had the keyboard when the pencil was pressed. `None` if the list gets it after the form.
+    came_from: Option<FocusHandle>,
     /// Where the pencil was pressed: the tab, and the pane or Quick Look.
     opened: Option<(EntityId, Place)>,
     asking: bool,
@@ -163,7 +166,43 @@ pub(crate) struct Forms {
     _hears: Option<Subscription>,
 }
 
+impl Forms {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            open: None,
+            pencils: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+            came_from: None,
+            opened: None,
+            asking: false,
+            after_save: None,
+            pressed: false,
+            waiting: false,
+            _hears: None,
+        }
+    }
+
+    pub fn pencil(&self, place: Place) -> &FocusHandle {
+        match place {
+            Place::Pane => &self.pencils[0],
+            Place::QuickLook => &self.pencils[1],
+        }
+    }
+}
+
 impl Previews {
+    /// Call it when a pencil is pressed, before the form takes the keyboard. A click leaves the keyboard where it is, so
+    /// whoever has it now gets it back. Not the pane itself, whose ring around everything would look like an error.
+    pub(crate) fn remember_focus(&mut self, window: &Window, cx: &App) {
+        let pencil = self.forms.pencils.iter().find(|it| it.is_focused(window));
+        let pane = self.workbench().upgrade();
+        let pane = pane.and_then(|it| it.read(cx).focused_pane(window, cx));
+        self.forms.came_from = match (pencil, pane) {
+            (Some(pencil), _) => Some(pencil.clone()),
+            (None, None | Some(Pane::Content | Pane::Preview)) => None,
+            (None, Some(_)) => window.focused(cx),
+        };
+    }
+
     /// The text of the shown file is edited, or will be when it has been read.
     pub(crate) fn text_form(&self) -> Option<&Entity<TextForm>> {
         match &self.forms.open {
@@ -241,6 +280,7 @@ impl Previews {
         let Some(path) = item.location.local().map(|path| path.to_path_buf()) else {
             return;
         };
+        self.remember_focus(window, cx);
         let stage = self.leading_stage();
         let tabs = FileKind::from_name(&item.entry.name.display()) == FileKind::Tsv;
         let top = stage.map(|stage| stage.update(cx, |stage, _| stage.at_top(tabs)));
@@ -337,11 +377,10 @@ impl Previews {
         }
         // The field that had the keyboard is gone.
         if focus {
-            let pane = match self.leader() {
-                Place::Pane => Pane::Preview,
-                Place::QuickLook => Pane::Content,
-            };
-            self.focus(pane, cx);
+            match self.forms.came_from.take() {
+                Some(handle) => self.in_window(cx, move |_, window, cx| window.focus(&handle, cx)),
+                None => self.focus(Pane::Content, cx),
+            }
         }
         cx.notify();
     }

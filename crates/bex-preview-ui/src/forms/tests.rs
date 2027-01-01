@@ -11,8 +11,8 @@ use bex_workbench::{
     register_tab_kind,
 };
 use gpui::{
-    EventEmitter, Focusable, IntoElement, Modifiers, Render, TestAppContext,
-    TestBackgroundExecutorExt as _, VisualTestContext, div, px, size,
+    EventEmitter, Focusable, InteractiveElement as _, IntoElement, Modifiers, Render, Styled as _,
+    TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, div, px, size,
 };
 
 use super::*;
@@ -64,7 +64,7 @@ impl Focusable for Tab {
 
 impl Render for Tab {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        div().size_full().track_focus(&self.focus)
     }
 }
 
@@ -256,6 +256,60 @@ fn a_text_is_changed_and_saved(cx: &mut TestAppContext) {
     f.until_closed();
     assert_eq!(f.bytes("a.txt"), b"\xEF\xBB\xBFone\r\ntwox\ny\n");
     f.until("the pencil is back", |f| f.has("preview.edit"));
+}
+
+#[gpui::test]
+fn the_keyboard_goes_back_to_where_it_was(cx: &mut TestAppContext) {
+    let mut f = fixture(&[("a.txt", b"one"), ("b.txt", b"two")], cx);
+    let workbench = f.cx.update(|window, cx| Workbench::of(window, cx).unwrap());
+    let pane = |f: &mut Fixture| {
+        let workbench = workbench.clone();
+        f.cx.update(|window, cx| workbench.read(cx).focused_pane(window, cx))
+    };
+    let go_to = |f: &mut Fixture, pane| {
+        let workbench = workbench.clone();
+        f.cx.update(|window, cx| workbench.update(cx, |it, cx| it.focus_pane(pane, window, cx)));
+        f.draw();
+    };
+    let on_pencil = |f: &mut Fixture| {
+        let pencil = |it: &Previews, _: &App| it.forms.pencil(Place::Pane).clone();
+        let pencil = f.previews.read_with(&f.cx, pencil);
+        f.cx.update(|window, _| pencil.is_focused(window))
+    };
+    // From the list and from the pane, after Save, Esc and "Don't save".
+    for from in [Pane::Content, Pane::Preview] {
+        for end in ["ctrl-s", "escape", "don't save"] {
+            go_to(&mut f, from);
+            f.edit();
+            assert_eq!(pane(&mut f), Some(Pane::Preview));
+            match end {
+                "don't save" => {
+                    f.keys("x escape");
+                    f.click("dialog.secondary");
+                }
+                "escape" => f.keys("escape"),
+                end => {
+                    f.keys("x");
+                    f.keys(end);
+                }
+            }
+            f.until_closed();
+            f.until("the list has the keyboard", |f| {
+                pane(f) == Some(Pane::Content)
+            });
+        }
+    }
+    // With the keyboard to the pencil, and back to it.
+    for end in ["escape", "x ctrl-s"] {
+        go_to(&mut f, Pane::Preview);
+        f.keys("tab");
+        assert!(on_pencil(&mut f));
+        f.keys("enter");
+        f.until("the text can be edited", |f| f.has("textedit.text"));
+        f.keys(end);
+        f.until_closed();
+        f.until("the pencil has the keyboard", on_pencil);
+    }
 }
 
 #[gpui::test]

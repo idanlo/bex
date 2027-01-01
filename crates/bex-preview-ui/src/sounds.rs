@@ -331,7 +331,9 @@ impl Previews {
             return;
         };
         let has_cover = sound.cover.is_some() || sound.cover_follows;
-        let form = cx.new(|cx| TagForm::new(item, path, &sound.tags, has_cover, window, cx));
+        let tags = sound.tags.clone();
+        self.remember_focus(window, cx);
+        let form = cx.new(|cx| TagForm::new(item, path, &tags, has_cover, window, cx));
         form.read(cx)
             .input(Part::Title)
             .clone()
