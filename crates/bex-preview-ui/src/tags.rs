@@ -2,11 +2,8 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use bex_core::{
-    Location,
-    error::{Error, ErrorKind, Reason},
-};
-use bex_platform::{Pasted, Program};
+use bex_core::error::ErrorKind;
+use bex_platform::Pasted;
 use bex_preview::{Cancel, audio, player::Player};
 use bex_tags::Tags;
 use bex_ui::{BoundsProbe, TextField};
@@ -17,6 +14,7 @@ use gpui::{
 };
 
 use crate::{
+    forms::{Problem, apart, sentence, used_by},
     previews::{Pic, Previews},
     sounds::Art,
 };
@@ -253,14 +251,6 @@ enum Backspace {
     Letters,
     /// It took away a field, and is not meant for the one before.
     Field,
-}
-
-/// Why it could not be saved.
-#[derive(Clone)]
-pub(crate) struct Problem {
-    pub says: SharedString,
-    /// Programs that have the file open and can be asked to close.
-    pub programs: Vec<Program>,
 }
 
 /// What was saved: the tags of the file now, with its size and date.
@@ -745,10 +735,7 @@ impl TagForm {
     }
 
     fn fail(&mut self, says: impl Into<SharedString>) {
-        self.problem = Some(Problem {
-            says: says.into(),
-            programs: Vec::new(),
-        });
+        self.problem = Some(Problem::new(says));
     }
 
     // --- Saving ---
@@ -784,23 +771,20 @@ impl TagForm {
             let saved = write(&path, &changed, &cover);
             saved.map_err(|error| {
                 log::warn!("the tags were not saved: {error}");
-                let used_by = match (error.kind(), place.local()) {
-                    (ErrorKind::InUse, Some(path)) => ops.used_by(path),
-                    _ => Vec::new(),
-                };
-                Problem {
-                    says: sentence(&error, &name, &place, &used_by),
-                    programs: used_by.into_iter().filter(|it| it.can_close).collect(),
-                }
+                let programs = used_by(&error, &place, &*ops);
+                let says = sentence(&error, &name, &place, &programs);
+                let says = says.unwrap_or_else(|| match error.kind() {
+                    ErrorKind::Unsupported => {
+                        format!("“{name}” isn't an MP3 that tags can be written to.")
+                    }
+                    _ => format!("The tags of “{name}” could not be saved."),
+                });
+                Problem::with_programs(says, programs)
             })
         });
         cx.spawn(async move |this, cx| {
-            let saved = closing.await.unwrap_or_else(|_| {
-                Err(Problem {
-                    says: "The tags could not be saved.".into(),
-                    programs: Vec::new(),
-                })
-            });
+            let failed = |_| Err(Problem::new("The tags could not be saved."));
+            let saved = closing.await.unwrap_or_else(failed);
             this.update(cx, |form, cx| {
                 form.saving = false;
                 match saved {
@@ -821,46 +805,6 @@ impl TagForm {
         .detach();
         cx.notify();
     }
-
-    /// Asks the programs that have the file open to close. `then` runs when they have.
-    pub fn close_programs(
-        &mut self,
-        then: impl FnOnce(&mut App) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(problem) = self.problem.clone().filter(|_| !self.saving) else {
-            return;
-        };
-        self.saving = true;
-        let ops = Previews::environment(cx).services.fast_ops.clone();
-        let closed = apart(move || ops.close_programs(&problem.programs, &|| true));
-        cx.spawn(async move |this, cx| {
-            let closed = closed.await.unwrap_or(false);
-            this.update(cx, |form, cx| {
-                form.saving = false;
-                cx.notify();
-            })
-            .ok();
-            if closed {
-                cx.update(then);
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
-/// Runs something that may wait for a disk or a server on a thread of its own. GPUI's own threads are few, and one that
-/// waits is missing everywhere else.
-fn apart<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> futures::channel::oneshot::Receiver<T> {
-    let (reply, done) = futures::channel::oneshot::channel();
-    let thread = std::thread::Builder::new().name("bex-tags".into());
-    if let Err(error) = thread.spawn(move || _ = reply.send(work())) {
-        log::warn!("no thread for the tags: {error}"); // the answer is that there is none
-    }
-    done
 }
 
 fn write(
@@ -882,54 +826,6 @@ fn write(
     let mut tags = bex_tags::write(path, &tags)?;
     tags.picture = None;
     Ok((tags, std::fs::metadata(path).ok()))
-}
-
-/// Why the tags could not be saved.
-fn sentence(error: &Error, name: &str, place: &Location, used_by: &[Program]) -> SharedString {
-    if error.reason() == Some(Reason::ReadOnly) {
-        return format!("“{name}” is read-only.").into();
-    }
-    match error.kind() {
-        // Not Windows says no but Bex itself: the new file would not have the permissions of the old one.
-        ErrorKind::AccessDenied if error.code().is_none() => {
-            format!("Bex can't save “{name}” here without changing who may open it.")
-        }
-        ErrorKind::AccessDenied => format!("You don't have permission to change “{name}”."),
-        ErrorKind::InUse => {
-            let mut programs: Vec<&str> = used_by.iter().map(|it| it.name.as_str()).collect();
-            programs.dedup();
-            match programs.as_slice() {
-                [] => format!("“{name}” is open in another program."),
-                [one] => format!("“{name}” is open in {one}."),
-                [first, .., last] => format!("“{name}” is open in {first} and {last}."),
-            }
-        }
-        ErrorKind::Offline => {
-            let path = place.local();
-            match path.and_then(|path| Some(path.server()?.display().to_string())) {
-                Some(server) => format!("The connection to {server} was lost."),
-                None => format!("The connection to the drive of “{name}” was lost."),
-            }
-        }
-        ErrorKind::NotFound => format!("“{name}” was moved or deleted."),
-        ErrorKind::NoSpace => "There isn't enough space on the drive.".into(),
-        ErrorKind::Changed => format!("Another program has just changed “{name}”. Save again."),
-        ErrorKind::Unsupported => format!("“{name}” isn't an MP3 that tags can be written to."),
-        _ => format!("The tags of “{name}” could not be saved."),
-    }
-    .into()
-}
-
-/// "Close PowerPoint": the button after "is open in".
-pub(crate) fn close_button(programs: &[Program]) -> Option<SharedString> {
-    let mut names: Vec<&str> = programs.iter().map(|it| it.name.as_str()).collect();
-    names.dedup();
-    Some(match names.as_slice() {
-        [] => return None,
-        [one] if one.chars().count() <= 22 => format!("Close {one}").into(),
-        [_] => "Close it".into(),
-        _ => "Close them".into(),
-    })
 }
 
 #[cfg(test)]
@@ -1107,34 +1003,5 @@ mod tests {
         assert_eq!(Part::Track.of(&tags), ["7"]);
         assert_eq!(Part::Artist.of(&tags), [""]);
         assert_eq!(tags.lyrics.as_deref(), Some("La la"));
-    }
-
-    #[test]
-    fn why_it_was_not_saved() {
-        let says = |kind, place: &str, programs: &[&str]| {
-            let programs: Vec<_> = programs
-                .iter()
-                .map(|name| Program {
-                    name: (*name).into(),
-                    id: 1,
-                    can_close: true,
-                    holds: bex_core::LocalPath::parse(r"C:\a.mp3").unwrap(),
-                })
-                .collect();
-            let place = Location::parse(place).unwrap();
-            sentence(&Error::new(kind), "a.mp3", &place, &programs).to_string()
-        };
-        assert_eq!(
-            says(ErrorKind::InUse, r"C:\a.mp3", &["Player"]),
-            "“a.mp3” is open in Player."
-        );
-        assert_eq!(
-            says(ErrorKind::InUse, r"C:\a.mp3", &[]),
-            "“a.mp3” is open in another program."
-        );
-        assert_eq!(
-            says(ErrorKind::Offline, r"\\nas\music\a.mp3", &[]),
-            "The connection to nas was lost."
-        );
     }
 }

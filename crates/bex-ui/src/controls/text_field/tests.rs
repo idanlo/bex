@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext as _, KeyBinding, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
+    AppContext as _, Entity, KeyBinding, Modifiers, TestAppContext, TestBackgroundExecutorExt as _,
     VisualTestContext, div, point, px, size,
 };
 
@@ -367,10 +367,10 @@ fn the_menu_opens_at_the_caret_or_the_pointer(cx: &mut TestAppContext) {
     let places = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let places = places.clone();
-        TextField::set_menu(cx, move |field, place, _, cx| {
+        TextField::set_menu(cx, move |menu, _, _| {
             places
                 .borrow_mut()
-                .push((place.by_keyboard, field.read(cx).selected_text().to_owned()));
+                .push((menu.place.by_keyboard, menu.has_selection));
         });
     });
     let mut f = fixture(cx, |field| field.with_text("alpha"));
@@ -380,10 +380,7 @@ fn the_menu_opens_at_the_caret_or_the_pointer(cx: &mut TestAppContext) {
     let inside = point(bounds.left() + px(14.), bounds.center().y);
     f.cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
     f.cx.run_until_parked();
-    assert_eq!(
-        *places.borrow(),
-        [(true, "alpha".to_owned()), (false, "alpha".to_owned())]
-    );
+    assert_eq!(*places.borrow(), [(true, true), (false, true)]);
 }
 
 #[gpui::test]

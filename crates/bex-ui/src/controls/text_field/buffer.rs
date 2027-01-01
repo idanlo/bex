@@ -347,7 +347,7 @@ impl Buffer {
 }
 
 #[derive(PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Space,
     Word,
     Sign,
@@ -357,7 +357,7 @@ fn ends_name_word(c: char) -> bool {
     c.is_whitespace() || c == '-'
 }
 
-fn class(c: char) -> Class {
+pub(crate) fn class(c: char) -> Class {
     if c.is_whitespace() {
         Class::Space
     } else if c.is_alphanumeric() || c == '_' || !c.is_ascii() {

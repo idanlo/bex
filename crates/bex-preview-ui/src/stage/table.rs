@@ -1,6 +1,10 @@
 //! Sheets and CSV files. Only the cells on the screen are drawn. The head row stays, and so do the numbers of the rows.
 
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 use bex_preview::{
     FileKind,
@@ -18,10 +22,12 @@ use gpui::{
     div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
-use super::{Stage, kind_of, scroll::Rows};
+use super::{Stage, kind_of};
 use crate::{previews::Previews, words};
 
 const CELL_PADDING: Pixels = px(8.);
+/// Somebody has scrolled if the view is so many rows from where it was put.
+const SCROLLED: f64 = 0.01;
 /// What is written in a cell can go on over the padding at its end, up to this far from the line.
 const END: Pixels = px(2.);
 /// A letter of 12 px Segoe UI is this wide on average. The engine counts letters.
@@ -38,13 +44,20 @@ const DRAGGED: Range<Pixels> = px(16.)..px(4000.);
 
 #[derive(Default)]
 pub(super) struct TableView {
-    pub rows: Rows,
+    pub rows: bex_ui::ScrollRows,
     sheet: usize,
     /// How much of a sheet that is saved right to left was out of sight sideways when it was drawn last.
     hidden: Option<Pixels>,
     /// The first row on the screen when End was pressed before the last row was known: the view stays at the end until it
     /// is, or until somebody scrolls up.
     to_end: Option<f64>,
+    /// The table that was drawn last.
+    doc: Option<Weak<dyn TableDoc>>,
+    /// The row that is to be at the top as soon as it is known, and how near to it the view got. Gone when it is there or
+    /// somebody scrolls.
+    stays: Option<(f64, Option<f64>)>,
+    /// The file was written, and this is the table from before.
+    another_comes: bool,
     /// The last rows that were there, so that the grid does not go blank while others are read.
     kept: Option<(usize, Range<u64>, Arc<[TableRow]>)>,
     /// What each column needs, in letters, for the rows that have been on the screen and those that were read with them.
@@ -154,8 +167,63 @@ impl TableView {
         self.to_end = end.then(|| self.rows.top());
     }
 
+    /// The first row on the screen of a CSV file, its head counted too.
+    pub fn row_at_top(&mut self) -> f64 {
+        match self.not_there_yet().unwrap_or_else(|| self.rows.top()) {
+            0. => 0.,
+            top => top + 1.,
+        }
+    }
+
+    /// Goes to such a row as soon as it is there.
+    pub fn go_to_row(&mut self, row: f64) {
+        self.to_end = None;
+        self.stays = Some(((row - 1.).max(0.), None));
+    }
+
+    /// The file was written, and is read again.
+    pub fn expects_another(&mut self) {
+        self.another_comes = true;
+    }
+
+    /// Takes the table to draw. If the file was read again, its rows are found anew, and what is at the top stays there.
+    fn take(&mut self, doc: &Arc<dyn TableDoc>) {
+        let new = Arc::downgrade(doc);
+        let before = self.doc.as_ref();
+        if before.is_some_and(|before| before.ptr_eq(&new)) {
+            return;
+        }
+        if self.doc.replace(new).is_some() {
+            let row = self.not_there_yet().unwrap_or_else(|| self.rows.top());
+            self.stays = Some((row, None));
+        }
+        self.another_comes = false;
+    }
+
+    /// The row to go to, if nobody has scrolled away meanwhile.
+    fn not_there_yet(&mut self) -> Option<f64> {
+        let top = self.rows.top();
+        let (row, reached) = self.stays?;
+        reached
+            .is_none_or(|reached| (reached - top).abs() < SCROLLED)
+            .then_some(row)
+    }
+
+    /// Goes to the row that stays, or as near to it as there are rows.
+    fn go_to_place(&mut self, complete: bool) {
+        let Some(row) = self.not_there_yet() else {
+            self.stays = None;
+            return;
+        };
+        self.rows.scroll_to(row);
+        let top = self.rows.top();
+        let waits = !complete || self.another_comes;
+        self.stays = (waits && row - top >= SCROLLED).then_some((row, Some(top)));
+    }
+
     /// The first row on the screen. `complete`: no more rows will come.
     fn top(&mut self, complete: bool) -> f64 {
+        self.go_to_place(complete);
         if self.to_end.is_some_and(|at| self.rows.top() < at - 1.) {
             self.to_end = None;
         }
@@ -292,6 +360,7 @@ fn grid(
     let hidden = |lefts: &[Pixels]| (wide(lefts) - room.width).max(px(0.));
 
     let view = &mut stage.table;
+    view.take(&doc);
     view.rows.height = row_height;
     view.rows.count = count;
     view.grow(&sheet.widths);
@@ -305,6 +374,9 @@ fn grid(
             // The columns got so wide that there is a bar at the bottom now.
             view.rows.scroll_to(f64::MAX);
             top = view.rows.top();
+            if let Some((_, reached)) = &mut view.stays {
+                *reached = Some(top);
+            }
         }
         let first = top.floor() as u64 + skipped;
         let last = first + view.rows.rows_visible().ceil() as u64 + 1;
@@ -820,6 +892,28 @@ mod tests {
         // It has been there.
         view.rows.count = 8_000;
         assert_eq!(view.top(true), 6_990.);
+    }
+
+    #[test]
+    fn a_row_stays_while_the_file_is_read_again() {
+        let mut view = TableView::default();
+        (view.rows.count, view.rows.height, view.rows.view) = (900, px(20.), px(200.));
+        view.go_to_row(601.);
+        view.expects_another();
+        assert_eq!((view.top(true), view.row_at_top()), (600., 601.));
+        // The new one knows its first rows only.
+        view.stays = Some((600., None));
+        view.another_comes = false;
+        view.rows.count = 256;
+        assert_eq!(view.top(false), 246.);
+        view.rows.count = 2_000;
+        assert_eq!((view.top(false), view.stays), (600., None));
+        // Somebody scrolls before it is there.
+        view.go_to_row(5_001.);
+        assert_eq!(view.top(false), 1_990.);
+        view.rows.scroll_by(-5.);
+        view.rows.count = 9_000;
+        assert_eq!((view.top(false), view.stays), (1_985., None));
     }
 
     #[test]

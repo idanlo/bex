@@ -205,6 +205,12 @@ pub fn write(path: &Path, tags: &Tags) -> Result<Tags> {
     };
     let sound = before.end..before.file - new_v1.map_or(0, |v1| v1.len() as u64);
     let size = new.len() as u64 + (before.file - before.end);
+    // The folder alone decides who may put a new file in the place of this one, also for a file that nobody may write to.
+    if let Err(error) = OpenOptions::new().write(true).open(path)
+        && error.kind() == io::ErrorKind::PermissionDenied
+    {
+        return Err(error.into());
+    }
     let to = LocalPath::from_path(&std::path::absolute(path)?).ok_or_else(Error::unsupported)?;
     let mut sink = bex_platform::rewrite(&to, size)?;
     sink.write_all(&new)?;

@@ -334,6 +334,26 @@ impl TableDoc for CsvDoc {
     }
 }
 
+/// Where the rows of a whole file start in its text, as they are counted in the table: a row can be several lines. `tabs`:
+/// the name says that columns are separated by tabs.
+pub fn row_starts(text: &str, tabs: bool) -> Vec<usize> {
+    let cancel = Cancel::new();
+    let source = Arc::new(MemSource::new(text.as_bytes().to_vec()));
+    let Ok(doc) = CsvDoc::open(source, "", tabs, &cancel) else {
+        return Vec::new();
+    };
+    let start = doc.index.lock().starts[0];
+    let mut reader = Rows::new(&doc, start, u64::MAX, &cancel);
+    let mut starts = Vec::new();
+    loop {
+        let at = reader.position() as usize;
+        match reader.next() {
+            Ok(Some(_)) => starts.push(at),
+            _ => return starts,
+        }
+    }
+}
+
 /// The numbers of the chunks that have these rows.
 pub fn chunks_of(range: Range<u64>) -> Range<usize> {
     (range.start / ROWS as u64) as usize..range.end.div_ceil(ROWS as u64) as usize
@@ -589,6 +609,21 @@ mod tests {
     fn open(bytes: impl Into<Vec<u8>>) -> CsvDoc {
         let source = Arc::new(MemSource::new(bytes.into()));
         CsvDoc::open(source, "a.csv", false, &Cancel::new()).unwrap()
+    }
+
+    #[test]
+    fn where_rows_start() {
+        let text = "a,b\r\n1,\"two\nlines\"\r\n5\" pipe,x\n\nend";
+        let starts = row_starts(text, false);
+        let rows: Vec<_> = starts.iter().map(|at| &text[*at..][..1]).collect();
+        assert_eq!(rows, ["a", "1", "5", "\n", "e"]);
+        assert_eq!(starts.len(), all(&open(text)).len());
+        // The line that names the separator is no row.
+        assert_eq!(row_starts("sep=;\r\na;b\r\n1;2", false), [7, 12]);
+        assert_eq!(row_starts("a\tb\n1\t2\n", true), [0, 4]);
+        assert!(row_starts("", false).len() <= 1);
+        // A quote that nobody closed.
+        assert_eq!(row_starts("a,b\n\"1,2\n3,4\n", false), [0, 4, 9]);
     }
 
     fn all(doc: &CsvDoc) -> Vec<Vec<String>> {

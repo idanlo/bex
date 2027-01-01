@@ -20,7 +20,7 @@ use gpui::{
 use crate::{
     actions, pane,
     previews::{Place, Previews, Subject},
-    stage::{Kind, PADDING, Stage, item_icon},
+    stage::{Kind, PADDING, Stage, item_icon, text_form},
     words,
 };
 
@@ -265,6 +265,12 @@ impl QuickLook {
                             .on_press(move |_, window, cx| forth(&(), window, cx)),
                     )
                     .child(div().px(px(4.)).child(Divider::vertical().length(px(20.))))
+                    .children(text_form::pencil("quicklook.edit", &self.previews, cx))
+                    // The pencil leaves its place empty: the next button would come under the pointer and show its tooltip,
+                    // and the first Esc would be for that.
+                    .when(self.previews.read(cx).text_form().is_some(), |buttons| {
+                        buttons.child(div().flex_none().size(metrics::ICON_BUTTON_SIZE))
+                    })
                     .child(
                         header_button("quicklook.open", IconName::OpenNew, "Open")
                             .shortcut(Some("Enter"))

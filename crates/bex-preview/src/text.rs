@@ -1,6 +1,7 @@
 //! Text, code, logs, and bytes as hex.
 
 mod colour;
+mod edited;
 mod encoding;
 mod file;
 mod hex;
@@ -13,6 +14,7 @@ use std::{
 };
 
 pub(crate) use colour::{forget as forget_grammars, loaded as has_grammars};
+pub use edited::{LARGEST_EDITED, Spelling};
 pub(crate) use encoding::{after_last_line, whole_letters};
 pub use file::{TextFile, is_rtl};
 pub use hex::HexFile;
@@ -69,7 +71,7 @@ impl Texts {
                 let source: Arc<dyn ByteSource> =
                     Arc::new(MemSource::new(spread).with_cut(req.source.cut()));
                 let head = source.read_up_to(0, HEAD, &req.cancel)?;
-                return Ok((TextFile::new(source, &head, None), head));
+                return Ok((TextFile::new(source, &head, None).made_up(), head));
             }
         }
         Ok((TextFile::new(req.source.clone(), &head, None), head))
@@ -177,6 +179,33 @@ mod tests {
 
     fn first(doc: &Arc<dyn TextDoc>) -> String {
         doc.lines(0..1)[0].as_ref().unwrap().text.to_string()
+    }
+
+    #[test]
+    fn what_can_be_edited_is_known_without_a_guess() {
+        let editable = |bytes: &[u8], name: &str| {
+            let docs = load(Tier::Full, bytes, name).unwrap();
+            docs.last().unwrap().is_editable()
+        };
+        assert!(editable(b"plain\r\n", "a.txt"));
+        assert!(editable("שלום".as_bytes(), "a.txt"));
+        assert!(editable(b"\xFF\xFEa\0\r\0\n\0", "a.txt"));
+        // Windows-1255 is a guess, and so is UTF-8 with a mistake in it.
+        assert!(!editable(b"\xF9\xEC\xE5\xED \xF2\xE5\xEC\xED", "a.txt"));
+        assert!(!editable(
+            &[&b"\xFF"[..], "שלום עולם".as_bytes()].concat(),
+            "a.txt"
+        ));
+        let most = LARGEST_EDITED as usize;
+        assert!(editable("ab\n".repeat(most / 3).as_bytes(), "a.txt"));
+        assert!(!editable("ab\n".repeat(most / 3 + 1).as_bytes(), "a.txt"));
+        // The first letter that isn't ASCII is beyond what was read at first.
+        let late = ["ab\n".repeat(HEAD).as_bytes(), b"caf\xE9 cr\xE8me\n"].concat();
+        assert!(!editable(&late, "a.txt"));
+        // Spread over lines for reading, which is not how the file is.
+        let dense = format!("[{}1]", "{\"a\":1,\"b\":[1,2]},".repeat(200));
+        assert!(!editable(dense.as_bytes(), "a.json"));
+        assert!(editable(b"{\n  \"a\": 1\n}\n", "a.json"));
     }
 
     #[test]

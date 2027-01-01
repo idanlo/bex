@@ -6,12 +6,12 @@ mod card;
 mod pages;
 mod picked;
 mod picture;
-mod scroll;
 mod sound;
 mod strip;
 mod table;
 mod tags;
 mod text;
+pub(crate) mod text_form;
 mod tree;
 mod whole;
 
@@ -41,6 +41,7 @@ pub(crate) use sound::PlayerKey;
 use crate::{
     previews::{Pic, Place, Previews, Subject},
     sounds::SoundNow,
+    text_edit::{AtTop, TextForm},
     web::Scroll,
     words,
 };
@@ -233,9 +234,45 @@ impl Stage {
         self.card.is_typing(window, cx) || self.has_form(cx)
     }
 
-    /// Whether the tags of a sound are being changed here.
+    /// Whether the tags of a sound or a text are being changed here.
     pub fn has_form(&self, cx: &App) -> bool {
-        self.leads(cx) && self.previews.read(cx).sounds.form.is_some()
+        let previews = self.previews.read(cx);
+        let edits = |form: &Entity<TextForm>| form.read(cx).area.is_some();
+        self.leads(cx)
+            && (previews.tags_form().is_some() || previews.text_form().is_some_and(edits))
+    }
+
+    /// What is at the top, for an editor of the file's text. `tabs`: it is a TSV file.
+    pub fn at_top(&mut self, tabs: bool) -> AtTop {
+        match self.kind() {
+            Kind::Text => AtTop::Text(self.text.place()),
+            Kind::Blocks => match self.blocks.words_at_top() {
+                Some((words, before)) => AtTop::Words { words, before },
+                None => AtTop::Text(None),
+            },
+            Kind::Table => AtTop::Row {
+                row: self.table.row_at_top(),
+                tabs,
+            },
+            _ => AtTop::Text(None),
+        }
+    }
+
+    /// The editor is gone, and had this at its top.
+    pub fn go_back_to(&mut self, top: AtTop) {
+        match top {
+            AtTop::Text(top) => self.text.go_to(top),
+            AtTop::Row { row, .. } => self.table.go_to_row(row),
+            AtTop::Words { .. } => {}
+        }
+    }
+
+    /// The file was saved, and is read again.
+    pub fn expects_another(&mut self) {
+        match self.kind() {
+            Kind::Table => self.table.expects_another(),
+            _ => self.text.expects_another(),
+        }
     }
 
     pub fn has_selection(&self) -> bool {
@@ -522,8 +559,29 @@ impl Render for Stage {
                 self.sound.clear(cx);
             }
         }
-        let described = self.describe(&shown, cx);
+        let form = self
+            .previews
+            .read(cx)
+            .text_form()
+            .filter(|_| leads)
+            .cloned();
+        let area = form.as_ref().and_then(|form| form.read(cx).area.clone());
+        if area.is_some() {
+            // The page is a window of its own and would cover the editor.
+            self.previews
+                .update(cx, |previews, cx| previews.web.hide(cx));
+        }
+        let described = match &area {
+            // The field inside tells what it says now.
+            Some(_) => "Text".into(),
+            None => self.describe(&shown, cx),
+        };
         let content: AnyElement = match shown {
+            _ if let Some(area) = area => {
+                let zoom = self.zoom_now(cx);
+                area.update(cx, |area, cx| area.set_zoom(zoom, cx));
+                area.into_any_element()
+            }
             Shown::Nothing => card::waiting(self, state, window, cx),
             Shown::Picture(picture) => Self::in_room(cx, move |stage, room, window, cx| {
                 picture::render(stage, picture, state, room, window, cx)
@@ -557,7 +615,7 @@ impl Render for Stage {
                         .into_any_element(),
                 }
             }
-            Shown::Blocks(blocks) => blocks::render(self, blocks, window, cx),
+            Shown::Blocks(blocks) => blocks::render(self, blocks, state, cx),
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {
@@ -573,6 +631,10 @@ impl Render for Stage {
                 sound::render(stage, *sound, room, window, cx)
             }),
             Shown::Card(info, picture) => card::render(self, *info, picture, state, window, cx),
+        };
+        let content = match form {
+            Some(form) => text_form::render(self, &form, content, cx),
+            None => content,
         };
         if self.kind() != Kind::Pages {
             self.tell_page(cx);

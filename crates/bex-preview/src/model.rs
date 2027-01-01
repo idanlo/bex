@@ -97,6 +97,12 @@ pub trait TextDoc: Send + Sync {
         None
     }
 
+    /// Whether this is the text of a whole file that can be edited: not too long, and in an encoding that is known and not
+    /// guessed. Quick. It may turn out to be wrong when all of the file is read.
+    fn is_editable(&self) -> bool {
+        false
+    }
+
     /// The encoding in use, as the footer shows it: `"UTF-8"`, `"Windows-1255"`. `"Hex"` for the hex view.
     fn encoding(&self) -> Arc<str>;
 

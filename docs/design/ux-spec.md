@@ -648,8 +648,8 @@ The pencil ("Edit tags") at the top right is there for `.mp3` files. It is off, 
 - **Track and Disc** are one field each, side by side: "3", or "3/12" with the total. Spaces around the slash are taken and not written.
 - **The picture**: "Change picture…" or a click on it asks for a JPEG or PNG file. One can be dropped on it, also from the list beside it ("Use as the picture"), or pasted with Ctrl+V while the clipboard has a picture and no text. "Remove picture" takes the front cover out; if the file has another picture, such as a back cover, that one is shown afterwards.
 - **Save** (Ctrl+S, and Enter in a field where it adds no artist) is off until something is different and right. The player lets go of the file, the tags are written as ID3v2.3, or as ID3v2.4 when there is more than one album artist, and it goes on where it was, playing if it played. The status bar says "Tags saved." What the form doesn't show stays in the file.
-- **Cancel** leaves the form and what was typed. **Esc** does so too, but asks first if something was changed.
-- With changes that aren't saved, selecting something else, closing the pane, Quick Look or the tab, and going to another tab ask "Save changes to the tags of “01 Copper Morning.mp3”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the file and the form as it was. A tab that is closed already has no Cancel. Closing the window asks "Close without saving the tags?" with "Close without saving".
+- **Cancel** and **Esc** go back to the player, and ask first if something was changed.
+- With changes that aren't saved, these two, selecting something else, closing the pane, Quick Look or the tab, and going to another tab ask "Save changes to the tags of “01 Copper Morning.mp3”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the file and the form as it was. A tab that is closed already has no Cancel. Closing the window asks the same, with "They are lost if you don't save them." below it.
 
 | When | It says |
 | --- | --- |
@@ -662,6 +662,29 @@ The pencil ("Edit tags") at the top right is there for `.mp3` files. It is off, 
 | Neither JPEG nor PNG | "Choose a JPEG or PNG picture." |
 | A picture that can't be read | "The picture can't be read." |
 | Saving fails | "“a.mp3” is read-only." "“a.mp3” is open in VLC." with "Close VLC" below it, which closes the program and saves. "You don't have permission to change “a.mp3”." "Bex can't save “a.mp3” here without changing who may open it." "The connection to nas was lost." "“a.mp3” was moved or deleted." "There isn't enough space on the drive." "Another program has just changed “a.mp3”. Save again." Otherwise "The tags of “a.mp3” could not be saved." The form stays with all that was typed |
+
+#### Editing a text file
+
+The pencil ("Edit text") in the header of the pane and of Quick Look is there while plain text or code is shown that Bex can write again exactly as it was: up to 1 MB, in UTF-8 with or without a byte order mark, or in UTF-16 with one. It is there for the same files as a Markdown document, a CSV or TSV table and a web page too, and opens the text they are made of. A larger file, one that is cut off, and a text whose encoding was guessed have none; of a document or a table with a guessed encoding that is said after the pencil is pressed. It is off, and its tooltip says why, for a read-only file, in an archive and in S3, with the sentences of the tags. Nothing of the editor exists before the pencil is pressed.
+
+- The text becomes an editor in the same place, at the same scroll position and zoom, with the caret at the top line that is shown. It has no colours while it is edited. A thin accent line at its left and "Not saved" below it say that something is different; they go when it is as it was again.
+- A document, a table or a page turns into its text, and is drawn again after Save and Cancel. The editor of a table begins at the line of the row that is at the top, and the table comes back with the row that was at the top of the editor. The editor of a Markdown document begins at the paragraph at the top, if its first words are found in the text, else at the start; the document comes back where it was. A web page begins at its start, both times.
+- **Save** (Ctrl+S) is off until something is different. The file keeps its encoding, its byte order mark or the lack of it, the line end of every line that wasn't touched, its attributes, rights, creation date and streams. A new line ends like its neighbour. The preview comes back, and the status bar says "File saved."
+- **Cancel** and **Esc** go back to the preview, and ask first if something was changed. So do selecting something else, closing the pane, Quick Look or the tab, and going to another tab: "Save changes to “notes.txt”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the text as it was. A tab that is closed already has no Cancel. Closing the window asks the same.
+- If another program changed the file meanwhile, the editor stays as it is, and Save asks "“notes.txt” was changed by another program." "If you overwrite it, those changes are lost." with "Overwrite" and "Cancel". The keyboard starts on Cancel.
+- Where a file can't be opened for editing, the reason is shown in the place of the text, with "Close". "“notes.txt” has letters that Bex can't be sure to save as they are." "“notes.txt” is too long to be edited here." "“notes.txt” could not be read."
+- Saving fails with the sentences of the tags; otherwise it says "“notes.txt” could not be saved." The editor stays with all that was typed.
+- More than 32 MB of text isn't taken: "This is too much text to paste here."
+
+| Key, in the editor | |
+| --- | --- |
+| Arrows, Ctrl+Left, Ctrl+Right | One letter or line, one word. With Shift they select, as do all keys below |
+| Home, End, Ctrl+Home, Ctrl+End | Start and end of the line, and of the text |
+| PageUp, PageDown | One page |
+| Ctrl+A, Ctrl+X, Ctrl+C, Ctrl+V | Select all, cut, copy, paste |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Tab | A tab. Shift+Tab leaves the text |
+| Ctrl+S, Esc | Save, Cancel |
 
 ### Quick Look
 
@@ -1401,7 +1424,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
 | **Preview and Quick Look** | | | |
 | `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |
-| `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440" | `Document` | Document |
+| `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440". "Text" while it is edited | `Document` | Document |
 | `preview.open`, `quicklook.open` | "Open", "Open with PowerPoint" | `Button` | Button |
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
 | `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |
@@ -1427,6 +1450,15 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `tags.save`, `tags.cancel` | "Save" ("Saving…" meanwhile), "Cancel" | `Button` | Button |
 | `tags.problem`, `tags.close_program` | Why it wasn't saved, and "Close VLC" | `Alert`, `Button` | Text, Button |
 | `tags.unsaved` | The question about changes | `AlertDialog` | Window |
+| `preview.edit`, `quicklook.edit` | "Edit text". Description, when it is off: why | `Button` | Button |
+| `textedit` | "Edit text" | `Form` | Group |
+| `textedit.text` | "Text". Value: the text up to 16 KB, otherwise the lines that are shown | `MultilineTextInput` | Edit |
+| `textedit.text.scroll`, `.scroll_across` | "Vertical scroll bar", "Horizontal scroll bar" | `ScrollBar` | ScrollBar |
+| `textedit.opening` | "Opening the text" | `ProgressIndicator` | ProgressBar |
+| `textedit.state` | "Not saved" | `Label` | Text |
+| `textedit.save`, `textedit.cancel` | "Save" ("Saving…" meanwhile), "Cancel", or "Close" when it can't be edited | `Button` | Button |
+| `textedit.problem`, `textedit.close_program` | Why it wasn't saved or opened, and "Close VLC" | `Alert`, `Button` | Text, Button |
+| `text.unsaved`, `text.changed` | The questions about changes, and about another program's | `AlertDialog` | Window |
 | `preview.details` | "Details" | `Button`, toggled | Button |
 | `preview.total` | "12 files, 3 folders, 1.2 GB", above the list of a folder or an archive | `Label` | Text |
 | `preview.entries`, `quicklook.entries` | "Contents", the list of a folder or an archive | `List` | List |

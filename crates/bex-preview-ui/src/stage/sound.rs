@@ -17,10 +17,11 @@ use gpui::{
 
 use super::{Stage, tags};
 use crate::{
+    forms::Editable,
     playback::{Playback, clock, spoken, volume},
     previews::Pic,
     slider::Slider,
-    sounds::{Art, Editable, SoundNow},
+    sounds::{Art, SoundNow},
     words,
 };
 
@@ -152,10 +153,9 @@ pub(super) fn render(
     let form = stage
         .previews
         .read(cx)
-        .sounds
-        .form
-        .clone()
-        .filter(|_| leads);
+        .tags_form()
+        .filter(|_| leads)
+        .cloned();
     if leads {
         let side = super::device(COVER, window.scale_factor());
         stage.previews.update(cx, |previews, _| {

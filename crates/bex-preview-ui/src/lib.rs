@@ -39,6 +39,7 @@
 //! | `web` | The browser control for HTML, on a thread of its own |
 //! | `beside` | The style sheets, pictures and fonts that a page has in its folder |
 //! | `playback`, `sounds`, `tags` | What plays, the sound before and after it, and the form for its tags |
+//! | `forms`, `text_edit` | What the forms for tags and for a text have in common, and the text of a file while it is edited |
 //! | [`demo`] | `bex.exe --preview <folder>`, a window to try all of it |
 //!
 //! Ownership and boundaries: see `docs/architecture.md`, section 3.
@@ -52,6 +53,7 @@ mod actions;
 )]
 mod beside;
 pub mod demo;
+mod forms;
 mod pane;
 mod playback;
 mod previews;
@@ -61,6 +63,7 @@ mod sounds;
 mod stage;
 mod syntax;
 mod tags;
+mod text_edit;
 mod web;
 #[cfg(windows)]
 mod win;
@@ -72,7 +75,7 @@ pub use quick_look::{close_quick_look, is_quick_look_open, open_quick_look, togg
 pub use stage::RowTabs;
 
 use bex_workbench::{
-    CloseDecision, SelectedItem, ShellLayout, TabHandle, Workbench, register_action,
+    CloseDecision, OnWait, SelectedItem, ShellLayout, TabHandle, Workbench, register_action,
     register_preview,
 };
 use gpui::{App, Window};
@@ -89,21 +92,45 @@ pub fn init(environment: Environment, cx: &mut App) {
     );
 }
 
-/// The window closes while tags have been changed.
+/// The window closes while tags or a text have been changed.
 fn ask_before_closing(
     workbench: &gpui::Entity<Workbench>,
     _: &mut Window,
     cx: &mut App,
 ) -> CloseDecision {
     let previews = Previews::existing(workbench, cx);
-    let edited = previews.filter(|previews| previews.read(cx).has_unsaved(cx));
-    match edited.and_then(|previews| previews.read(cx).edited_name(cx)) {
-        Some(name) => CloseDecision::Ask {
-            title: "Close without saving the tags?".into(),
-            message: format!("The changes to the tags of “{name}” aren't saved.").into(),
+    let Some(previews) = previews.filter(|previews| previews.read(cx).has_unsaved(cx)) else {
+        return CloseDecision::Close;
+    };
+    let previews = previews.read(cx);
+    let what = |name| match previews.text_form() {
+        Some(_) => format!("“{name}”"),
+        None => format!("the tags of “{name}”"),
+    };
+    match previews.edited_name(cx).map(what) {
+        // While Bex starts again for an update, all windows wait for one answer, and saving may need a second one.
+        Some(what) if workbench.read(cx).is_restarting() => CloseDecision::Ask {
+            title: "Close without saving?".into(),
+            message: format!("The changes to {what} aren't saved.").into(),
             confirm: "Close without saving".into(),
         },
+        Some(what) => CloseDecision::AskOrWait {
+            title: format!("Save changes to {what}?").into(),
+            message: "They are lost if you don't save them.".into(),
+            wait: "Save".into(),
+            on_wait: OnWait(save_and_close),
+            confirm: "Don't save".into(),
+            stay: "Cancel".into(),
+        },
         None => CloseDecision::Close,
+    }
+}
+
+fn save_and_close(window: &mut Window, cx: &mut App) {
+    if let Some(previews) = Previews::of_window(window, cx) {
+        previews.update(cx, |previews, cx| {
+            previews.save_and(forms::Then::CloseWindow, cx);
+        });
     }
 }
 

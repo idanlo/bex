@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::{
+    forms::Forms,
     sounds::Sounds,
     stage::{Kind, RowTabs, Stage, kind_of_preview},
     web::{Said, WebHost},
@@ -337,6 +338,7 @@ pub struct Previews {
     icon_answers: mpsc::UnboundedSender<Icon>,
     pub(crate) web: WebHost,
     pub(crate) sounds: Sounds,
+    pub(crate) forms: Forms,
     clock: Clock,
     release: Option<Task<()>>,
     /// What the session was made for.
@@ -434,6 +436,7 @@ impl Previews {
             icon_answers,
             web: WebHost::new(crate::web::owner(window)),
             sounds: Sounds::new(cx),
+            forms: Forms::default(),
             clock: Clock {
                 since: Instant::now(),
                 first: true,

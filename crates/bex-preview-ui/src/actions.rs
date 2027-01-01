@@ -1,7 +1,7 @@
 //! Quick Look's commands. Their keys are in the table of `bex-workbench`; those of the pane, which only work while it has
 //! the keyboard, are here.
 
-use bex_ui::IconName;
+use bex_ui::{EditLines, IconName, LineStep};
 use bex_workbench::{
     Command,
     actions::{FocusNext, FocusPrevious},
@@ -58,6 +58,10 @@ actions!(
         LeaveTags,
         /// Takes the picture on the clipboard as the cover.
         PastePicture,
+        /// Writes the changed text into the file.
+        SaveText,
+        /// Leaves the text that is edited.
+        LeaveText,
     ]
 );
 
@@ -71,6 +75,11 @@ pub(crate) const PLAYER: &str = "Preview Player";
 const IN_PLAYER: &str = "Player && !TextField";
 /// Around the form for the tags.
 pub(crate) const TAGS: &str = "TagsForm";
+/// Around a text that is edited.
+pub(crate) const TEXT: &str = "TextForm";
+/// In it. The keys of every text field are there too, and these go before them: Home is the start of the row and not of the
+/// text.
+const IN_TEXT: &str = "TextForm > TextArea";
 
 pub(crate) fn register(cx: &mut App) {
     let commands = [
@@ -146,6 +155,13 @@ pub(crate) fn register(cx: &mut App) {
         Command::new("tags.paste_picture", "Paste picture", PastePicture)
             .key("ctrl-v", "TagsForm && !TextField")
             .internal(),
+        Command::new("textedit.save_now", "Save", SaveText)
+            .key("ctrl-s", TEXT)
+            .internal(),
+        Command::new("textedit.leave", "Cancel", LeaveText)
+            .key("escape", TEXT)
+            .key("escape", IN_TEXT)
+            .internal(),
         // Quick Look has none of the keys of the window while something is typed in it.
         Command::new("tags.next_field", "Next field", FocusNext)
             .key("tab", "QuickLookField")
@@ -154,7 +170,76 @@ pub(crate) fn register(cx: &mut App) {
             .key("shift-tab", "QuickLookField")
             .internal(),
     ];
-    for command in commands {
+    for command in commands.into_iter().chain(edit_commands()) {
         register_command(command, cx);
     }
+}
+
+/// The keys for a text of many lines, which nothing else has.
+fn edit_commands() -> impl Iterator<Item = Command> {
+    use EditLines::{Move, NewLine, Select, Tab};
+    use LineStep::{Down, LineEnd, LineStart, PageDown, PageUp, Up};
+    let commands = [
+        ("textedit.up", "Line up", Move(Up), "up"),
+        ("textedit.down", "Line down", Move(Down), "down"),
+        ("textedit.page_up", "Page up", Move(PageUp), "pageup"),
+        (
+            "textedit.page_down",
+            "Page down",
+            Move(PageDown),
+            "pagedown",
+        ),
+        (
+            "textedit.line_start",
+            "Start of line",
+            Move(LineStart),
+            "home",
+        ),
+        ("textedit.line_end", "End of line", Move(LineEnd), "end"),
+        (
+            "textedit.select_up",
+            "Select line up",
+            Select(Up),
+            "shift-up",
+        ),
+        (
+            "textedit.select_down",
+            "Select line down",
+            Select(Down),
+            "shift-down",
+        ),
+        (
+            "textedit.select_page_up",
+            "Select page up",
+            Select(PageUp),
+            "shift-pageup",
+        ),
+        (
+            "textedit.select_page_down",
+            "Select page down",
+            Select(PageDown),
+            "shift-pagedown",
+        ),
+        (
+            "textedit.select_line_start",
+            "Select to start of line",
+            Select(LineStart),
+            "shift-home",
+        ),
+        (
+            "textedit.select_line_end",
+            "Select to end of line",
+            Select(LineEnd),
+            "shift-end",
+        ),
+        ("textedit.new_line", "New line", NewLine, "enter"),
+        ("textedit.tab", "Tab", Tab, "tab"),
+    ];
+    commands.into_iter().map(|(id, name, action, key)| {
+        let command = Command::new(id, name, action).key(key, IN_TEXT).internal();
+        match action {
+            NewLine => command.key("shift-enter", IN_TEXT),
+            _ => command,
+        }
+    })
 }

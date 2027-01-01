@@ -11,7 +11,7 @@ use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     AccessibleAction, Action, App, Bounds, BoxShadow, ClipboardItem, ClipboardKind, Context,
-    CursorStyle, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global,
+    CursorStyle, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, UTF16Selection, Window, accesskit::ActionData, anchored,
@@ -23,12 +23,13 @@ use crate::{
     ActiveTheme as _, ControlExt as _, Elevation, ElevationExt as _, Icon, IconButton, IconName,
     ShowAs, TypeExt as _, metrics,
 };
+pub(super) use buffer::class;
 use buffer::{Buffer, Edit, Words};
 use element::TextLine;
-use letters::Letters;
+pub(super) use letters::Letters;
 
 /// The caret stops blinking after this long without input, so that a window left alone draws nothing.
-const BLINK_FOR: Duration = Duration::from_secs(5);
+pub(super) const BLINK_FOR: Duration = Duration::from_secs(5);
 
 /// The longest text a field takes from the person, in the units Windows counts in. No path in Windows is longer.
 ///
@@ -126,7 +127,34 @@ pub struct TextMenuPlace {
     pub by_keyboard: bool,
 }
 
-type MenuHandler = Rc<dyn Fn(&Entity<TextField>, TextMenuPlace, &mut Window, &mut App)>;
+/// The context menu of a text that is being edited, for whoever shows it: see [`TextField::set_menu`].
+#[derive(Clone, Debug)]
+pub struct TextMenu {
+    /// Where it opens.
+    pub place: TextMenuPlace,
+    /// Where the chosen [`EditText`] goes.
+    pub focus: FocusHandle,
+    /// There is a change to take back.
+    pub can_undo: bool,
+    /// The text can be changed.
+    pub can_change: bool,
+    /// There is no text.
+    pub is_empty: bool,
+    /// Something is selected.
+    pub has_selection: bool,
+    /// The text may go to the clipboard: it is no password.
+    pub may_leave: bool,
+}
+
+/// Opens it once the control that asks is done with its event.
+pub(super) fn open_text_menu(menu: TextMenu, window: &mut Window, cx: &mut App) {
+    if let Some(FieldMenu(open)) = cx.try_global::<FieldMenu>() {
+        let open = open.clone();
+        window.defer(cx, move |window, cx| open(menu, window, cx));
+    }
+}
+
+type MenuHandler = Rc<dyn Fn(TextMenu, &mut Window, &mut App)>;
 
 struct FieldMenu(MenuHandler);
 impl Global for FieldMenu {}
@@ -449,11 +477,8 @@ impl TextField {
         }
     }
 
-    /// Says how the context menu of every field opens. `bex-workbench` does this once; nobody else needs to.
-    pub fn set_menu(
-        cx: &mut App,
-        open: impl Fn(&Entity<TextField>, TextMenuPlace, &mut Window, &mut App) + 'static,
-    ) {
+    /// Says how the context menu of every text that can be edited opens. `bex-workbench` does this once; nobody else needs to.
+    pub fn set_menu(cx: &mut App, open: impl Fn(TextMenu, &mut Window, &mut App) + 'static) {
         cx.set_global(FieldMenu(Rc::new(open)));
     }
 
@@ -767,12 +792,16 @@ impl TextField {
     }
 
     fn open_menu(&self, place: TextMenuPlace, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(FieldMenu(open)) = cx.try_global::<FieldMenu>() else {
-            return;
+        let menu = TextMenu {
+            place,
+            focus: self.focus_handle.clone(),
+            can_undo: self.can_undo(),
+            can_change: true,
+            is_empty: self.text().is_empty(),
+            has_selection: !self.selection().is_empty(),
+            may_leave: !self.is_password(),
         };
-        let (open, field) = (open.clone(), cx.entity());
-        // The menu asks the field what is selected, and the field is busy with this event.
-        window.defer(cx, move |window, cx| open(&field, place, window, cx));
+        open_text_menu(menu, window, cx);
     }
 
     /// What is on the screen: the text, or one dot for each of its letters.

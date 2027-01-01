@@ -17,8 +17,10 @@ mod progress_bar;
 mod progress_ring;
 mod radio;
 mod scroll_pane;
+mod scroll_rows;
 mod scrollbar;
 mod splitter;
+mod text_area;
 mod text_field;
 mod toggles;
 mod tooltip;
@@ -43,10 +45,12 @@ pub use progress_bar::ProgressBar;
 pub use progress_ring::ProgressRing;
 pub use radio::RadioGroup;
 pub use scroll_pane::ScrollPane;
+pub use scroll_rows::ScrollRows;
 pub use scrollbar::Scrollbar;
 pub use splitter::Splitter;
+pub use text_area::{EditLines, LineStep, TextArea, TextAreaEvent, TextDocument};
 pub use text_field::{
-    CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenuPlace,
+    CaretStep, EditText, FieldLook, TextField, TextFieldEvent, TextMenu, TextMenuPlace,
     name_without_extension,
 };
 pub use toggles::{Checkbox, Switch};

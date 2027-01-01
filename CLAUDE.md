@@ -87,10 +87,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   one; the last could delete a person's own file of the same name, size and second if it held one 4 KB block of zeros.
   Their branches are not merged and should not be. Start smaller: after a cut, name the files that are not whole, and
   delete only an empty or all-zero file that Bex itself made in that run.
-- **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
-  fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
-  place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
-  0.1.5 too. Text and PDF files keep their place.
 - **A setting or a sort order changed in the last moment before sign-out or shutdown is lost** (`bex-app`, and whoever
   writes the settings and the tabs; in 0.1.5 too): Bex writes its files a moment after a change and does not answer
   Windows' end-of-session messages, so what was changed about 200 ms before them is not written. Seen on 25 Dec with the
