@@ -496,10 +496,14 @@ impl Previews {
         if let Some(say) = cx.global::<Setup>().say.clone() {
             cx.defer(move |cx| say(SharedString::from(says), cx));
         }
+        let was_text = matches!(form, Some(Form::Text(_)));
         let goes_on = then.filter(|then| *then != Then::Close);
         self.close_form(goes_on.is_none(), cx);
         if let Some(then) = goes_on {
             return self.go_on(then, cx);
+        }
+        if was_text && let Some(stage) = self.leading_stage() {
+            stage.update(cx, |stage, _| stage.expects_text());
         }
         // The list says the same a moment later, and then it is no news.
         if let Some(about) = about

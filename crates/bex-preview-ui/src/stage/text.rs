@@ -122,6 +122,8 @@ pub(super) struct TextView {
     /// Where to go once so many lines are known, and the row that was as near to it as could be until now. If the view
     /// is somewhere else, somebody has scrolled.
     stays: Option<(Place, Option<f64>)>,
+    /// The text that is here is about to be replaced, so a place that it doesn't have is not given up.
+    another_comes: bool,
     /// The lines will be broken when they have been read.
     will_wrap: bool,
     /// Since when `doc` stands in for a newer text whose lines are being read, whichever that is by now.
@@ -228,6 +230,7 @@ impl TextView {
         let before = self.doc.replace(doc.clone());
         let same = before.is_some_and(|before| Arc::ptr_eq(&before, doc));
         if !same {
+            self.another_comes = false;
             self.keep_place();
             self.wrapped = None;
             self.will_wrap = false;
@@ -274,6 +277,11 @@ impl TextView {
         self.stays = Some((place.unwrap_or_default(), None));
     }
 
+    /// The file was written, and this text is the one from before.
+    pub fn expects_another(&mut self) {
+        self.another_comes = true;
+    }
+
     /// Goes to the place that stays, or as near to it as there are rows. `last`: no more will come.
     fn go_to_place(&mut self, last: bool) {
         let Some(((line, byte, above), reached)) = self.stays else {
@@ -294,7 +302,8 @@ impl TextView {
         let reached = self.rows.top();
         // There already, and what comes after it moves nothing. Lines that will be broken do.
         let there = !self.will_wrap && (reached - row - above).abs() < SCROLLED;
-        self.stays = (!last && !there).then_some(((line, byte, above), Some(reached)));
+        let waits = !last || self.another_comes;
+        self.stays = (waits && !there).then_some(((line, byte, above), Some(reached)));
     }
 
     pub fn select_all(&mut self) {
@@ -1275,6 +1284,18 @@ mod tests {
             reading.changes(&longer, window);
             assert_eq!(reading.at_top(), before);
             assert!(reading.view.rows.top() > 1001.);
+
+            // Written by the editor, which was further down than the text from before goes.
+            reading.opens(&paragraphs(10));
+            reading.draw(window);
+            reading.reads();
+            reading.draw(window);
+            reading.view.go_to(Some((400, 0, 0.)));
+            reading.view.expects_another();
+            reading.draw(window);
+            assert!(reading.view.rows.is_at_end());
+            reading.changes(&text, window);
+            assert_eq!(reading.at_top().0, 400);
 
             // What is left of it ends above that: the end is shown.
             reading.changes(&paragraphs(10), window);

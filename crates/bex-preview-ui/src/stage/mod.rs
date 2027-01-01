@@ -255,6 +255,11 @@ impl Stage {
         self.text.go_to(top);
     }
 
+    /// The text was saved, and is read again.
+    pub fn expects_text(&mut self) {
+        self.text.expects_another();
+    }
+
     pub fn has_selection(&self) -> bool {
         match self.kind() {
             Kind::Text => self.text.has_selection(),
