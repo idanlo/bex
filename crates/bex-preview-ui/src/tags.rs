@@ -293,6 +293,8 @@ pub(crate) struct TagForm {
     /// For the next field that is added.
     next: usize,
     backspace: Backspace,
+    /// The keyboard is on its way to the field before one that Backspace took away.
+    goes_back: bool,
     /// Stops for the keyboard: the picture, its two buttons, the genres, Cancel and Save.
     pub stops: [FocusHandle; 6],
 }
@@ -365,6 +367,7 @@ impl TagForm {
             seen: (Some((Part::Title, 1)), false),
             next,
             backspace: Backspace::default(),
+            goes_back: false,
             stops: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
         }
     }
@@ -387,8 +390,16 @@ impl TagForm {
         });
         // As in Windows' own dialogs: who comes with Tab writes over what is there.
         let (handle, field) = (input.focus_handle(cx), input.downgrade());
-        let focused = cx.on_focus(&handle, window, move |_, window, cx| {
-            if window.last_input_was_keyboard() {
+        let focused = cx.on_focus(&handle, window, move |form, window, cx| {
+            if std::mem::take(&mut form.goes_back) {
+                // The next Backspace would take all of a name that is selected.
+                field
+                    .update(cx, |field, cx| {
+                        let end = field.text().len();
+                        field.select(end..end, cx);
+                    })
+                    .ok();
+            } else if window.last_input_was_keyboard() {
                 field.update(cx, |field, cx| field.select_all(cx)).ok();
             }
         });
@@ -505,15 +516,8 @@ impl TagForm {
             return false;
         };
         self.backspace = Backspace::Field;
-        let before = self.rows(part)[at - 1].input.clone();
+        self.goes_back = true;
         self.remove_name(part, at, at - 1, window, cx);
-        // Its text is not selected, as it is after Tab: the next Backspace would take it all.
-        cx.defer(move |cx| {
-            before.update(cx, |field, cx| {
-                let end = field.text().len();
-                field.select(end..end, cx);
-            });
-        });
         true
     }
 
@@ -931,6 +935,134 @@ pub(crate) fn close_button(programs: &[Program]) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The form without its picture and its buttons.
+    struct Host(Entity<TagForm>);
+
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            let form = self.0.read(cx);
+            let rows = form.fields.iter().flat_map(|field| &field.rows);
+            gpui::div().children(rows.map(|row| row.input.clone()))
+        }
+    }
+
+    fn with_artists(
+        artists: &[&str],
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<TagForm>, gpui::VisualTestContext) {
+        cx.update(|cx| bex_ui::Theme::init(bex_ui::ThemeChoice::Light, cx));
+        let tags = Tags {
+            artists: artists.iter().map(|name| (*name).to_owned()).collect(),
+            ..Tags::default()
+        };
+        let path = std::env::temp_dir().join("a.mp3");
+        let item = SelectedItem {
+            location: bex_core::path::LocalPath::from_path(&path).unwrap().into(),
+            entry: bex_core::Entry::file("a.mp3", 3),
+        };
+        let window = cx.add_window(|window, cx| {
+            Host(cx.new(|cx| TagForm::new(item, path, &tags, false, window, cx)))
+        });
+        let form = window.read_with(cx, |host, _| host.0.clone()).unwrap();
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+        (form, cx)
+    }
+
+    /// The fields hear that the keyboard has come only when they are drawn.
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_adds_an_artist_and_backspace_takes_an_empty_one_away(cx: &mut gpui::TestAppContext) {
+        let (form, mut cx) = with_artists(&["Ann", "Ben"], cx);
+        let cx = &mut cx;
+        let on = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| form.read(cx).focused(window, cx))
+        };
+        let enter = |cx: &mut gpui::VisualTestContext| {
+            let adds = cx.update(|window, cx| form.update(cx, |form, cx| form.enter(window, cx)));
+            draw(cx);
+            adds
+        };
+        let backspace = |cx: &mut gpui::VisualTestContext| {
+            let took =
+                cx.update(|window, cx| form.update(cx, |form, cx| form.backspace(window, cx)));
+            draw(cx);
+            took
+        };
+        let second = cx.update(|window, cx| {
+            let input = form.read(cx).rows(Part::Artist)[1].input.clone();
+            window.focus(&input.focus_handle(cx), cx);
+            input
+        });
+        // Only who comes with the keyboard finds the text selected.
+        cx.simulate_keystrokes("f9");
+        draw(cx);
+        assert!(enter(cx));
+        assert_eq!(on(cx), Some((Part::Artist, 2)));
+        // A second empty one helps nobody: this Enter is for saving.
+        assert!(!enter(cx));
+        cx.update(|_, cx| assert!(!form.read(cx).is_changed(Part::Artist, cx)));
+
+        assert!(backspace(cx));
+        assert_eq!(on(cx), Some((Part::Artist, 1)));
+        // With the name selected, the next Backspace would take all of it.
+        cx.update(|_, cx| assert_eq!(second.read(cx).selection(), 3..3));
+        // The key is still down, and does nothing to the name.
+        assert!(backspace(cx));
+        form.update(cx, |form, _| form.key_is_up());
+        assert!(!backspace(cx));
+
+        // Held down in a field with letters it stops once there are none.
+        form.update(cx, |form, _| form.key_is_up());
+        assert!(enter(cx));
+        let third = cx.update(|_, cx| form.read(cx).rows(Part::Artist)[2].input.clone());
+        third.update(cx, |field, cx| field.set_text("C", cx));
+        assert!(!backspace(cx));
+        third.update(cx, |field, cx| field.set_text("", cx));
+        assert!(!backspace(cx));
+        assert_eq!(on(cx), Some((Part::Artist, 2)));
+    }
+
+    #[gpui::test]
+    fn what_is_said_about_a_slash(cx: &mut gpui::TestAppContext) {
+        let (form, mut cx) = with_artists(&["Ann"], cx);
+        let cx = &mut cx;
+        let type_in = |part, at: usize, text: &'static str, cx: &mut gpui::VisualTestContext| {
+            let input = cx.update(|_, cx| form.read(cx).rows(part)[at].input.clone());
+            input.update(cx, |field, cx| field.set_text(text, cx));
+        };
+        let note = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| form.read(cx).slash_note(cx).is_some())
+        };
+        assert!(!note(cx));
+        type_in(Part::Artist, 0, "AC/DC", cx);
+        assert!(note(cx));
+        // Two album artists make it the newer kind of tag, which has no need of the slash.
+        type_in(Part::AlbumArtist, 0, "Cara", cx);
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| form.add_name(Part::AlbumArtist, window, cx))
+        });
+        type_in(Part::AlbumArtist, 1, "Dee", cx);
+        assert!(!note(cx));
+        // The first field can go as well.
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.remove_name(Part::AlbumArtist, 0, 0, window, cx)
+            });
+            let texts = form.read(cx).texts(Part::AlbumArtist, cx);
+            assert_eq!(texts, ["Dee"]);
+        });
+        assert!(note(cx));
+    }
 
     #[test]
     fn numbers_and_years() {

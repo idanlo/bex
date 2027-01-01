@@ -802,7 +802,8 @@ Looked at on 31 Dec 2026 and 1 Jan 2027. Windows is 11 24H2, asked through the s
 | TagLib (source) | Writes 2.4 by default, with zero between |
 | Automated-Mp3-Gui (source) | One text in ID3v2.3; no lists |
 | `music-metadata` 11.12.3 (run) | 2.3: TPE1 at zero, else at "/". **TPE2 in 2.3 is never split**, so Mp3tag's two album artists come as one text with a zero in it. 2.4: both at zero |
-| Windows (run) | 2.4: title, all track artists, album, year, track and disc. Only the **first** album artist and the first genre. No comment if it is in UTF-8, or if its language is "und" |
+| Windows (run) | 2.4: title, all track artists, album, year, track and disc. Only the **first** album artist and the first genre. No comment if it is in UTF-8, or if its language is "und". File Explorer's Details pane shows the picture too |
+| Windows Media Player Legacy (run) | 2.3: everything. 2.4: in its library title, all track artists, first album artist, year and picture. Asked about a file that isn't in its library, it gives the first track artist only, and no year, comment or picture, whatever the encoding, and only the first artist of Mp3tag's 2.4 as well |
 
 So Bex joins track artists with "/" in 2.3, writes 2.4 only when there is more than one album artist, and uses UTF-16 there for
 what isn't ASCII, for the sake of Windows' comment.
