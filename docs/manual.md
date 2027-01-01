@@ -127,7 +127,7 @@ be moved.
 the Delete key, and "Empty Recycle Bin" is in its menu.
 
 Open a picture, and the arrows in Windows' Photos go on to the next and the previous one of the folder, in the order in
-which Bex shows them.
+which Bex shows them. That works with Photos and other apps that ask Windows for the files around a picture.
 
 Below Pinned, the navigation pane has "Recent": the last five folders you worked in, filled up with File Explorer's
 frequent folders while there are fewer. Home lists the files you opened from Bex together with those File Explorer
@@ -163,6 +163,8 @@ three seconds after you last looked through the preview. Until then it can keep 
   codec for them, "HEVC Video Extensions" or "AV1 Video Extension" from the Microsoft Store. Not every PC has them.
 - **Text, Markdown and code** with colours, also a log file of 143 MB.
 - **Web pages,** as a page. Scripts do not run and nothing is loaded from the network.
+- **Sound,** in a player: MP3, M4A, AAC, FLAC, WAV, WMA, OGG and Opus, as far as Windows can play what is inside. See
+  [below](#listen-to-music-and-correct-its-tags).
 - **Archives,** as a tree of what is inside. On a network drive one click on a large `.tar.gz`, `.tar.xz`, `.tar.bz2` or
   `.tar.zst` reads 16 MB at most: the preview shows the files found so far and says, for example, "More than 836 files".
   Open or extract the archive to get everything in it. A plain `.tar` in S3 is read in the same way: usually far less
@@ -171,12 +173,40 @@ three seconds after you last looked through the preview. Until then it can keep 
 ![Quick Look over a folder: a slide titled Revenue with a bar chart of three quarters in three years, and a strip with small pictures of the first seven slides on its left.](screenshots/quick-look.png)
 *Quick Look on a slide deck. Space opens it, Space closes it.*
 
+### Edit a text without opening it
+
+Text, code, Markdown, CSV and TSV tables and web pages have a pencil, "Edit text", at the top of the preview pane and of
+Quick Look. Press it, and the text can be changed right there. **Ctrl+S** or "Save" saves it, and Esc or "Cancel" goes back
+to the preview. Of a Markdown document, a table or a web page you edit the text that it is made of, and after you save Bex
+draws it again.
+
+The file keeps its encoding and its line endings, and who may open it. Nothing is saved by itself: if you go to another
+file or close the pane, the tab or the window, Bex asks whether to save first. If another program changed the file in the
+meantime, Bex asks before it overwrites that. Undo (Ctrl+Z) works while you edit. Once you have saved and the preview is
+back, Bex can't bring the old text back.
+
+The pencil is there for files up to 1 MB in UTF-8, or in UTF-16 with a byte order mark. It is grey for a read-only file, in
+an archive and in S3, and its tooltip says why. While you edit, the text has no colours; they come back with the preview.
+
+### Listen to music, and correct its tags
+
+Select a sound file, and the preview pane shows its cover, title, artist and album, with a button to play it. Nothing plays
+until you press it. You can jump to any place, set the volume, and go to the sound before or after this one in the list.
+Windows' media keys work too. The volume is Bex's own and is kept. The sound stops when you select another file or close the
+pane, and at its end Bex does not go on to the next one. In Quick Look, Space plays and pauses, and Esc closes.
+
+MP3 files have a pencil, "Edit tags", for the title, artists, album, album artists, track, disc, year, genre, composer,
+comment and picture. The plus beside an artist adds another one. Track and disc take "3" or "3/12". Choose a JPEG or PNG
+as the picture, drop one on it, or paste one. Ctrl+S saves, Esc cancels, and Bex asks before changes are lost. What
+the form does not show stays in the file.
+
+The tags are written as ID3v2.3, which most programs read, and as ID3v2.4 only when there is more than one album artist.
+
 ### Copy and move, and change your mind
 
 A copy that takes longer than two seconds shows its progress, speed and time left, and you can pause or cancel it. If
 names clash, Bex first copies everything that does not clash, then asks once about the rest: replace, skip, or keep
-both. The other files go on. Copy and paste, and drag
-and drop, work between Bex and File Explorer in both directions.
+both. The other files go on. Copy and paste, and drag and drop, work between Bex and File Explorer in both directions.
 
 **A file is open in another program.** When you delete, move, rename or replace it, Bex says which program that is. "Close
 PowerPoint" asks that program to close, like a click on its X, and Bex then goes on by itself. If you have not saved your
@@ -491,7 +521,7 @@ The full list is in [the UX spec, section 2](design/ux-spec.md#2-keyboard).
 
 ## Known problems
 
-These are known in version 0.1.11, from our own testing in virtual machines with Windows 11. The `README.txt` in the
+These are known in version 0.1.12, from our own testing in virtual machines with Windows 11. The `README.txt` in the
 release's zip has them too. If you meet another one, [tell us](https://github.com/idanlo/bex/issues). That page is
 public: take server names and addresses out of what you paste there.
 
@@ -517,7 +547,8 @@ These can cost you a file or a change:
   0.1.6 writes more small files at once, so a break hits more of them: 26 files in 11 breaks in our test, against 3 files
   in 9.
 - **If you change a setting or the sort order and sign out or shut the PC down in the same moment,** that change can be
-  lost. Bex writes it down a moment later.
+  lost. Bex writes it down a moment later. A text or tags that you are editing and have not saved are lost too if you
+  sign out or shut down: Bex does not ask then. We read that in the code and did not try it.
 - **A file that you open from S3 is a read-only copy,** and Bex says so. What you change does not go back to S3.
   Download the file, change it, and upload it again.
 - **A network drive has no Recycle Bin,** and neither has a drive letter made with `subst`. Delete there is for good,
@@ -528,9 +559,25 @@ These are only in the way:
 - **Win+E on the newest Windows 11.** From build 26200 on (25H2 and the 26H2 previews) Windows opens File Explorer for
   Win+E whatever "Open Bex with Win+E" says; other file managers report the same. The switch still shows on. On
   Windows 10 and on Windows 11 24H2 it works.
-- **The arrows in Photos** also go to pictures that a search in "This folder only" leaves out, and don't follow groups. A picture that you open
-  from search results, an archive, S3 or the rows of a folder in the preview pane is shown alone. Tried with the Photos
-  of Windows 11, not with the older one of Windows 10.
+- **Editing a text** (new in 0.1.12): the text has no colours while you edit it, and there is no search and replace. Files
+  over 1 MB, and files in an older encoding than UTF-8 or UTF-16, have no pencil; of a Markdown file or a table in such an
+  encoding Bex says so after you press it. In a file of 1 MB a letter that you typed showed after 17 to 30 ms. A file that
+  has a second name (a hard link) is a file of its own after you save, and the other name keeps the old text. Tried on a
+  PC's own disk and on a share inside a test PC, not on a real file server. Hebrew was not typed with a real keyboard.
+- **The tags of an MP3** (new in 0.1.12): saving on a slow server takes seconds: 2.6 when each answer came 0.02 seconds
+  late, and 16.6 with 0.15 seconds. The window stays usable. In ID3v2.3, an artist with a slash in the name, such as
+  AC/DC, is read as two artists, by other programs too; the form says so when you change the artists. Of several album
+  artists, Windows shows only the first. If a file had ID3v2.4 tags and is written as ID3v2.3, a few rare entries that
+  only the newer kind has are dropped. Other kinds of sound files have no pencil.
+- **Closing the program that has a file open** (new in 0.1.12) closes all its windows. On a network drive Bex does not find
+  out who has something in a folder open, and what is open on another PC is only "another program".
+- **Recycle Bin in the navigation pane** (new in 0.1.12): Bex has no view of the bin and opens File Explorer for it. The icon
+  is always that of an empty bin.
+- **The arrows in Photos** (new in 0.1.12) also go to pictures that a search in "This folder only" leaves out, and don't
+  follow groups. A picture that you open from search results, an archive, S3 or the rows of a folder in the preview pane
+  is shown alone. Tried with the Photos of Windows 11, not with the older one of Windows 10.
+- **Dragging files out of a list** sometimes showed an empty white box in our test, in place of the files' picture and the
+  words "Move to …". The drop worked all the same. We did not check whether older versions do it too.
 - **Rows of a folder in the preview pane** take one selection at a time, files can't be dropped onto them, and Space
   does not open Quick Look for them.
 - **Tabs that open or close very quickly on a full tab strip** can shift sideways by a few pixels for a moment.
@@ -561,12 +608,12 @@ These are only in the way:
   MB, or 64 MB for PowerPoint. "Preview anyway" shows it. PowerPoint files, texts and archives on this PC and on network
   drives have no such limit. A PDF on a network drive that Windows can't open asks above 64 MB already. On this PC a
   Word file counts without its pictures.
-- **When a Word or Markdown file is saved again while you look at it,** the preview can jump to its beginning. At the
-  end of a log that grows, the preview stays where you are and does not run along.
+- **At the end of a log that grows,** the preview stays where you are and does not run along.
 - **In S3, and on a server that does not report changes,** the preview does not notice that a file has changed. Press F5 or
   select it again. We read this in the code and did not try it.
 - **A PowerPoint file whose pictures state a wrong size** shows grey boxes in their place.
-- **Ctrl+Z does nothing while the preview pane has the keyboard.** Click into the list first.
+- **Ctrl+Z does nothing while the preview pane has the keyboard,** except in a text that you edit there. Click into the list
+  first.
 - **If you press Delete twice,** Bex can say that there was a problem, although the file is in the Recycle Bin as it should
   be.
 - **While Bex asks what to do because a drive is full,** the status bar still shows the free space from before the copy.
@@ -688,7 +735,7 @@ Bex is young. These parts do not exist yet:
 
 - **The sizes of folders, and the views Small icons, List and Tiles.** The list has columns (Details) or icons
   with thumbnails, from 48 to 256 pixels: Ctrl and the mouse wheel changes between them, as does the View menu.
-- **Sound and video** in previews; animated pictures stand still. The old formats `.doc` and `.ppt`, and Office files
+- **Video** in previews; animated pictures stand still. The old formats `.doc` and `.ppt`, and Office files
   with a password, have no preview.
 - **Office files exactly as Office shows them.** Bex draws Word, Excel and PowerPoint files itself, without Office:
   close to the original, not exact. Charts in Excel files are not drawn, and Bex says so under the sheet. Old `.xls`
@@ -699,7 +746,7 @@ Bex is young. These parts do not exist yet:
 - **Dragging files from S3 to other programs.** Use Download. An upload that loses the server for more than about a
   minute and a half starts again from the beginning.
 - **A signature** on `bex.exe` and on the installer, so that Windows does not ask.
-- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.11 itself
+- **Experience on real hardware.** Earlier versions run on a few PCs, some of them with Windows 10. Version 0.1.12 itself
   was tried only in virtual machines with Windows 11, which have ARM processors and imitate an Intel one, with network
   drives only from such machines, and with S3 only on small test servers. Try it on copies before you trust it with the
   only version of something.
