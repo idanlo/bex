@@ -201,6 +201,8 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   somebody whose `.bashrc` replaces `PROMPT_COMMAND`, the tab closes without the question (from the code, not tried). A job object
   for each shell would know them all.
 
+- **`bex-preview-ui`: text or tags that are being edited are lost at sign-out or shutdown** without a question (read in the code
+  and in GPUI on 1 Jan 2027, not tried): Bex does not answer Windows' end-of-session messages, as the hazard about settings above says.
 - **Two buttons are not built** (`bex-browser`): `ux-spec.md` promises "Details" and "Large icons" at the right end of the status bar
   (`status.details`, `status.icons`), and no status bar has them. Found on 30 Dec 2026.
 - **`bex-preview`: a thumbnail from Windows may be drawn with too light edges** (read in the code on 30 Dec 2026, not tried):

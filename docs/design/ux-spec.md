@@ -590,7 +590,7 @@ The pane is open until the person closes it (Alt+P, the Preview button, Settings
 - Leaving a file stops its loading and releases the file, so it can always be renamed or deleted. A passed photo that may finish gives way at once to anything that Bex does with it.
 - **A file that changes while it is shown** is shown as it is now, 0.2 s after the last change that the folder hears of. A file that never comes to rest, such as a log, is read again once a second, less often if reading it takes long, and not any more once it is quiet. What was there stays until the lines on the screen are read again, but for no more than 10 s, and a text stays at the line that was at the top, also for whoever is at its end: it doesn't run along with a log. If that line is gone, the end of the text is shown. A folder on a network drive may hear of a change late or never, and S3 says nothing: F5 or selecting the file again shows it then.
 - Media doesn't start by itself; a sound has [a player](#the-player). Pages scroll, Ctrl+wheel zooms, Ctrl+0 fits.
-- Text can be selected and copied. Nothing can be edited.
+- Text can be selected and copied. Nothing can be edited until the pencil is pressed ("Edit text" and "Edit tags", below).
 - Files that came from the internet are shown without running macros, scripts or remote content.
 - A file that is online only is not downloaded for a preview: "This file is online only." with "Download".
 
