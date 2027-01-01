@@ -907,6 +907,42 @@ fn a_changed_file_is_loaded_again_when_it_rests() {
 }
 
 #[test]
+fn what_bex_has_written_is_loaded_again_at_once() {
+    let mut stage = Stage::new();
+    stage.show("a.bak");
+    stage.settle();
+    assert!(!stage.session.view().is_old);
+    let mut item = stage.file("a.bak");
+    item.entry.modified = Time::from_unix(1, 0);
+    stage.session.written(item.clone());
+    assert_eq!(stage.state(), State::Loading);
+    assert!(stage.session.view().is_old);
+    // The listing says it as well, a moment later.
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert_eq!(stage.state(), State::Ready);
+    assert!(!stage.session.view().is_old);
+    stage.pass(ms(1_000));
+    stage.settle();
+    assert_eq!(stage.actor.full().len(), 2);
+    // Another file is none of its business.
+    let other = stage.file("b.bak");
+    stage.session.written(other);
+    assert_eq!(stage.state(), State::Ready);
+    // Left before it was there: the old one is not kept for the next time.
+    let mut item = stage.file("a.bak");
+    item.entry.modified = Time::from_unix(2, 0);
+    stage.session.written(item.clone());
+    stage.show("b.bak");
+    assert!(stage.session.view().is_old);
+    stage.settle();
+    stage.session.show_at(stage.now, item, Vec::new());
+    stage.settle();
+    assert!(!stage.session.view().is_old);
+    assert_eq!(stage.actor.full().len(), 4);
+}
+
+#[test]
 fn pages_are_drawn_where_one_looks() {
     let mut stage = Stage::new();
     stage.show("pages.bak");

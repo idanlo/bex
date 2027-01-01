@@ -68,6 +68,9 @@ const ORDERS: u32 = WM_APP + 1;
 const KEYBOARD: usize = 1;
 const LOOK_EVERY: u32 = 20;
 const LOOKS: u8 = 15;
+/// The timer that brings in a page which is drawn out of sight, and after how many milliseconds: a few frames.
+const ASIDE: usize = 2;
+const DRAWN_WITHIN: u32 = 50;
 
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline' 'self'; img-src data: 'self'; \
      font-src data: 'self'; media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'";
@@ -131,8 +134,15 @@ impl Browser {
         }
     }
 
-    pub fn show(&self, number: u64, bytes: Arc<[u8]>, place: Spot) {
-        self.order(Order::Show(Page { number, bytes }, place));
+    /// `aside`: something else stands in its place until it is drawn. A browser that was hidden shows for a frame what it
+    /// had drawn last, and that must not be seen.
+    pub fn show(&self, number: u64, bytes: Arc<[u8]>, place: Spot, aside: bool) {
+        let page = Page {
+            number,
+            bytes,
+            aside,
+        };
+        self.order(Order::Show(page, place));
     }
 
     pub fn place(&self, place: Spot) {
@@ -199,6 +209,8 @@ struct Web {
     place: Option<Spot>,
     /// The number of the page that is there. It stays while the next one loads.
     there: Option<u64>,
+    /// It is out of sight until it is drawn.
+    aside: bool,
     /// Something of ours is over the page.
     covered: bool,
     /// The window is hidden because of that.
@@ -222,6 +234,7 @@ impl Web {
 struct Page {
     number: u64,
     bytes: Arc<[u8]>,
+    aside: bool,
 }
 
 impl Page {
@@ -288,6 +301,7 @@ fn run(owner: isize, told: &AtomicIsize, orders: mpsc::Receiver<Order>, say: Say
             page: None,
             place: None,
             there: None,
+            aside: false,
             covered: false,
             concealed: false,
             expected: false,
@@ -347,6 +361,17 @@ unsafe extern "system" fn window_procedure(
             let web = WEB.with_borrow(Clone::clone);
             if let Some(web) = web {
                 look_for_keyboard(&web);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == ASIDE => {
+            // SAFETY: the window belongs to this thread.
+            unsafe { KillTimer(Some(window), ASIDE) }.ok();
+            let web = WEB.with_borrow(Clone::clone);
+            if let Some(web) = web
+                && let Err(error) = bring_in(&web)
+            {
+                log::warn!("the browser control refused: {error}");
             }
             LRESULT(0)
         }
@@ -423,6 +448,7 @@ fn show(web: &Rc<RefCell<Web>>, page: Page, place: Spot) -> Result<()> {
     {
         let mut web = web.borrow_mut();
         web.page = Some(page);
+        web.aside = false;
         web.place = Some(place);
     }
     enum Do {
@@ -901,12 +927,19 @@ fn arrived(web: &Rc<RefCell<Web>>, view: &ICoreWebView2, worked: bool) -> Result
         (page.number, known, web.say.clone())
     };
     if !known {
-        web.borrow_mut().there = worked.then_some(number);
+        let (host, aside) = {
+            let mut web = web.borrow_mut();
+            let aside = worked && web.page.as_ref().is_some_and(|page| page.aside);
+            (web.there, web.aside) = (worked.then_some(number), aside);
+            (web.host, aside)
+        };
         put(web)?;
-        say(match worked {
-            true => Said::Shown(number),
-            false => Said::Failed(number),
-        });
+        match worked {
+            // SAFETY: the window belongs to this thread.
+            true if aside => _ = unsafe { SetTimer(Some(host), ASIDE, DRAWN_WITHIN, None) },
+            true => say(Said::Shown(number)),
+            false => say(Said::Failed(number)),
+        }
     }
     if !worked {
         return Ok(());
@@ -923,6 +956,21 @@ fn arrived(web: &Rc<RefCell<Web>>, view: &ICoreWebView2, worked: bool) -> Result
             })),
         )
     }
+}
+
+/// The page has been drawn out of sight, and comes to its place.
+fn bring_in(web: &Rc<RefCell<Web>>) -> Result<()> {
+    let (number, say) = {
+        let mut web = web.borrow_mut();
+        let Some(number) = web.there.filter(|_| web.aside) else {
+            return Ok(());
+        };
+        web.aside = false;
+        (number, web.say.clone())
+    };
+    put(web)?;
+    say(Said::Shown(number));
+    Ok(())
 }
 
 fn scroll(web: &Rc<RefCell<Web>>, by: Scroll) -> Result<()> {
@@ -984,7 +1032,7 @@ fn look_for_keyboard(web: &Rc<RefCell<Web>>) {
 
 /// Puts the window where it belongs.
 fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
-    let (host, place, visible, controller, view) = {
+    let (host, place, x, visible, controller, view) = {
         let web = web.borrow();
         let (Some(place), State::On(controller, view)) = (web.place, &web.state) else {
             return Ok(());
@@ -992,6 +1040,8 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
         (
             web.host,
             place,
+            // Left of the window of Bex it is drawn, as it isn't hidden, but cut off.
+            if web.aside { -place.width } else { place.x },
             web.there.is_some() && !web.concealed,
             controller.clone(),
             view.clone(),
@@ -1029,7 +1079,7 @@ fn put(web: &Rc<RefCell<Web>>) -> Result<()> {
         SetWindowPos(
             host,
             Some(HWND_TOP),
-            place.x,
+            x,
             place.y,
             place.width,
             place.height,
@@ -1116,6 +1166,7 @@ fn hide(web: &Rc<RefCell<Web>>) -> Result<()> {
         let mut web = web.borrow_mut();
         web.page = None;
         web.there = None;
+        web.aside = false;
         web.concealed = web.covered;
         web.navigation = None;
         web.expected = false;
@@ -1150,6 +1201,7 @@ mod tests {
         let page = Page {
             number: 7,
             bytes: Arc::from(*b"<p>"),
+            aside: false,
         };
         assert!(answer(Some(&page), "https://bex-preview.invalid/7").is_some());
         for other in [

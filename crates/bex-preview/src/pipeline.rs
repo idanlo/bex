@@ -104,6 +104,8 @@ pub struct View<'a, P> {
     pub preview_of: Option<&'a Item>,
     /// With [`State::Previous`], for how long the item in `preview_of` has not been selected any more.
     pub outdated: Option<Duration>,
+    /// `preview` is of the file as it was before it changed, and the new one is being loaded.
+    pub is_old: bool,
     /// Facts about the item that the list doesn't have.
     pub facts: &'a [Fact],
     /// How far things are.

@@ -9,7 +9,12 @@ use bex_core::{
     error::{Error, ErrorKind, Reason},
 };
 use bex_platform::{FastOps, Program};
-use bex_preview::{FileKind, pipeline::Preview, text::LARGEST_EDITED};
+use bex_preview::{
+    FileKind,
+    pipeline::{Preview, State},
+    text::LARGEST_EDITED,
+};
+use bex_ui::TextArea;
 use bex_workbench::{
     Dialog, DialogAnswer, Pane, SelectedItem, ShellLayout, Workbench, show_dialog,
 };
@@ -159,11 +164,19 @@ pub(crate) struct Forms {
     opened: Option<(EntityId, Place)>,
     asking: bool,
     after_save: Option<Then>,
+    /// What was saved last, as long as the preview still is the one from before.
+    written: Option<Written>,
     /// The mouse button is down while the form is there.
     pressed: bool,
     /// Something else was selected by that press.
     waiting: bool,
     _hears: Option<Subscription>,
+}
+
+/// The text that was written into a file. It stays on the screen until the file has been read again.
+struct Written {
+    area: Entity<TextArea>,
+    location: Location,
 }
 
 impl Forms {
@@ -175,6 +188,7 @@ impl Forms {
             opened: None,
             asking: false,
             after_save: None,
+            written: None,
             pressed: false,
             waiting: false,
             _hears: None,
@@ -539,29 +553,61 @@ impl Previews {
     ) {
         let then = self.forms.after_save.take();
         let form = self.forms.open.as_ref();
-        let Some(location) = form.map(|form| form.item(cx).location.clone()) else {
+        let Some(mut item) = form.map(|form| form.item(cx).clone()) else {
             return;
         };
         if let Some(say) = cx.global::<Setup>().say.clone() {
             cx.defer(move |cx| say(SharedString::from(says), cx));
         }
-        let was_text = matches!(form, Some(Form::Text(_)));
+        let area = self.text_form().and_then(|it| it.read(cx).area.clone());
+        let was_text = area.is_some();
+        self.forms.written = area.map(|area| {
+            area.update(cx, |area, cx| area.set_read_only(true, cx));
+            let location = item.location.clone();
+            Written { area, location }
+        });
         let goes_on = then.filter(|then| *then != Then::Close);
         self.close_form(goes_on.is_none(), cx);
+        // The list says the same a moment later, and then it is no news.
+        if let Some(about) = about {
+            item.entry.size = about.len();
+            item.entry.modified = about.modified().map_or(Time::UNKNOWN, Time::from);
+        }
+        let written = self.to_item(item.clone());
+        if let Some(session) = self.session() {
+            session.written(written);
+        }
         if let Some(then) = goes_on {
             return self.go_on(then, cx);
         }
         if was_text && let Some(stage) = self.leading_stage() {
             stage.update(cx, |stage, _| stage.expects_another());
         }
-        // The list says the same a moment later, and then it is no news.
-        if let Some(about) = about
-            && let Some(item) = self.item_mut().filter(|item| item.location == location)
-        {
-            item.entry.size = about.len();
-            item.entry.modified = about.modified().map_or(Time::UNKNOWN, Time::from);
+        if let Some(shown) = self.item_mut().filter(|it| it.location == item.location) {
+            *shown = item;
         }
         self.show(Vec::new(), cx);
+    }
+
+    /// The text that was just saved, if all there is of its file otherwise is what it was before.
+    pub(crate) fn written_text(&self) -> Option<&Entity<TextArea>> {
+        let written = self.forms.written.as_ref()?;
+        let view = self.view();
+        if view.preview_of?.location != written.location {
+            return None;
+        }
+        let is_coming = match view.preview {
+            Some(Preview::Web(doc)) => self.web.is_coming(doc),
+            _ => false,
+        };
+        (view.is_old || view.state == State::Previous || is_coming).then_some(&written.area)
+    }
+
+    /// Lets go of it as soon as there is something newer to see.
+    pub(crate) fn forget_written(&mut self) {
+        if self.written_text().is_none() {
+            self.forms.written = None;
+        }
     }
 
     /// The form says why. Whoever was leaving comes back to it.

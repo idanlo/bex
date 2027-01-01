@@ -220,8 +220,15 @@ impl Fixture {
     }
 
     fn edit(&mut self) {
+        self.until("nothing of a file before is left", |f| !f.is_resting());
         self.click("preview.edit");
         self.until("the text can be edited", |f| f.has("textedit.text"));
+    }
+
+    /// Whether the text that was saved is still there in the place of a preview.
+    fn is_resting(&self) -> bool {
+        self.previews
+            .read_with(&self.cx, |it, _| it.written_text().is_some())
     }
 
     fn keys(&mut self, keys: &str) {
@@ -456,6 +463,7 @@ impl Fixture {
         self.until("the file is read again", |f| {
             f.previews.read_with(&f.cx, |previews, _| {
                 previews.view().state == bex_preview::pipeline::State::Ready
+                    && previews.written_text().is_none()
             })
         });
     }
@@ -578,4 +586,64 @@ fn escape_leaves_the_editor_in_quick_look(cx: &mut TestAppContext) {
         f.cx.update(crate::close_quick_look);
         f.draw();
     }
+}
+
+impl Fixture {
+    /// What the text on the screen says.
+    fn on_screen(&mut self) -> String {
+        let previews = self.previews.clone();
+        self.cx.update(|_, cx| {
+            let previews = previews.read(cx);
+            let form = previews
+                .text_form()
+                .and_then(|form| form.read(cx).area.as_ref());
+            if let Some(area) = form.or(previews.written_text()) {
+                return area.read(cx).text().to_owned();
+            }
+            match previews.view().preview {
+                Some(Preview::Text(doc)) => {
+                    let lines = doc.lines(0..9);
+                    let lines = lines.iter().flatten().map(|line| line.text.to_string());
+                    lines.collect::<Vec<_>>().join("\n")
+                }
+                _ => "something else".into(),
+            }
+        })
+    }
+}
+
+#[gpui::test]
+fn after_a_save_nothing_older_is_shown(cx: &mut TestAppContext) {
+    let mut f = fixture(&[("a.txt", b"old"), ("b.txt", b"two")], cx);
+    for (typed, now) in [("x", "xold"), ("y", "yxold")] {
+        f.edit();
+        f.keys(typed);
+        f.keys("ctrl-s");
+        f.until("the file has been read again", |f| {
+            assert_eq!(f.on_screen(), now);
+            !f.is_open()
+                && f.previews
+                    .read_with(&f.cx, |it, _| it.forms.written.is_none())
+        });
+    }
+    // Saved on the way to another file, while the one before may stay for a moment.
+    f.edit();
+    f.keys("z");
+    f.select("b.txt");
+    f.until("it asks", |f| f.has("dialog.text.unsaved"));
+    f.keys("enter");
+    f.until("the other file is there", |f| {
+        let says = f.on_screen();
+        assert!(
+            ["zyxold", "two", "something else"].contains(&&*says),
+            "{says}"
+        );
+        says == "two"
+    });
+    f.select("a.txt");
+    f.until("the first file is there", |f| {
+        let says = f.on_screen();
+        assert_ne!(says, "yxold");
+        says == "zyxold"
+    });
 }
