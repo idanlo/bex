@@ -1423,7 +1423,7 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `files.loading` | "Loading" | `ProgressIndicator` | ProgressBar |
 | **Preview and Quick Look** | | | |
 | `preview`, `quicklook` | "Preview of report.pdf", "Quick Look, report.pdf" | `Region`, `Dialog` | Group, Window |
-| `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440" | `Document` | Document |
+| `preview.content`, `quicklook.content` | The text where there is any, otherwise "Picture, 2560 by 1440". "Text" while it is edited | `Document` | Document |
 | `preview.open`, `quicklook.open` | "Open", "Open with PowerPoint" | `Button` | Button |
 | `quicklook.previous`, `.next`, `.fullscreen`, `.close` | "Previous item", "Next item", "Full screen", "Close" | `Button` | Button |
 | `preview.page`, `quicklook.page` | "Page 3 of 12", "Slide 3 of 12" | `Label` | Text |

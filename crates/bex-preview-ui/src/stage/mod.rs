@@ -544,7 +544,6 @@ impl Render for Stage {
                 self.sound.clear(cx);
             }
         }
-        let described = self.describe(&shown, cx);
         let form = self
             .previews
             .read(cx)
@@ -552,6 +551,11 @@ impl Render for Stage {
             .filter(|_| leads)
             .cloned();
         let area = form.as_ref().and_then(|form| form.read(cx).area.clone());
+        let described = match &area {
+            // The field inside tells what it says now.
+            Some(_) => "Text".into(),
+            None => self.describe(&shown, cx),
+        };
         let content: AnyElement = match shown {
             _ if let Some(area) = area => {
                 let zoom = self.zoom_now(cx);
