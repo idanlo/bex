@@ -3,7 +3,10 @@
 use super::*;
 
 /// The version of a file, and its frames with their flags as the file has them. Panics at a size that isn't right.
-fn raw(mp3: &Mp3) -> (u8, Vec<([u8; 4], [u8; 2], Vec<u8>)>) {
+/// The id, the flags and the content of a frame.
+type RawFrame = ([u8; 4], [u8; 2], Vec<u8>);
+
+fn raw(mp3: &Mp3) -> (u8, Vec<RawFrame>) {
     let bytes = mp3.bytes();
     let (version, end) = (bytes[3], Header::parse(&bytes).unwrap().length as usize);
     assert_eq!((&bytes[..3], bytes[5]), (&b"ID3"[..], 0));
