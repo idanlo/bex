@@ -41,7 +41,7 @@ pub(crate) use sound::PlayerKey;
 use crate::{
     previews::{Pic, Place, Previews, Subject},
     sounds::SoundNow,
-    text_edit::{TextForm, Top},
+    text_edit::{AtTop, TextForm},
     web::Scroll,
     words,
 };
@@ -242,22 +242,37 @@ impl Stage {
             && (previews.tags_form().is_some() || previews.text_form().is_some_and(edits))
     }
 
-    /// The place at the top of a text. `None` at its start.
-    pub fn text_top(&mut self) -> Option<Top> {
+    /// What is at the top, for an editor of the file's text. `tabs`: it is a TSV file.
+    pub fn at_top(&mut self, tabs: bool) -> AtTop {
         match self.kind() {
-            Kind::Text => self.text.place(),
-            _ => None,
+            Kind::Text => AtTop::Text(self.text.place()),
+            Kind::Blocks => match self.blocks.words_at_top() {
+                Some((words, before)) => AtTop::Words { words, before },
+                None => AtTop::Text(None),
+            },
+            Kind::Table => AtTop::Row {
+                row: self.table.row_at_top(),
+                tabs,
+            },
+            _ => AtTop::Text(None),
         }
     }
 
-    /// Shows a text from this place on, which was at the top while it was edited.
-    pub fn go_to_text(&mut self, top: Option<Top>) {
-        self.text.go_to(top);
+    /// The editor is gone, and had this at its top.
+    pub fn go_back_to(&mut self, top: AtTop) {
+        match top {
+            AtTop::Text(top) => self.text.go_to(top),
+            AtTop::Row { row, .. } => self.table.go_to_row(row),
+            AtTop::Words { .. } => {}
+        }
     }
 
-    /// The text was saved, and is read again.
-    pub fn expects_text(&mut self) {
-        self.text.expects_another();
+    /// The file was saved, and is read again.
+    pub fn expects_another(&mut self) {
+        match self.kind() {
+            Kind::Table => self.table.expects_another(),
+            _ => self.text.expects_another(),
+        }
     }
 
     pub fn has_selection(&self) -> bool {
@@ -551,6 +566,11 @@ impl Render for Stage {
             .filter(|_| leads)
             .cloned();
         let area = form.as_ref().and_then(|form| form.read(cx).area.clone());
+        if area.is_some() {
+            // The page is a window of its own and would cover the editor.
+            self.previews
+                .update(cx, |previews, cx| previews.web.hide(cx));
+        }
         let described = match &area {
             // The field inside tells what it says now.
             Some(_) => "Text".into(),
@@ -595,7 +615,7 @@ impl Render for Stage {
                         .into_any_element(),
                 }
             }
-            Shown::Blocks(blocks) => blocks::render(self, blocks, window, cx),
+            Shown::Blocks(blocks) => blocks::render(self, blocks, state, cx),
             Shown::Table(doc) => table::render(self, doc, window, cx),
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {

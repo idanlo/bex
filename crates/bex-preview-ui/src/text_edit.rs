@@ -16,7 +16,10 @@ use bex_core::{
     error::{Error, ErrorKind, Reason, Result},
     path::LocalPath,
 };
-use bex_preview::text::{LARGEST_EDITED, Spelling};
+use bex_preview::{
+    docs::csv::row_starts,
+    text::{LARGEST_EDITED, Spelling},
+};
 use bex_ui::{TextArea, TextAreaEvent, TextDocument};
 use bex_workbench::SelectedItem;
 use gpui::{
@@ -40,6 +43,72 @@ const LARGEST_COMPARED: u64 = 16 << 20;
 
 /// A place in the text that is at the top: a line, a byte of it, and how much of its row is above the edge.
 pub(crate) type Top = (u64, usize, f64);
+
+/// What a preview has at its top, so that the editor can begin there, and the preview go on there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AtTop {
+    /// A place in the same text. `None` at its start.
+    Text(Option<Top>),
+    /// A row of a table, the head counted too, and how much of it is above the edge: 7.5 is the middle of the eighth.
+    /// `f64::MAX` at the end.
+    Row { row: f64, tabs: bool },
+    /// The first letters of a paragraph as [`letters`] has them, and how many paragraphs before it have them as well. Such a
+    /// preview stays where it is when the editor goes.
+    Words { words: String, before: usize },
+}
+
+impl AtTop {
+    /// The place in the whole text of the file.
+    fn find(&self, document: &TextDocument) -> Option<Top> {
+        match self {
+            Self::Text(top) => *top,
+            Self::Row { row, tabs } => {
+                let starts = row_starts(document.text(), *tabs);
+                let (at, above) = (row.floor() as usize, row.fract());
+                let start = starts.get(at).or(starts.last())?;
+                Some((document.line_of(*start) as u64, 0, above))
+            }
+            Self::Words { words, before } => {
+                let lines = document.text().split(['\n', '\r']);
+                let mut offset = 0;
+                let mut with = lines.filter_map(|line| {
+                    let start = offset;
+                    offset += line.len() + 1;
+                    letters(line).contains(words.as_str()).then_some(start)
+                });
+                let start = with.nth(*before)?;
+                Some((document.line_of(start) as u64, 0, 0.))
+            }
+        }
+    }
+
+    /// The same for the preview that comes back, after the editor was scrolled to `top`.
+    fn after(&self, top: Top, at_end: bool, document: &TextDocument) -> Self {
+        match self {
+            Self::Text(_) => Self::Text(Some(top)),
+            Self::Row { tabs, .. } if at_end => Self::Row {
+                row: f64::MAX,
+                tabs: *tabs,
+            },
+            Self::Row { tabs, .. } => {
+                let (line, _, above) = top;
+                let starts = row_starts(document.text(), *tabs);
+                let is_before = |start: &usize| document.line_of(*start) as u64 <= line;
+                let row = starts.partition_point(is_before).saturating_sub(1);
+                Self::Row {
+                    row: row as f64 + above,
+                    tabs: *tabs,
+                }
+            }
+            Self::Words { .. } => self.clone(),
+        }
+    }
+}
+
+/// A text without its spaces and signs. In the source of a Markdown file there are more of those than in what is shown.
+pub(crate) fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
 
 /// Tells whether a file says what it did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +144,8 @@ impl Print {
 /// A file as it was opened.
 struct Opened {
     document: TextDocument,
+    /// Where the preview was.
+    begins: Option<Top>,
     spelling: Spelling,
     print: Print,
 }
@@ -93,7 +164,7 @@ pub(crate) struct TextForm {
     pub item: SelectedItem,
     path: PathBuf,
     /// Where the preview was.
-    begins: Option<Top>,
+    begins: AtTop,
     /// `None` while the file is being read, and when that has failed.
     pub area: Option<Entity<TextArea>>,
     pub opening: bool,
@@ -115,13 +186,13 @@ impl TextForm {
     pub fn new(
         item: SelectedItem,
         path: PathBuf,
-        top: Option<Top>,
+        begins: AtTop,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let read = {
-            let path = path.clone();
-            apart(move || open(&path))
+            let (path, begins) = (path.clone(), begins.clone());
+            apart(move || open(&path, &begins))
         };
         cx.spawn_in(window, async move |this, cx| {
             let opened = read.await;
@@ -143,7 +214,7 @@ impl TextForm {
         Self {
             item,
             path,
-            begins: top,
+            begins,
             area: None,
             opening: true,
             slow: false,
@@ -188,7 +259,7 @@ impl TextForm {
             && document.text().len() <= MOST_WRAPPED.1;
         let area = cx.new(|cx| {
             let mut area = TextArea::new("textedit.text", "Text", document, wraps, window, cx);
-            let (line, byte, above) = self.begins.unwrap_or_default();
+            let (line, byte, above) = opened.begins.unwrap_or_default();
             area.begin_at(line as usize, byte, above);
             area
         });
@@ -215,12 +286,15 @@ impl TextForm {
     }
 
     /// What is at the top now, for the preview that comes back.
-    pub fn top(&self, cx: &mut App) -> Option<Top> {
+    pub fn at_top(&self, cx: &mut App) -> AtTop {
         let Some(area) = &self.area else {
-            return self.begins;
+            return self.begins.clone();
         };
-        let (line, byte, above) = area.update(cx, |area, _| area.top());
-        Some((line as u64, byte, above))
+        area.update(cx, |area, _| {
+            let ((line, byte, above), at_end) = (area.top(), area.is_at_end());
+            let top = (line as u64, byte, above);
+            self.begins.after(top, at_end, area.document())
+        })
     }
 
     /// From now on the file may say this, and is overwritten.
@@ -294,15 +368,17 @@ impl From<std::io::Error> for Refusal {
     }
 }
 
-fn open(path: &Path) -> std::result::Result<Opened, Refusal> {
+fn open(path: &Path, begins: &AtTop) -> std::result::Result<Opened, Refusal> {
     if fs::metadata(path)?.len() > LARGEST_EDITED {
         return Err(Refusal::TooLong);
     }
     let bytes = fs::read(path)?;
     let print = Print::of(&bytes);
     let (text, spelling) = Spelling::read(bytes).ok_or(Refusal::NoText)?;
+    let document = TextDocument::new(text);
     Ok(Opened {
-        document: TextDocument::new(text),
+        begins: begins.find(&document),
+        document,
         spelling,
         print,
     })
@@ -366,6 +442,43 @@ mod tests {
             Err(Refusal::TooLong) => "too long",
             Err(Refusal::Error(_)) => "error",
         }
+    }
+
+    fn open(path: &Path) -> std::result::Result<Opened, Refusal> {
+        super::open(path, &AtTop::Text(None))
+    }
+
+    #[test]
+    fn a_row_of_a_table_is_found_in_the_text_and_back() {
+        let text = "a,b\r\n1,\"two\nlines\"\r\n3,4\r\n5,6\r\n";
+        let document = TextDocument::new(text.into());
+        let at = |row| AtTop::Row { row, tabs: false };
+        let line = |row| at(row).find(&document);
+        assert_eq!(line(0.), Some((0, 0, 0.)));
+        assert_eq!(line(2.5), Some((3, 0, 0.5)));
+        assert_eq!(line(3.), Some((4, 0, 0.)));
+        assert_eq!(line(99.), Some((4, 0, 0.)), "it is shorter now");
+        let row = |line| at(0.).after((line, 0, 0.5), false, &document);
+        assert_eq!([row(0), row(3), row(4)], [at(0.5), at(2.5), at(3.5)]);
+        assert_eq!(row(2), at(1.5), "in the middle of a row");
+        let end = at(0.).after((3, 0, 0.), true, &document);
+        assert_eq!(end, at(f64::MAX));
+    }
+
+    #[test]
+    fn a_paragraph_is_found_by_its_first_words() {
+        let text = "# One\r\n\r\n- [Two](#two)\r\n\r\n## Two\r\n\r\nA **bold** word, `and` more\r\n\r\nשלום *לכם*\r\n";
+        let document = TextDocument::new(text.into());
+        let line = |words: &str, before| {
+            let words = letters(words);
+            let found = AtTop::Words { words, before }.find(&document);
+            found.map(|(line, ..)| line)
+        };
+        assert_eq!(line("One", 0), Some(0));
+        assert_eq!([line("Two", 0), line("Two", 1)], [Some(2), Some(4)]);
+        assert_eq!(line("A bold word, and", 0), Some(6));
+        assert_eq!(line("שלום לכם", 0), Some(8));
+        assert_eq!(line("Three", 0), None);
     }
 
     #[test]

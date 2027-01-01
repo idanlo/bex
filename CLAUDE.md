@@ -87,10 +87,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
   one; the last could delete a person's own file of the same name, size and second if it held one 4 KB block of zeros.
   Their branches are not merged and should not be. Start smaller: after a cut, name the files that are not whole, and
   delete only an empty or all-zero file that Bex itself made in that run.
-- **`bex-preview-ui`: a Word or Markdown file that is saved again while it is shown** jumps to its top if it has more or
-  fewer paragraphs than before. `stage/blocks.rs` resets its list whenever the number of blocks is another one, and the
-  place goes with it. Seen in a VM on 25 Dec 2026 (scroll down in a `.md`, append a paragraph with another program), in
-  0.1.5 too. Text and PDF files keep their place.
 - **A setting or a sort order changed in the last moment before sign-out or shutdown is lost** (`bex-app`, and whoever
   writes the settings and the tabs; in 0.1.5 too): Bex writes its files a moment after a change and does not answer
   Windows' end-of-session messages, so what was changed about 200 ms before them is not written. Seen on 25 Dec with the
@@ -222,11 +218,6 @@ here, closing its item is part of your task**: fix it, test it, say so in your r
 - **`bex-tags`, saving tags on a far share is slow**: on a share whose every answer came 20 ms late, one Save took 2.6 s, and 16.6 s
   at 150 ms (lane 5, 31 Dec 2026). From these times that is some 110 to 130 questions to the server, one after the other; which of
   them `bex-tags` or `bex_platform::rewrite` could leave out was not looked into. The window goes on meanwhile (21 ms at worst).
-
-- **`bex-tags`: tags can be saved into an MP3 whose own permissions forbid writing** (read in the code on 1 Jan 2027, not tried
-  with an MP3): `bex_platform::rewrite` puts a new file in the place of the old one, and for that Windows asks only about the
-  folder and about deleting. The new file has the same permissions, but the date it was made is lost. Seen with a text file, where
-  `store` in `text_edit.rs` of `bex-preview-ui` now opens the file for writing first; the same two lines would do for tags.
 
 Whoever finds another one writes it here.
 

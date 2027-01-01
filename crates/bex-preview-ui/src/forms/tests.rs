@@ -367,3 +367,141 @@ fn closing_the_window_asks_and_can_save(cx: &mut TestAppContext) {
     }
     panic!("the window stays");
 }
+
+impl Fixture {
+    fn on_stage<R>(
+        &mut self,
+        run: impl FnOnce(&mut crate::stage::Stage, &mut Context<crate::stage::Stage>) -> R,
+    ) -> R {
+        let stage = self
+            .previews
+            .read_with(&self.cx, |it, _| it.leading_stage());
+        let done = stage.unwrap().update(&mut self.cx, |stage, cx| {
+            cx.notify();
+            run(stage, cx)
+        });
+        self.draw();
+        done
+    }
+
+    fn at_top(&mut self) -> AtTop {
+        self.on_stage(|stage, _| stage.at_top(false))
+    }
+
+    /// The line at the top of the editor.
+    fn line(&mut self) -> u64 {
+        let previews = self.previews.clone();
+        self.cx.update(|_, cx| {
+            let form = previews.read(cx).text_form().cloned().unwrap();
+            let area = form.read(cx).area.clone().unwrap();
+            area.update(cx, |area, _| area.top().0 as u64)
+        })
+    }
+
+    fn until_settled(&mut self) {
+        self.until("the file is read again", |f| {
+            f.previews.read_with(&f.cx, |previews, _| {
+                previews.view().state == bex_preview::pipeline::State::Ready
+            })
+        });
+    }
+}
+
+#[gpui::test]
+fn a_value_in_a_table_is_changed_where_it_is(cx: &mut TestAppContext) {
+    let mut text = String::from("name,number\r\n\"two\r\nlines\",0\r\n");
+    (1..900).for_each(|n| text += &format!("row {n},{n}\r\n"));
+    let mut f = fixture(&[("a.csv", text.as_bytes())], cx);
+    f.until("the table is there", |f| f.has("preview.edit"));
+    f.until_settled();
+    let row = |row: f64| AtTop::Row { row, tabs: false };
+    assert_eq!(f.at_top(), row(0.));
+    f.on_stage(|stage, _| stage.go_back_to(row(600.)));
+    assert_eq!(f.at_top(), row(600.));
+    f.edit();
+    // One of the rows before it has two lines.
+    assert_eq!(f.line(), 601);
+    f.keys("escape");
+    assert!(!f.is_open());
+    f.draw();
+    assert_eq!(f.at_top(), row(600.));
+    f.edit();
+    f.keys("x ctrl-s");
+    f.until_closed();
+    assert_eq!(
+        String::from_utf8(f.bytes("a.csv")).unwrap(),
+        text.replace("row 599,", "xrow 599,")
+    );
+    f.until_settled();
+    f.until("the same rows", |f| f.at_top() == row(600.));
+    // To the last row and back.
+    f.edit();
+    f.keys("ctrl-end x ctrl-z escape");
+    f.draw();
+    let AtTop::Row { row: last, .. } = f.at_top() else {
+        panic!("it is a table");
+    };
+    f.on_stage(|stage, cx| stage.go_to_end(true, cx));
+    assert_eq!(f.at_top(), row(last));
+    assert!(last > 850.);
+}
+
+#[gpui::test]
+fn a_drawn_markdown_file_is_changed_where_it_is(cx: &mut TestAppContext) {
+    let paragraph = |n| format!("Paragraph *{n}* of the file, which goes on for a while\n\n");
+    let text: String = (0..200).map(paragraph).collect();
+    let mut f = fixture(&[("a.md", text.as_bytes())], cx);
+    f.until("it is drawn", |f| f.has("preview.edit"));
+    f.until_settled();
+    assert_eq!(f.at_top(), AtTop::Text(None));
+    f.on_stage(|stage, cx| stage.lines(60., cx));
+    let AtTop::Words { words, before: 0 } = f.at_top() else {
+        panic!("no words");
+    };
+    f.edit();
+    let line = f.line();
+    let found = text.lines().nth(line as usize).unwrap();
+    assert!(line > 10 && crate::text_edit::letters(found).starts_with(&words));
+    f.keys("x ctrl-end n e w enter enter w ctrl-s");
+    f.until_closed();
+    f.until_settled();
+    // There is one more now, and the place stays.
+    assert!(
+        String::from_utf8(f.bytes("a.md"))
+            .unwrap()
+            .ends_with("\n\nnew\n\nw")
+    );
+    let now = AtTop::Words {
+        words: format!("x{words}").chars().take(20).collect(),
+        before: 0,
+    };
+    f.until("the same paragraph", |f| f.at_top() == now);
+}
+
+#[gpui::test]
+fn the_source_of_a_page_is_changed(cx: &mut TestAppContext) {
+    let guessed = b"# caf\xE9 au lait\n";
+    let files: [(&str, &[u8]); 3] = [
+        ("a.html", b"<p>one</p>"),
+        ("b.md", guessed),
+        ("empty.csv", b""),
+    ];
+    let mut f = fixture(&files, cx);
+    f.edit();
+    f.keys("x ctrl-s");
+    f.until_closed();
+    assert_eq!(f.bytes("a.html"), b"x<p>one</p>");
+    f.until_settled();
+    // It is said only now that this one would not be the same again.
+    f.select("b.md");
+    f.click("preview.edit");
+    f.until("it says why", |f| f.has("textedit.problem"));
+    assert!(!f.has("textedit.text"));
+    f.click("textedit.cancel");
+    assert!(!f.is_open());
+    f.select("empty.csv");
+    f.edit();
+    f.keys("a ctrl-s");
+    f.until_closed();
+    assert_eq!(f.bytes("empty.csv"), b"a");
+}

@@ -8,15 +8,16 @@ use bex_platform::Format;
 use bex_preview::{
     Bitmap,
     model::{Align, Block, Column, Marker, Rich, RunStyle, columns as columns_of, is_number},
+    pipeline::State,
 };
 use bex_ui::{ActiveTheme as _, ControlExt as _, Scrollbar, Theme, ThemeMode, metrics};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle, Font, FontStyle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText,
-    TextLayout, TextRun, UnderlineStyle, Window, canvas, container_query, div, list, point,
-    prelude::FluentBuilder as _, px,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
+    StyledText, TextLayout, TextRun, UnderlineStyle, Window, canvas, container_query, div, list,
+    point, prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -28,11 +29,17 @@ use super::{
 };
 use crate::{
     previews::{Pic, Place, Previews},
+    text_edit::letters,
     words,
 };
 
 /// Longer lines are hard to follow.
 const WIDEST: Pixels = px(720.);
+
+/// A paragraph is found in the source of its document by this many letters,
+const FIRST_LETTERS: usize = 20;
+/// and the first one that has any is looked for among so many, after a picture or a line.
+const SEARCHED: usize = 20;
 
 /// A place in the text: the block, which of the texts in it, and a byte of that.
 type At = (usize, usize, usize);
@@ -87,6 +94,8 @@ impl Layout {
 pub(super) struct BlocksView {
     pub list: ListState,
     blocks: Option<Arc<[Block]>>,
+    /// What was at the top before the file was read again, until as much of it is there.
+    stays: Option<ListOffset>,
     /// Where the selection began and where it is now.
     selection: Option<(At, At)>,
     selecting: bool,
@@ -103,6 +112,7 @@ impl Default for BlocksView {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             blocks: None,
+            stays: None,
             selection: None,
             selecting: false,
             drawn: Rc::default(),
@@ -121,6 +131,59 @@ impl BlocksView {
         }
         self.show(None, cx);
         *self = Self::default();
+    }
+
+    /// Takes other blocks of the same file, and what is at the top stays there. `height`: what one usually has. `last`: no
+    /// more of them come.
+    fn take(&mut self, blocks: Arc<[Block]>, height: Option<Pixels>, last: bool, cx: &App) {
+        let count = blocks.len();
+        // Pictures arrive later, in a second list of the same blocks.
+        if self.list.item_count() == count {
+            self.list.remeasure();
+        } else {
+            // Of a document that is read again the first blocks may come alone.
+            let top = self
+                .stays
+                .take()
+                .unwrap_or_else(|| self.list.logical_scroll_top());
+            match height {
+                Some(height) => self.list.reset_with_uniform_height(count, height),
+                None => self.list.reset(count),
+            }
+            self.list.scroll_to(top);
+            self.stays = (top.item_ix >= count && !last).then_some(top);
+        }
+        self.tables.clear();
+        self.show(Some(blocks), cx);
+    }
+
+    /// The first letters of the first block on the screen that has any, and how many blocks before it have them as well.
+    /// `None` at the start, and where no text follows.
+    pub fn words_at_top(&self) -> Option<(String, usize)> {
+        let blocks = self.blocks.as_ref()?;
+        let top = self.list.logical_scroll_top();
+        if top.item_ix == 0 && top.offset_in_item <= px(0.) {
+            return None;
+        }
+        let first_words = |block: &Block| {
+            let mut all = Vec::new();
+            pieces(block, &mut all);
+            let lines = all.iter().flat_map(|piece| piece.text.lines());
+            let mut words = lines.map(letters).filter(|words| !words.is_empty());
+            words.next().unwrap_or_default()
+        };
+        let (at, mut words) = (top.item_ix..blocks.len())
+            .take(SEARCHED)
+            .map(|at| (at, first_words(&blocks[at])))
+            .find(|(_, words)| !words.is_empty())?;
+        // A line of the source may be shorter than the paragraph, and have the address of a link in it.
+        if let Some((end, _)) = words.char_indices().nth(FIRST_LETTERS) {
+            words.truncate(end);
+        }
+        let before = blocks[..at].iter();
+        let before = before.filter(|block| first_words(block).contains(&words));
+        let before = before.count();
+        Some((words, before))
     }
 
     fn show(&mut self, blocks: Option<Arc<[Block]>>, cx: &App) {
@@ -360,7 +423,7 @@ fn space_beside(place: Place) -> Pixels {
 pub(super) fn render(
     stage: &mut Stage,
     blocks: Arc<[Block]>,
-    _: &mut Window,
+    state: State,
     cx: &mut Context<Stage>,
 ) -> AnyElement {
     let zoom = stage.zoom_now(cx);
@@ -370,18 +433,8 @@ pub(super) fn render(
         .as_ref()
         .is_some_and(|old| Arc::ptr_eq(old, &blocks));
     if !same {
-        let count = view.list.item_count();
-        // Pictures arrive later, in a second list of the same blocks. The place in the text stays.
-        if count == blocks.len() {
-            view.list.remeasure();
-        } else if let Some(height) = usual_height(&blocks) {
-            view.list
-                .reset_with_uniform_height(blocks.len(), height * zoom);
-        } else {
-            view.list.reset(blocks.len());
-        }
-        view.tables.clear();
-        view.show(Some(blocks.clone()), cx);
+        let height = usual_height(&blocks).map(|height| height * zoom);
+        view.take(blocks.clone(), height, state == State::Ready, cx);
     }
     if view.zoom != zoom {
         view.zoom = zoom;
@@ -1148,6 +1201,47 @@ mod tests {
             text: text.to_owned(),
             ..Rich::default()
         }
+    }
+
+    #[gpui::test]
+    fn what_is_at_the_top_stays_when_the_file_is_read_again(cx: &mut TestAppContext) {
+        let blocks = |count| -> Arc<[Block]> {
+            let block = |n| Block::Paragraph(rich(&format!("number {n}")));
+            (0..count).map(block).collect()
+        };
+        let mut view = BlocksView::default();
+        let top = |view: &BlocksView| {
+            let top = view.list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        };
+        cx.update(|cx| {
+            view.take(blocks(100), None, true, cx);
+            assert_eq!((top(&view), view.words_at_top()), ((0, px(0.)), None));
+            view.list.scroll_to(ListOffset {
+                item_ix: 70,
+                offset_in_item: px(5.),
+            });
+            view.take(blocks(101), None, true, cx);
+            assert_eq!(top(&view), (70, px(5.)));
+            assert_eq!(view.words_at_top(), Some(("number70".into(), 0)));
+            // A long document comes in parts.
+            view.take(blocks(20), None, false, cx);
+            view.take(blocks(110), None, true, cx);
+            assert_eq!(top(&view), (70, px(5.)));
+            // It is shorter now, and stays so.
+            view.take(blocks(20), None, true, cx);
+            view.list.scroll_to(Default::default());
+            view.take(blocks(200), None, true, cx);
+            assert_eq!(top(&view), (0, px(0.)));
+            // The same words as in others before.
+            let twice: Vec<_> = blocks(3).iter().chain(blocks(3).iter()).cloned().collect();
+            view.take(twice.into(), None, true, cx);
+            view.list.scroll_to(ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.),
+            });
+            assert_eq!(view.words_at_top(), Some(("number1".into(), 1)));
+        });
     }
 
     #[test]

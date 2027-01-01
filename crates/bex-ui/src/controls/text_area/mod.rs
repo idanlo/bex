@@ -213,6 +213,16 @@ impl TextArea {
         (line, from, top.fract())
     }
 
+    /// Whether the last line is on the screen, and there are more than fit.
+    pub fn is_at_end(&mut self) -> bool {
+        self.rows.is_at_end()
+    }
+
+    /// The text with its lines.
+    pub fn document(&self) -> &TextDocument {
+        &self.document
+    }
+
     /// Makes the letters larger or smaller.
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         if self.zoom != zoom {

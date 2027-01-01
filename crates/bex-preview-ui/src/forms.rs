@@ -9,7 +9,7 @@ use bex_core::{
     error::{Error, ErrorKind, Reason},
 };
 use bex_platform::{FastOps, Program};
-use bex_preview::{FileKind, pipeline::Preview};
+use bex_preview::{FileKind, pipeline::Preview, text::LARGEST_EDITED};
 use bex_workbench::{
     Dialog, DialogAnswer, Pane, SelectedItem, ShellLayout, Workbench, show_dialog,
 };
@@ -21,7 +21,7 @@ use gpui::{
 use crate::{
     previews::{Place, Previews, Setup, Subject},
     tags::{Part, TagForm},
-    text_edit::{Print, TextEvent, TextForm},
+    text_edit::{AtTop, Print, TextEvent, TextForm},
 };
 
 /// Whether something can be changed.
@@ -201,13 +201,21 @@ impl Previews {
         let Some(item) = self.item() else {
             return Editable::Never;
         };
+        use FileKind::{Code, Csv, Html, Json, Log, Markdown, Text, Tsv, Xml};
+        let kind = || FileKind::from_name(&item.entry.name.display());
+        let is_short = item.entry.size <= LARGEST_EDITED;
         let is_text = match self.view().preview {
             Some(Preview::Text(doc)) => doc.is_editable(),
+            Some(Preview::Web(doc)) => doc.source.is_editable(),
+            // These views don't know whether the encoding was guessed: whoever presses the pencil is told.
+            Some(Preview::Blocks(_)) => is_short && kind() == Markdown,
+            Some(Preview::Table(_)) => is_short && matches!(kind(), Csv | Tsv),
             // Of an empty file there is only a card that says so.
             Some(Preview::Card(_)) => {
-                use FileKind::{Code, Json, Log, Text, Xml};
-                let kind = FileKind::from_name(&item.entry.name.display());
-                item.entry.size == 0 && matches!(kind, Text | Code | Json | Log | Xml)
+                let kind = kind();
+                let is_plain = matches!(kind, Text | Code | Json | Log | Xml);
+                let is_drawn = matches!(kind, Markdown | Csv | Tsv | Html);
+                item.entry.size == 0 && (is_plain || is_drawn)
             }
             _ => false,
         };
@@ -234,7 +242,9 @@ impl Previews {
             return;
         };
         let stage = self.leading_stage();
-        let top = stage.and_then(|stage| stage.update(cx, |stage, _| stage.text_top()));
+        let tabs = FileKind::from_name(&item.entry.name.display()) == FileKind::Tsv;
+        let top = stage.map(|stage| stage.update(cx, |stage, _| stage.at_top(tabs)));
+        let top = top.unwrap_or(AtTop::Text(None));
         let form = cx.new(|cx| TextForm::new(item, path, top, window, cx));
         let hears = cx.subscribe(&form, Self::hear_text);
         self.open_form(Form::Text(form), hears, cx);
@@ -301,7 +311,7 @@ impl Previews {
         Some(form.item(cx).entry.name.display().to_string())
     }
 
-    /// Esc in the form. Changes are asked about.
+    /// Cancel and Esc in the form. Changes are asked about.
     pub(crate) fn leave_form(&mut self, cx: &mut Context<Self>) {
         match self.has_unsaved(cx) {
             true => self.ask(Then::Close, cx),
@@ -319,9 +329,9 @@ impl Previews {
         match form {
             Form::Tags(form) => self.forget_cover_of(&form, cx),
             Form::Text(form) => {
-                let top = form.update(cx, |form, cx| form.top(cx));
+                let top = form.update(cx, |form, cx| form.at_top(cx));
                 if let Some(stage) = self.leading_stage() {
-                    stage.update(cx, |stage, _| stage.go_to_text(top));
+                    stage.update(cx, |stage, _| stage.go_back_to(top));
                 }
             }
         }
@@ -503,7 +513,7 @@ impl Previews {
             return self.go_on(then, cx);
         }
         if was_text && let Some(stage) = self.leading_stage() {
-            stage.update(cx, |stage, _| stage.expects_text());
+            stage.update(cx, |stage, _| stage.expects_another());
         }
         // The list says the same a moment later, and then it is no news.
         if let Some(about) = about

@@ -567,7 +567,7 @@ fn footer(
                         .track_focus(&now.stops[5])
                         .disabled(now.saving)
                         .on_press(move |_, _, cx| {
-                            previews.update(cx, |previews, cx| previews.close_form(true, cx));
+                            previews.update(cx, |previews, cx| previews.leave_form(cx));
                         }),
                 ),
         )

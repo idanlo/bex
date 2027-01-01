@@ -103,26 +103,24 @@ fn ask_before_closing(
         return CloseDecision::Close;
     };
     let previews = previews.read(cx);
-    let is_text = previews.text_form().is_some();
-    match previews.edited_name(cx) {
+    let what = |name| match previews.text_form() {
+        Some(_) => format!("“{name}”"),
+        None => format!("the tags of “{name}”"),
+    };
+    match previews.edited_name(cx).map(what) {
         // While Bex starts again for an update, all windows wait for one answer, and saving may need a second one.
-        Some(name) if is_text && workbench.read(cx).is_restarting() => CloseDecision::Ask {
+        Some(what) if workbench.read(cx).is_restarting() => CloseDecision::Ask {
             title: "Close without saving?".into(),
-            message: format!("The changes to “{name}” aren't saved.").into(),
+            message: format!("The changes to {what} aren't saved.").into(),
             confirm: "Close without saving".into(),
         },
-        Some(name) if is_text => CloseDecision::AskOrWait {
-            title: format!("Save changes to “{name}”?").into(),
+        Some(what) => CloseDecision::AskOrWait {
+            title: format!("Save changes to {what}?").into(),
             message: "They are lost if you don't save them.".into(),
             wait: "Save".into(),
             on_wait: OnWait(save_and_close),
             confirm: "Don't save".into(),
             stay: "Cancel".into(),
-        },
-        Some(name) => CloseDecision::Ask {
-            title: "Close without saving the tags?".into(),
-            message: format!("The changes to the tags of “{name}” aren't saved.").into(),
-            confirm: "Close without saving".into(),
         },
         None => CloseDecision::Close,
     }

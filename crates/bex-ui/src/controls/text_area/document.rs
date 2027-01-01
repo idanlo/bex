@@ -127,7 +127,8 @@ impl TextDocument {
         self.rows.len()
     }
 
-    pub(super) fn line_of(&self, offset: usize) -> usize {
+    /// The line that the letter at this byte is in, counted from 0.
+    pub fn line_of(&self, offset: usize) -> usize {
         self.lines
             .partition_point(|start| *start as usize <= offset)
             - 1
