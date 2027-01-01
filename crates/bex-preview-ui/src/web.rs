@@ -172,6 +172,11 @@ impl WebHost {
         is_same(&self.page, doc) && self.shown == Some(self.number)
     }
 
+    /// Whether this page is not on the screen yet, but will be.
+    pub fn is_coming(&self, doc: &WebDoc) -> bool {
+        !self.is_missing(doc) && !self.has(doc)
+    }
+
     fn instead_of(&self, doc: &WebDoc) -> Instead {
         let soon = self.warm && !(self.late && is_same(&self.page, doc));
         match self.has(doc) || soon {
@@ -203,8 +208,9 @@ impl WebHost {
         }
     }
 
-    /// Shows a page, or moves the one that is shown. Called whenever it is drawn.
-    pub fn show(&mut self, doc: &WebDoc, spot: Spot, cx: &mut Context<Previews>) {
+    /// Shows a page, or moves the one that is shown. Called whenever it is drawn. `aside`: something stands in its place, and
+    /// nothing of the page before may be seen.
+    pub fn show(&mut self, doc: &WebDoc, spot: Spot, aside: bool, cx: &mut Context<Previews>) {
         if self.is_missing(doc) {
             return;
         }
@@ -231,12 +237,14 @@ impl WebHost {
                     if self.covered {
                         browser.cover();
                     }
-                    browser.show(self.number, doc.bytes.clone(), spot);
+                    browser.show(self.number, doc.bytes.clone(), spot, aside);
                 }
                 false if !self.covered => browser.place(spot),
                 false => {}
             }
         }
+        #[cfg(not(windows))]
+        let _ = aside;
         if new && self.warm {
             let number = self.number;
             self.waits = Some(cx.spawn(async move |this, cx| {
@@ -427,10 +435,12 @@ fn is_same(page: &Option<Arc<[u8]>>, doc: &WebDoc) -> bool {
 }
 
 impl Stage {
-    /// Draws the ground for a page and tells the control where it is. `source` stands there until the first page does.
+    /// Draws the ground for a page and tells the control where it is. `source` stands there until the first page does, or
+    /// until this one does if it `stays`.
     pub(crate) fn render_web(
         &mut self,
         doc: WebDoc,
+        stays: bool,
         source: impl FnOnce(&mut Context<Self>) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -439,7 +449,7 @@ impl Stage {
         let dark = cx.theme().mode == ThemeMode::Dark;
         let takes_keyboard = self.place == Place::Pane;
         let web = &previews.read(cx).web;
-        let with_source = leads && web.instead_of(&doc) == Instead::Source;
+        let with_source = leads && (stays || web.instead_of(&doc) == Instead::Source);
         let picture = web.picture.clone().filter(|_| leads);
         let zoom = previews.read(cx).zoom();
         let source = with_source.then(|| source(cx));
@@ -477,7 +487,7 @@ impl Stage {
                     let previews = previews.read(cx);
                     crate::win::beside::set_page(previews.web.owner(), previews.shown_file());
                 }
-                previews.update(cx, |previews, cx| previews.web.show(&doc, spot, cx));
+                previews.update(cx, |previews, cx| previews.web.show(&doc, spot, stays, cx));
                 // For Windows the page is a window with a keyboard of its own.
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                     if phase.capture() {

@@ -642,7 +642,7 @@ impl Previews {
         }
     }
 
-    fn to_item(&self, item: SelectedItem) -> Item {
+    pub(crate) fn to_item(&self, item: SelectedItem) -> Item {
         let mut entry = item.entry;
         if let Some(times) = self.changed.get(&item.location) {
             // A folder has no size of its own, and the session reads it again when this is another one.
@@ -737,6 +737,7 @@ impl Previews {
                 self.web.hide(cx);
             }
         }
+        self.forget_written();
         cx.notify();
     }
 
@@ -779,6 +780,7 @@ impl Previews {
             _ => {}
         }
         if self.web.hear(what, cx) {
+            self.forget_written();
             self.browser_changed();
             cx.notify();
         }
@@ -869,6 +871,7 @@ impl Previews {
         self.free_pictures(cx);
         if changed {
             self.take_in(cx);
+            self.forget_written();
             cx.notify();
         }
     }
@@ -924,6 +927,7 @@ impl Previews {
         if let Some(session) = &mut self.session {
             session.clear();
         }
+        self.forget_written();
         self.before = None;
         self.turn_sound_to(None, cx);
         self.web.hide(cx);
@@ -949,6 +953,7 @@ impl Previews {
                 kind: None,
                 preview_of: None,
                 outdated: None,
+                is_old: false,
                 facts: &[],
                 state: State::Nothing,
             },

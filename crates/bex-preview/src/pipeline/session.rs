@@ -213,6 +213,17 @@ impl<P: Clone> Session<P> {
         self.arm();
     }
 
+    /// Bex itself has just written the file of this item. If it is the current one it is loaded again at once, without the
+    /// rest that a file gets which somebody else may still be writing. Until then [`View::is_old`] is set.
+    pub fn written(&mut self, item: Item) {
+        let current = self.current.as_ref();
+        if current.is_some_and(|current| current.task.item.location == item.location) {
+            self.reload = None;
+            self.begin_again(Instant::now(), item);
+            self.arm();
+        }
+    }
+
     /// Takes in what the workers have done and does what is due. Returns whether [`view`](Self::view) has changed.
     pub fn poll(&mut self) -> bool {
         let changed = self.poll_at(Instant::now());
@@ -682,6 +693,19 @@ impl<P: Clone> Session<P> {
             self.workers.chore(move || drop((old.task, old.rival)));
         }
         self.current = Some(new);
+    }
+
+    /// Loads the current item anew, because its file is another one now.
+    fn begin_again(&mut self, now: Instant, item: Item) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        // It stays on the screen, but is not what the file is now.
+        (current.old_preview, current.old_facts) = (true, true);
+        let options = current.task.options.clone();
+        current.cancel();
+        self.stop_viewing();
+        self.begin(now, item, options, true);
     }
 
     /// Starts loading the current item in the foreground, because the worker that began ahead gave up on it or takes
@@ -1538,14 +1562,8 @@ impl<P: Clone> Session<P> {
         let mut changed = false;
         if is_due(self.reload_due())
             && let Some(reload) = self.reload.take()
-            && let Some(current) = &mut self.current
         {
-            // It stays on the screen, but is not what the file is now.
-            (current.old_preview, current.old_facts) = (true, true);
-            let options = current.task.options.clone();
-            current.cancel();
-            self.stop_viewing();
-            self.begin(now, reload.item, options, true);
+            self.begin_again(now, reload.item);
         }
         if let Some(current) = &mut self.current
             && current.race_at.take_if(|at| *at <= now).is_some()
@@ -1771,6 +1789,7 @@ impl<P: Clone> Session<P> {
                 preview: None,
                 preview_of: None,
                 outdated: None,
+                is_old: false,
                 facts: &[],
                 state: State::Nothing,
             };
@@ -1786,6 +1805,7 @@ impl<P: Clone> Session<P> {
             preview: current.preview.as_ref(),
             preview_of: current.preview.as_ref().map(|_| &current.task.item),
             outdated: None,
+            is_old: current.old_preview,
             facts: &current.facts,
             state: match current.stage {
                 Stage::Done => State::Ready,
@@ -1798,6 +1818,7 @@ impl<P: Clone> Session<P> {
                 && now < self.hold_until()
             {
                 view.preview = previous.preview.as_ref();
+                view.is_old = previous.old_preview;
                 view.preview_of = Some(&previous.task.item);
                 view.kind = kind(previous);
                 view.outdated = previous.left.map(|at| now.saturating_duration_since(at));

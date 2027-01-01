@@ -23,8 +23,8 @@ use bex_preview::{
     pipeline::{Picture, Preview, State},
 };
 use bex_ui::{
-    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, ProgressBar, ThemeMode,
-    metrics,
+    ActiveTheme as _, BoundsProbe, BoundsProbeExt as _, ControlExt as _, ProgressBar, TextArea,
+    ThemeMode, metrics,
 };
 use bex_workbench::{Pane, Workbench};
 use gpui::{
@@ -509,7 +509,7 @@ impl Render for Stage {
         let theme = cx.theme();
         let dark = theme.mode == ThemeMode::Dark;
         let leads = self.leads(cx);
-        let (shown, no_browser, state, generation, subject) =
+        let (shown, no_browser, state, is_old, generation, subject) =
             self.previews.update(cx, |previews, _| {
                 if leads {
                     previews.set_dark(dark);
@@ -528,7 +528,14 @@ impl Render for Stage {
                 };
                 let subject =
                     matches!(previews.subject(), Subject::One(_)) || self.place == Place::QuickLook;
-                (shown, no_browser, view.state, generation, subject)
+                (
+                    shown,
+                    no_browser,
+                    view.state,
+                    view.is_old,
+                    generation,
+                    subject,
+                )
             });
         let shown = if subject { shown } else { Shown::Nothing };
         // The content of the item before stays where it was scrolled to until the new one is there.
@@ -566,12 +573,19 @@ impl Render for Stage {
             .filter(|_| leads)
             .cloned();
         let area = form.as_ref().and_then(|form| form.read(cx).area.clone());
-        if area.is_some() {
+        let written = self.previews.read(cx).written_text();
+        let mut written = written.filter(|_| leads && area.is_none()).cloned();
+        // The new page is loaded behind the text that was saved.
+        let behind = match &shown {
+            Shown::Web(_) if !is_old && state != State::Previous => written.take(),
+            _ => None,
+        };
+        if area.is_some() || written.is_some() {
             // The page is a window of its own and would cover the editor.
             self.previews
                 .update(cx, |previews, cx| previews.web.hide(cx));
         }
-        let described = match &area {
+        let described = match area.as_ref().or(written.as_ref()) {
             // The field inside tells what it says now.
             Some(_) => "Text".into(),
             None => self.describe(&shown, cx),
@@ -582,6 +596,7 @@ impl Render for Stage {
                 area.update(cx, |area, cx| area.set_zoom(zoom, cx));
                 area.into_any_element()
             }
+            _ if let Some(written) = written => resting(written),
             Shown::Nothing => card::waiting(self, state, window, cx),
             Shown::Picture(picture) => Self::in_room(cx, move |stage, room, window, cx| {
                 picture::render(stage, picture, state, room, window, cx)
@@ -620,12 +635,16 @@ impl Render for Stage {
             Shown::Tree(doc) => tree::render(self, doc, window, cx),
             Shown::Web(doc) => {
                 let text = doc.source.clone();
+                let stays = behind.is_some();
                 let source = |cx: &mut Context<Self>| {
+                    if let Some(written) = behind {
+                        return resting(written);
+                    }
                     Self::in_room(cx, |stage, room, window, cx| {
                         text::render(stage, text, room, window, cx)
                     })
                 };
-                self.render_web(doc, source, cx)
+                self.render_web(doc, stays, source, cx)
             }
             Shown::Sound(sound) => Self::in_room(cx, move |stage, room, window, cx| {
                 sound::render(stage, *sound, room, window, cx)
@@ -658,6 +677,16 @@ impl Render for Stage {
                 move |_, _, _, cx| previews.update(cx, |previews, _| previews.painted()),
             ))
     }
+}
+
+/// A text that was saved, for the moment until its file has been read again. Nobody can click into it.
+fn resting(text: Entity<TextArea>) -> AnyElement {
+    div()
+        .size_full()
+        .relative()
+        .child(text)
+        .child(div().absolute().inset_0().occlude())
+        .into_any_element()
 }
 
 /// The padding around a framed content.

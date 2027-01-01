@@ -391,13 +391,14 @@ impl Previews {
                 self.forget_saved(cx);
                 let is_shown = self.item().is_some_and(|item| item.location == location);
                 let stays = is_shown && !self.waits_for_save();
-                if let Some(sound) = self.sound().filter(|_| stays) {
+                // Also if another file is next: the player stays on the screen until that one is there.
+                if let Some(sound) = self.sound().filter(|_| is_shown) {
                     self.sounds.saved = Some(Saved {
                         old: Arc::downgrade(&sound.info),
                         tags: tags.clone(),
                         cover: cover.clone(),
                     });
-                    self.sounds.play_next = resume;
+                    self.sounds.play_next = resume && stays;
                 }
                 self.form_was_saved("Tags saved.", about.as_ref(), cx);
             }
