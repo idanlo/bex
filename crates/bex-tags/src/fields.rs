@@ -5,8 +5,8 @@ use std::sync::Arc;
 use bex_core::error::Result;
 
 use crate::{
-    Picture, Tags,
-    frame::{Frame, Id, text_frame, text_of},
+    Picture, Tags, Version, convert,
+    frame::{Frame, Id, list_frame, text_frame},
     genre, refuse,
     text::{self, Encoding},
 };
@@ -16,8 +16,19 @@ const COVER: u8 = 3;
 pub fn read(frames: &[Frame]) -> Tags {
     let text = |id: &Id| {
         let mut texts = frames.iter().filter(|frame| &frame.id == id);
-        texts.find_map(|frame| Some(text_of(&frame.content()?)?).filter(|text| !text.is_empty()))
+        texts.find_map(|frame| frame.text().filter(|text| !text.is_empty()))
     };
+    let names = |id: &Id| {
+        let same = frames.iter().filter(|frame| &frame.id == id);
+        let names: Vec<String> = same.flat_map(convert::values).collect();
+        text::distinct(names.iter().map(String::as_str))
+    };
+    // One frame is shown as it is. What several say is what they are united to when the tag is written.
+    let is_repeated = |id: &Id| {
+        let same = frames.iter().filter(|frame| &frame.id == id);
+        same.filter(|frame| frame.text().is_some()).count() > 1
+    };
+    let listed = |id: &Id| Some(names(id).join("/")).filter(|text| !text.is_empty());
     let plain = |id| Some(text::joined(&text(id)?)).filter(|text| !text.is_empty());
     let (track, track_total) = pair(plain(b"TRCK"));
     let (disc, disc_total) = pair(plain(b"TPOS"));
@@ -30,16 +41,22 @@ pub fn read(frames: &[Frame]) -> Tags {
     };
     Tags {
         title: plain(b"TIT2"),
-        artist: plain(b"TPE1"),
+        artists: names(b"TPE1"),
         album: plain(b"TALB"),
-        album_artist: plain(b"TPE2"),
+        album_artists: names(b"TPE2"),
         track,
         track_total,
         disc,
         disc_total,
         year: plain(b"TYER"),
-        genre: text(b"TCON").map(|text| genre::name(&text)),
-        composer: plain(b"TCOM"),
+        genre: match is_repeated(b"TCON") {
+            true => listed(b"TCON"),
+            false => text(b"TCON").map(|text| genre::name(&text)),
+        },
+        composer: match is_repeated(b"TCOM") {
+            true => listed(b"TCOM"),
+            false => plain(b"TCOM"),
+        },
         comment: about(b"COMM", &str::is_empty),
         lyrics: about(b"USLT", &|_| true),
         picture: shown(frames).and_then(|at| Some(picture(&frames[at])?.1)),
@@ -130,6 +147,20 @@ fn put(frames: &mut Vec<Frame>, is_same: impl Fn(&Frame) -> bool, new: Option<Fr
     frames.insert(at, new);
 }
 
+/// What is written for these tags. 2.3 has no way to say that there are two album artists.
+pub fn version_for(tags: &Tags) -> Version {
+    match text::distinct(tags.album_artists.iter().map(String::as_str)).len() {
+        0 | 1 => Version::V2_3,
+        _ => Version::V2_4,
+    }
+}
+
+/// The names that are written.
+fn clean(names: &[String]) -> Vec<String> {
+    let names: Vec<String> = names.iter().map(|name| one_line(name)).collect();
+    text::distinct(names.iter().map(String::as_str))
+}
+
 /// Changes the frames so that they say what `new` says. What is the same already keeps its bytes.
 pub fn write(frames: &mut Vec<Frame>, new: &Tags) -> Result<()> {
     let old = read(frames);
@@ -140,15 +171,32 @@ pub fn write(frames: &mut Vec<Frame>, new: &Tags) -> Result<()> {
     };
     for (id, old, new) in [
         (b"TIT2", &old.title, &new.title),
-        (b"TPE1", &old.artist, &new.artist),
         (b"TALB", &old.album, &new.album),
-        (b"TPE2", &old.album_artist, &new.album_artist),
         (b"TCOM", &old.composer, &new.composer),
     ] {
         if old != new {
             set(id, new.as_deref());
         }
     }
+    for (id, old, new) in [
+        (b"TPE1", &old.artists, &new.artists),
+        (b"TPE2", &old.album_artists, &new.album_artists),
+    ] {
+        // First as they are: a name that nobody has touched keeps its bytes, also one with a line end in it.
+        if old == new {
+            continue;
+        }
+        let new = clean(new);
+        if *old != new {
+            let new = (!new.is_empty()).then(|| list_frame(id, new));
+            put(frames, |frame| &frame.id == id, new);
+        }
+    }
+    let mut set = |id: &Id, new: Option<&str>| {
+        let new = new.map(one_line).filter(|new| !new.is_empty());
+        let new = new.map(|new| text_frame(id, &new));
+        put(frames, |frame| &frame.id == id, new);
+    };
     let numbers = |number: Option<u32>, total: Option<u32>| match (number, total) {
         (None, _) => None,
         (Some(number), None) => Some(number.to_string()),
@@ -166,7 +214,7 @@ pub fn write(frames: &mut Vec<Frame>, new: &Tags) -> Result<()> {
     if old.year != new.year {
         let new = new.year.as_deref().map(str::trim).unwrap_or_default();
         if !new.is_empty() && !(new.len() == 4 && new.bytes().all(|byte| byte.is_ascii_digit())) {
-            return Err(refuse("ID3v2.3 has room for a year of four digits"));
+            return Err(refuse("a year has four digits"));
         }
         set(b"TYER", Some(new));
         // The day and the minute of the old year. Other programs would show them with the new one, as a date that nobody
@@ -228,6 +276,8 @@ fn put_described(
     let at = frames.iter().position(is_shown);
     let at = at.or_else(|| frames.iter().position(is_meant));
     let (language, about) = match at.and_then(|at| described(&frames[at])) {
+        // "Undetermined", as ffmpeg writes it: Windows shows no comment that says so.
+        Some((language, about, _)) if language.eq_ignore_ascii_case(b"und") => (*b"eng", about),
         Some((language, about, _)) => (language, about),
         None => (*b"eng", String::new()),
     };

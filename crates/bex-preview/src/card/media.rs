@@ -52,7 +52,7 @@ pub fn sound(req: &Request, mime: &'static str) -> Result<SoundInfo, Fail> {
     Ok(SoundInfo {
         tags: bex_tags::Tags {
             title: known.title,
-            artist: known.artist,
+            artists: known.artist.into_iter().collect(),
             album: known.album,
             ..Default::default()
         },

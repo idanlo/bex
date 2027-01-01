@@ -225,6 +225,11 @@ pub fn number(name: &str) -> u8 {
 
 /// The text of a genre frame as a person reads it: "(17)", "17" and "(17)Rock" are all "Rock".
 pub fn name(text: &str) -> String {
+    names(text).join("/")
+}
+
+/// The same, one by one. A "/" stays as it is.
+pub fn names(text: &str) -> Vec<&str> {
     let mut names: Vec<&str> = Vec::new();
     let mut add = |name| {
         if !names.contains(&name) {
@@ -250,7 +255,20 @@ pub fn name(text: &str) -> String {
             None => add(rest),
         }
     }
-    names.join("/")
+    names
+}
+
+/// The genres in a text of 2.3, for the values of 2.4. 2.3 has no rule for several names, and "/" is what is used; some
+/// genres have one in their own name.
+pub fn split(text: &str) -> Vec<String> {
+    let is_known = |name: &&str| NAMES.iter().any(|known| known.eq_ignore_ascii_case(name));
+    let names = names(text)
+        .into_iter()
+        .flat_map(|name| match is_known(&name) {
+            true => vec![name],
+            false => name.split('/').collect(),
+        });
+    text::distinct(names)
 }
 
 /// The text for a genre frame.

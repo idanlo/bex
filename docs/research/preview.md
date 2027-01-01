@@ -789,3 +789,20 @@ Sample files and benchmark code are in `~/.cache/bex/seed/preview` on the develo
 - PowerToys Peek: <https://github.com/microsoft/PowerToys/tree/main/src/modules/peek>
 - QuickLook: <https://github.com/QL-Win/QuickLook>
 - Test files: <https://github.com/mozilla/pdf.js/tree/master/test/pdfs>, <https://github.com/apache/poi/tree/trunk/test-data/slideshow>
+
+## Several artists in an MP3: what other programs write and read
+
+Looked at on 31 Dec 2026 and 1 Jan 2027. Windows is 11 24H2, asked through the shell's properties; not seen on Windows 10.
+
+| Program | Several artists |
+| --- | --- |
+| Mp3tag 3.37.2 (run) | Typed as `A\\B`. Zero between the values, in its default ID3v2.3 as well as in 2.4, for TPE1 and TPE2. `A/B` stays one text |
+| Picard (source) | A list. ID3v2.4 by default; in 2.3 the values are joined with a text that can be set, "/" by default, album artists too |
+| Kid3 (source) | One field, with a bar between the values |
+| TagLib (source) | Writes 2.4 by default, with zero between |
+| Automated-Mp3-Gui (source) | One text in ID3v2.3; no lists |
+| `music-metadata` 11.12.3 (run) | 2.3: TPE1 at zero, else at "/". **TPE2 in 2.3 is never split**, so Mp3tag's two album artists come as one text with a zero in it. 2.4: both at zero |
+| Windows (run) | 2.4: title, all track artists, album, year, track and disc. Only the **first** album artist and the first genre. No comment if it is in UTF-8, or if its language is "und" |
+
+So Bex joins track artists with "/" in 2.3, writes 2.4 only when there is more than one album artist, and uses UTF-16 there for
+what isn't ASCII, for the sake of Windows' comment.

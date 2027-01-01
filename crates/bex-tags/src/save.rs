@@ -17,7 +17,7 @@ use bex_platform::give_way::give_way;
 use crate::{
     AudioInfo, Found, Tags, Version,
     audio::{self, part},
-    fields,
+    convert, fields,
     frame::{self, Frame, HEADER, Header, as_synchsafe},
     refuse, v1,
 };
@@ -93,13 +93,14 @@ impl Before {
 }
 
 /// A tag with room behind it, so that it has `length` bytes. `None` if a tag can't be that long.
-fn tag(frames: &[u8], length: usize) -> Option<Vec<u8>> {
+fn tag(version: Version, frames: &[u8], length: usize) -> Option<Vec<u8>> {
     let size = u32::try_from(length.checked_sub(HEADER)?).ok()?;
     if size >= 1 << 28 || frames.len() > size as usize {
         return None;
     }
     let mut tag = Vec::with_capacity(length);
-    tag.extend_from_slice(b"ID3\x03\x00\x00");
+    let major = if version == Version::V2_4 { 4 } else { 3 };
+    tag.extend_from_slice(&[b'I', b'D', b'3', major, 0, 0]);
     tag.extend_from_slice(&as_synchsafe(size));
     tag.extend_from_slice(frames);
     tag.resize(length, 0);
@@ -117,7 +118,7 @@ fn changed(old: &[u8], new: &[u8]) -> Range<usize> {
     }
 }
 
-pub fn write(path: &Path, tags: &Tags) -> Result<()> {
+pub fn write(path: &Path, tags: &Tags) -> Result<Tags> {
     // A link would be replaced by the new file, and the file it leads to would stay as it is.
     let real;
     let path = match fs::symlink_metadata(path)?.file_type().is_symlink() {
@@ -151,41 +152,55 @@ pub fn write(path: &Path, tags: &Tags) -> Result<()> {
         return Err(refuse("there is no MPEG audio in this file"));
     }
     fields::write(&mut frames, tags)?;
-    let new_v1 = before.v1.map(|_| v1::write(&fields::read(&frames)));
-    let v1_changes = before.v1 != new_v1;
-
-    let is_plain = before.header.is_some_and(|header| header.is_plain());
+    let version = fields::version_for(tags);
     let tag_changes = match before.header {
-        Some(_) => !is_plain || frames != before.frames,
+        Some(header) => !header.is_plain(version) || frames != before.frames,
         None => !frames.is_empty(),
     };
-    if !tag_changes && !v1_changes {
-        return Ok(());
-    }
     let mut bytes = Vec::new();
-    for frame in &frames {
-        frame.write(&mut bytes);
+    let now = if tag_changes {
+        convert::unite(&mut frames);
+        match version {
+            Version::V2_4 => bytes = convert::to_2_4(&frames),
+            _ => {
+                let frames = frames.iter().filter(|frame| !frame.only_newer);
+                frames.for_each(|frame| frame.write(&mut bytes));
+            }
+        }
+        // What was written is read, because the two versions don't separate names in the same way.
+        fields::read(&frame::frames(version, &bytes, false, 0))
+    } else {
+        fields::read(&before.frames)
+    };
+    let new_v1 = before.v1.map(|_| v1::write(&now));
+    let v1_changes = before.v1 != new_v1;
+    if !tag_changes {
+        if !v1_changes {
+            return Ok(now);
+        }
+        bytes = before.tag.get(HEADER..).unwrap_or_default().to_vec();
     }
 
     // Everything within one block: that is there or it isn't, whatever happens.
     let old = &before.tag;
     let spare = old.len().checked_sub(HEADER + bytes.len());
-    if !frames.is_empty()
+    if !bytes.is_empty()
         && spare.is_some_and(|spare| spare <= TOO_MUCH_PADDING)
-        && let Some(new) = tag(&bytes, old.len())
+        && let Some(new) = tag(version, &bytes, old.len())
     {
         let changed = changed(old, &new);
         if changed.is_empty() || changed.start / BLOCK == (changed.end - 1) / BLOCK {
             drop(file);
             let v1 = new_v1.filter(|_| v1_changes);
-            return in_place(path, &about, changed.start as u64, &new[changed], v1);
+            in_place(path, &about, changed.start as u64, &new[changed], v1)?;
+            return Ok(now);
         }
     }
 
     // A tag has to have a frame, so without any there is none.
     let new = match bytes.is_empty() {
         true => Vec::new(),
-        false => tag(&bytes, HEADER + bytes.len() + PADDING)
+        false => tag(version, &bytes, HEADER + bytes.len() + PADDING)
             .ok_or_else(|| refuse("a tag can't be larger than 256 MB"))?,
     };
     let sound = before.end..before.file - new_v1.map_or(0, |v1| v1.len() as u64);
@@ -202,7 +217,8 @@ pub fn write(path: &Path, tags: &Tags) -> Result<()> {
         return Err(ErrorKind::Changed.into());
     }
     drop(file); // on a share it would be in the way of its own replacement
-    sink.commit()
+    sink.commit()?;
+    Ok(now)
 }
 
 fn copy(from: &mut File, range: &Range<u64>, to: &mut dyn Sink) -> Result<u64> {

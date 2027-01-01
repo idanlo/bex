@@ -411,6 +411,15 @@ impl TextField {
         }
     }
 
+    /// Changes the automation id, for one of several fields whose place among them changes.
+    pub fn set_id(&mut self, id: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let id = id.into();
+        if self.id != id {
+            self.id = id;
+            cx.notify();
+        }
+    }
+
     /// Changes what the empty field says.
     pub fn set_placeholder(
         &mut self,

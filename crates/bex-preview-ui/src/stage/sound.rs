@@ -592,8 +592,10 @@ fn about(sound: &SoundNow) -> Option<SharedString> {
 fn texts(stage: &Stage, sound: &SoundNow, plan: &Plan, theme: &Theme, cx: &App) -> AnyElement {
     let colors = &theme.colors;
     let title = title(sound, stage, cx);
-    let artist = sound.tags.artist.clone().map(SharedString::from);
-    let artist = artist.unwrap_or_else(|| "Unknown artist".into());
+    let artist: SharedString = match sound.tags.artists.as_slice() {
+        [] => "Unknown artist".into(),
+        artists => artists.join(", ").into(),
+    };
     placed(plan.text)
         .flex()
         .flex_col()

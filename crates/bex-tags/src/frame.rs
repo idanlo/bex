@@ -1,4 +1,4 @@
-//! The frames of an ID3v2 tag, all in the form of 2.3.
+//! The frames of an ID3v2 tag, all in the form of 2.3. Those of a 2.4 tag also keep the form they had there.
 
 use std::{borrow::Cow, io::Read};
 
@@ -21,19 +21,52 @@ pub const HEADER: usize = 10;
 pub type Id = [u8; 4];
 
 /// A frame as a 2.3 file has it, without its header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
     pub id: Id,
     pub flags: [u8; 2],
     pub body: Vec<u8>,
+    /// The same as 2.4 has it. Usually one frame, two for the two lists of people, and none if this one comes from
+    /// another version or was made here.
+    pub newer: Vec<Newer>,
+    /// The values of a text in `newer`. In `body` they are joined, and a slash in one of them looks like the end of it.
+    pub values: Option<Vec<String>>,
+    /// Only `newer` counts: 2.3 has nothing that says the same, or nobody knows what is in it.
+    pub only_newer: bool,
+}
+
+/// A frame as a 2.4 file has it, without its header and never unsynchronised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Newer {
+    pub id: Id,
+    pub flags: [u8; 2],
+    pub body: Vec<u8>,
+}
+
+impl Newer {
+    pub fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.id);
+        out.extend_from_slice(&as_synchsafe(self.body.len() as u32));
+        out.extend_from_slice(&self.flags);
+        out.extend_from_slice(&self.body);
+    }
 }
 
 impl Frame {
     pub fn new(id: &Id, body: Vec<u8>) -> Self {
         Self {
             id: *id,
-            flags: [0, 0],
             body,
+            ..Self::default()
+        }
+    }
+
+    fn only_newer(newer: Newer) -> Self {
+        Self {
+            id: newer.id,
+            newer: vec![newer],
+            only_newer: true,
+            ..Self::default()
         }
     }
 
@@ -41,7 +74,7 @@ impl Frame {
     pub fn content(&self) -> Option<Cow<'_, [u8]>> {
         let mut data = &self.body[..];
         let flags = self.flags[1];
-        if flags & ENCRYPTED != 0 {
+        if flags & ENCRYPTED != 0 || self.only_newer {
             return None;
         }
         let mut is_compressed = false;
@@ -56,6 +89,58 @@ impl Frame {
             true => inflate(data).map(Cow::Owned),
             false => Some(Cow::Borrowed(data)),
         }
+    }
+
+    /// The text, if it is a text frame, with the zeros between its values.
+    pub fn text(&self) -> Option<String> {
+        text_of(&self.content()?)
+    }
+
+    /// The flags of 2.4 for this frame, and what it has there in front of `content`.
+    pub fn flags_2_4(&self) -> ([u8; 2], &[u8]) {
+        let at = if self.flags[1] & COMPRESSED != 0 {
+            4
+        } else {
+            0
+        };
+        let status = self.flags[0] >> 1 & 0x70;
+        match self.body.get(at..at + 1) {
+            Some(group) if self.flags[1] & GROUPED != 0 => ([status, 0x40], group),
+            _ => ([status, 0], &[]),
+        }
+    }
+
+    /// As 2.4 has a frame that can't be looked into. What the flags add is there in another order.
+    pub fn closed_2_4(&self) -> Option<Newer> {
+        let mut rest = &self.body[..];
+        let mut take = |flag: u8, count: usize| match self.flags[1] & flag != 0 {
+            true => {
+                let (first, after) = rest.split_at_checked(count)?;
+                rest = after;
+                Some(first)
+            }
+            false => Some(&[][..]),
+        };
+        let (size, method, group) = (take(COMPRESSED, 4)?, take(ENCRYPTED, 1)?, take(GROUPED, 1)?);
+        let mut format = 0;
+        let mut body = Vec::with_capacity(self.body.len());
+        for (part, flag) in [(group, 0x40), (method, 0x04)] {
+            if !part.is_empty() {
+                format |= flag;
+                body.extend_from_slice(part);
+            }
+        }
+        if let Some(size) = size.first_chunk::<4>() {
+            let size = Some(u32::from_be_bytes(*size)).filter(|size| *size < 1 << 28)?;
+            format |= 0x08 | 0x01;
+            body.extend_from_slice(&as_synchsafe(size));
+        }
+        body.extend_from_slice(rest);
+        Some(Newer {
+            id: self.id,
+            flags: [self.flags[0] >> 1 & 0x70, format],
+            body,
+        })
     }
 
     pub fn write(&self, out: &mut Vec<u8>) {
@@ -107,9 +192,9 @@ impl Header {
         })
     }
 
-    /// Whether the tag is written in the plainest way, which is ours.
-    pub fn is_plain(&self) -> bool {
-        self.version == Version::V2_3 && self.flags == 0
+    /// Whether the tag is written in the plainest way of this version, which is ours.
+    pub fn is_plain(&self, version: Version) -> bool {
+        self.version == version && self.flags == 0
     }
 }
 
@@ -267,13 +352,16 @@ pub fn frames(version: Version, mut data: &[u8], is_unsync: bool, depth: u8) -> 
             },
         };
         if version == Version::V2_4 {
-            let frame = raw.open_2_4(id, is_unsync);
-            found.extend(frame.and_then(|frame| convert::from_2_4(&frame, depth)));
+            let newer = raw.plainly(id, is_unsync);
+            let open = raw.open_2_4(id, is_unsync);
+            let frame = open.and_then(|open| convert::from_2_4(&open, newer.clone(), depth));
+            found.push(frame.unwrap_or_else(|| Frame::only_newer(newer)));
         } else {
             found.push(Frame {
                 id,
                 flags: raw.flags,
                 body: raw.body.to_vec(),
+                ..Frame::default()
             });
         }
     }
@@ -284,6 +372,25 @@ pub fn frames(version: Version, mut data: &[u8], is_unsync: bool, depth: u8) -> 
 }
 
 impl Raw<'_> {
+    /// A 2.4 frame as it is, but not unsynchronised.
+    fn plainly(&self, id: Id, is_unsync: bool) -> Newer {
+        let [status, format] = self.flags;
+        // The group, the kind of encryption and the length come first, and only what is behind them was changed.
+        let head = [(0x40, 1), (0x04, 1), (0x01, 4)];
+        let head = head.iter().filter(|(flag, _)| format & flag != 0);
+        let head: usize = head.map(|(_, length)| length).sum();
+        let (head, data) = self.body.split_at(head.min(self.body.len()));
+        let body = match (is_unsync || format & 0x02 != 0) && is_unsynchronised(data) {
+            true => [head, &resynchronise(data)].concat(),
+            false => self.body.to_vec(),
+        };
+        Newer {
+            id,
+            flags: [status, format & !0x02],
+            body,
+        }
+    }
+
     /// What is in a 2.4 frame. `None` if it is encrypted or damaged.
     fn open_2_4(&self, id: Id, is_unsync: bool) -> Option<Frame24<'_>> {
         let flags = self.flags[1];
@@ -322,10 +429,32 @@ pub fn text_of(content: &[u8]) -> Option<String> {
     Some(text.trim_end_matches('\0').to_owned())
 }
 
+/// What is in a text frame with these values, separated as 2.4 does it.
+pub fn texts(values: &[&str]) -> Vec<u8> {
+    let encoding = text::encoding_for(values.iter().copied());
+    let mut body = vec![text::byte(encoding)];
+    for (at, value) in values.iter().enumerate() {
+        text::push(&mut body, encoding, value, at + 1 < values.len());
+    }
+    body
+}
+
 /// A text frame.
 pub fn text_frame(id: &Id, value: &str) -> Frame {
-    let encoding = text::encoding_for([value].into_iter());
-    let mut body = vec![text::byte(encoding)];
-    text::push(&mut body, encoding, value, false);
-    Frame::new(id, body)
+    Frame::new(id, texts(&[value]))
+}
+
+/// A text frame with several values, in the forms of both versions.
+pub fn list_frame(id: &Id, values: Vec<String>) -> Frame {
+    let each: Vec<&str> = values.iter().map(String::as_str).collect();
+    let newer = Newer {
+        id: *id,
+        flags: [0, 0],
+        body: texts(&each),
+    };
+    Frame {
+        newer: vec![newer],
+        values: Some(values.clone()),
+        ..text_frame(id, &values.join("/"))
+    }
 }

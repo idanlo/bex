@@ -12,8 +12,8 @@ use bex_tags::Tags;
 use bex_ui::{BoundsProbe, TextField};
 use bex_workbench::SelectedItem;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
-    SharedString, Subscription, Window, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels,
+    ScrollHandle, SharedString, Subscription, Window, px,
 };
 
 use crate::{
@@ -41,9 +41,7 @@ pub(crate) enum Part {
     Album,
     AlbumArtist,
     Track,
-    TrackTotal,
     Disc,
-    DiscTotal,
     Year,
     Genre,
     Composer,
@@ -51,15 +49,13 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 10] = [
         Self::Title,
         Self::Artist,
         Self::Album,
         Self::AlbumArtist,
         Self::Track,
-        Self::TrackTotal,
         Self::Disc,
-        Self::DiscTotal,
         Self::Year,
         Self::Genre,
         Self::Composer,
@@ -73,10 +69,8 @@ impl Part {
             Self::Artist => ("tags.artist", "Artist"),
             Self::Album => ("tags.album", "Album"),
             Self::AlbumArtist => ("tags.album_artist", "Album artist"),
-            Self::Track => ("tags.track", "Track number"),
-            Self::TrackTotal => ("tags.track_total", "Number of tracks"),
-            Self::Disc => ("tags.disc", "Disc number"),
-            Self::DiscTotal => ("tags.disc_total", "Number of discs"),
+            Self::Track => ("tags.track", "Track"),
+            Self::Disc => ("tags.disc", "Disc"),
             Self::Year => ("tags.year", "Year"),
             Self::Genre => ("tags.genre", "Genre"),
             Self::Composer => ("tags.composer", "Composer"),
@@ -88,38 +82,62 @@ impl Part {
         self.names().1
     }
 
-    fn of(self, tags: &Tags) -> String {
+    /// The same for one of several fields, counted from 0: "Artist 2".
+    fn names_at(self, at: usize) -> (SharedString, SharedString) {
+        let (id, name) = self.names();
+        match at {
+            0 => (id.into(), name.into()),
+            _ => (
+                format!("{id}:{at}").into(),
+                format!("{name} {}", at + 1).into(),
+            ),
+        }
+    }
+
+    /// Whether there can be more than one of it.
+    pub fn is_list(self) -> bool {
+        matches!(self, Self::Artist | Self::AlbumArtist)
+    }
+
+    /// What its fields say, at least one.
+    fn of(self, tags: &Tags) -> Vec<String> {
         let text = |text: &Option<String>| text.clone().unwrap_or_default();
-        let number = |number: Option<u32>| number.map(|it| it.to_string()).unwrap_or_default();
-        match self {
+        let number = |number: Option<u32>, total: Option<u32>| match (number, total) {
+            (Some(number), Some(total)) => format!("{number}/{total}"),
+            (Some(number), None) => number.to_string(),
+            (None, _) => String::new(),
+        };
+        let names = |names: &[String]| match names {
+            [] => vec![String::new()],
+            names => names.to_vec(),
+        };
+        vec![match self {
             Self::Title => text(&tags.title),
-            Self::Artist => text(&tags.artist),
+            Self::Artist => return names(&tags.artists),
             Self::Album => text(&tags.album),
-            Self::AlbumArtist => text(&tags.album_artist),
-            Self::Track => number(tags.track),
-            Self::TrackTotal => number(tags.track_total),
-            Self::Disc => number(tags.disc),
-            Self::DiscTotal => number(tags.disc_total),
+            Self::AlbumArtist => return names(&tags.album_artists),
+            Self::Track => number(tags.track, tags.track_total),
+            Self::Disc => number(tags.disc, tags.disc_total),
             Self::Year => text(&tags.year),
             Self::Genre => text(&tags.genre),
             Self::Composer => text(&tags.composer),
             Self::Comment => text(&tags.comment),
-        }
+        }]
     }
 
-    fn put(self, text: &str, tags: &mut Tags) {
-        let trimmed = text.trim();
+    fn put(self, texts: &[SharedString], tags: &mut Tags) {
+        let trimmed = texts.first().map(|text| text.trim()).unwrap_or_default();
         let text = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-        let number = trimmed.parse().ok();
+        let names = || filled(texts).into_iter().map(str::to_owned).collect();
+        let (number, total) = numbers(trimmed).unzip();
+        let total = total.flatten();
         match self {
             Self::Title => tags.title = text,
-            Self::Artist => tags.artist = text,
+            Self::Artist => tags.artists = names(),
             Self::Album => tags.album = text,
-            Self::AlbumArtist => tags.album_artist = text,
-            Self::Track => tags.track = number,
-            Self::TrackTotal => tags.track_total = number,
-            Self::Disc => tags.disc = number,
-            Self::DiscTotal => tags.disc_total = number,
+            Self::AlbumArtist => tags.album_artists = names(),
+            Self::Track => (tags.track, tags.track_total) = (number, total),
+            Self::Disc => (tags.disc, tags.disc_total) = (number, total),
             Self::Year => tags.year = text,
             Self::Genre => tags.genre = text,
             Self::Composer => tags.composer = text,
@@ -127,19 +145,16 @@ impl Part {
         }
     }
 
-    /// What is wrong with a text. `whole` is the text of the number that this one is the total of.
-    fn problem(self, text: &str, whole: &str) -> Option<&'static str> {
+    /// What is wrong with a text.
+    fn problem(self, text: &str) -> Option<&'static str> {
         let text = text.trim();
         match self {
             _ if text.is_empty() => None,
-            Self::Track | Self::TrackTotal | Self::Disc | Self::DiscTotal => {
-                if !text.parse::<u32>().is_ok_and(|number| number <= 9_999) {
-                    Some("Enter a number.")
-                } else if whole.trim().is_empty() && self != Self::Track && self != Self::Disc {
-                    Some("The number before it is missing.")
-                } else {
-                    None
-                }
+            Self::Track if numbers(text).is_none() => {
+                Some("Track takes a number, or a number and the total, like 3/12.")
+            }
+            Self::Disc if numbers(text).is_none() => {
+                Some("Disc takes a number, or a number and the total, like 1/2.")
             }
             Self::Year if text.len() != 4 || !text.bytes().all(|b| b.is_ascii_digit()) => {
                 Some("Year takes four digits.")
@@ -147,6 +162,31 @@ impl Part {
             _ => None,
         }
     }
+}
+
+/// "3", or "3/12". Spaces around the slash are no mistake.
+fn numbers(text: &str) -> Option<(u32, Option<u32>)> {
+    let number = |text: &str| {
+        let text = text.trim();
+        let is_number = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let number = text.parse().ok().filter(|_| is_number);
+        number.filter(|number| *number <= 9_999)
+    };
+    Some(match text.split_once('/') {
+        Some((first, second)) => (number(first)?, Some(number(second)?)),
+        None => (number(text)?, None),
+    })
+}
+
+/// The names that are written: without empty fields, and each once.
+fn filled(texts: &[SharedString]) -> Vec<&str> {
+    let mut names = Vec::new();
+    for name in texts.iter().map(|text| text.trim()) {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The genres that are offered, no more than a menu shows at once. Anything else can be typed.
@@ -183,12 +223,36 @@ pub(crate) enum Cover {
     },
 }
 
+/// One of the fields of a part.
+pub(crate) struct Row {
+    /// Stays the same while others come and go.
+    pub number: usize,
+    pub input: Entity<TextField>,
+    pub at: BoundsProbe,
+    /// The button that takes it away.
+    pub remove: FocusHandle,
+    _follow: [Subscription; 2],
+}
+
 struct Field {
     part: Part,
-    input: Entity<TextField>,
-    /// What it said at first, as the field shows it.
-    before: SharedString,
-    at: BoundsProbe,
+    /// One, or one for each artist.
+    rows: Vec<Row>,
+    /// What they said at first, as the fields show it.
+    before: Vec<SharedString>,
+    /// The button for another artist.
+    add: FocusHandle,
+}
+
+/// What Backspace has done since it was pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Backspace {
+    #[default]
+    Up,
+    /// It takes away letters. Once there are none left it goes no further until it is pressed again.
+    Letters,
+    /// It took away a field, and is not meant for the one before.
+    Field,
 }
 
 /// Why it could not be saved.
@@ -225,13 +289,37 @@ pub(crate) struct TagForm {
     pub problem: Option<Problem>,
     pub scroll: ScrollHandle,
     /// The field that had the keyboard when this was drawn last, and whether something was wrong with its text.
-    pub seen: (Option<Part>, bool),
+    pub seen: (Option<(Part, usize)>, bool),
+    /// For the next field that is added.
+    next: usize,
+    backspace: Backspace,
     /// Stops for the keyboard: the picture, its two buttons, the genres, Cancel and Save.
     pub stops: [FocusHandle; 6],
-    _follow: Vec<Subscription>,
 }
 
 impl EventEmitter<FormEvent> for TagForm {}
+
+/// Inside a field, for a button at its end.
+const ROOM: Pixels = px(28.);
+
+impl Field {
+    /// The ids, the names and the room for the buttons, which all go by the place of a field.
+    fn name_rows(&self, cx: &mut App) {
+        if !self.part.is_list() {
+            return;
+        }
+        let count = self.rows.len();
+        for (at, row) in self.rows.iter().enumerate() {
+            let (id, name) = self.part.names_at(at);
+            let buttons = (count > 1) as usize + (at + 1 == count) as usize;
+            row.input.update(cx, |input, cx| {
+                input.set_id(id, cx);
+                input.set_name(name, cx);
+                input.set_trailing_space(ROOM * buttons, cx);
+            });
+        }
+    }
+}
 
 impl TagForm {
     pub fn new(
@@ -242,32 +330,27 @@ impl TagForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut follow = Vec::new();
+        let mut next = 0;
         let fields = Part::ALL.map(|part| {
-            let (id, name) = part.names();
-            let text = part.of(tags);
-            let input = cx.new(|cx| TextField::new(id, name, window, cx).with_text(text));
-            if part == Part::Genre {
-                input.update(cx, |input, cx| input.set_trailing_space(px(28.), cx));
-            }
-            follow.push(cx.subscribe(&input, |form: &mut Self, _, _, cx| {
-                form.check(cx);
-                cx.notify();
-            }));
-            // As in Windows' own dialogs: who comes with Tab writes over what is there.
-            let (handle, field) = (input.focus_handle(cx), input.downgrade());
-            follow.push(cx.on_focus(&handle, window, move |_, window, cx| {
-                if window.last_input_was_keyboard() {
-                    field.update(cx, |field, cx| field.select_all(cx)).ok();
-                }
-            }));
-            let before = input.read(cx).text().clone();
-            Field {
+            let rows: Vec<Row> = part
+                .of(tags)
+                .into_iter()
+                .map(|text| {
+                    next += 1;
+                    Self::row(part, next, text, window, cx)
+                })
+                .collect();
+            let field = Field {
                 part,
-                input,
-                before,
-                at: BoundsProbe::new(),
-            }
+                before: rows
+                    .iter()
+                    .map(|row| row.input.read(cx).text().clone())
+                    .collect(),
+                rows,
+                add: cx.focus_handle().tab_index(0).tab_stop(true),
+            };
+            field.name_rows(cx);
+            field
         });
         Self {
             item,
@@ -279,21 +362,163 @@ impl TagForm {
             reading: false,
             problem: None,
             scroll: ScrollHandle::new(),
-            seen: (Some(Part::Title), false),
+            seen: (Some((Part::Title, 1)), false),
+            next,
+            backspace: Backspace::default(),
             stops: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
-            _follow: follow,
         }
     }
 
-    pub fn input(&self, part: Part) -> &Entity<TextField> {
-        let field = self.fields.iter().find(|field| field.part == part);
-        // `new` makes one for each part.
-        &field.unwrap_or(&self.fields[0]).input
+    fn row(
+        part: Part,
+        number: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Row {
+        let (id, name) = part.names();
+        let input = cx.new(|cx| TextField::new(id, name, window, cx).with_text(text));
+        if part == Part::Genre {
+            input.update(cx, |input, cx| input.set_trailing_space(ROOM, cx));
+        }
+        let heard = cx.subscribe(&input, |form: &mut Self, _, _, cx| {
+            form.check(cx);
+            cx.notify();
+        });
+        // As in Windows' own dialogs: who comes with Tab writes over what is there.
+        let (handle, field) = (input.focus_handle(cx), input.downgrade());
+        let focused = cx.on_focus(&handle, window, move |_, window, cx| {
+            if window.last_input_was_keyboard() {
+                field.update(cx, |field, cx| field.select_all(cx)).ok();
+            }
+        });
+        Row {
+            number,
+            input,
+            at: BoundsProbe::new(),
+            remove: cx.focus_handle().tab_index(0).tab_stop(true),
+            _follow: [heard, focused],
+        }
     }
 
-    pub fn probe(&self, part: Part) -> &BoundsProbe {
+    fn field(&self, part: Part) -> &Field {
         let field = self.fields.iter().find(|field| field.part == part);
-        &field.unwrap_or(&self.fields[0]).at
+        // `new` makes one for each part.
+        field.unwrap_or(&self.fields[0])
+    }
+
+    /// The fields of a part, of which there is always one.
+    pub fn rows(&self, part: Part) -> &[Row] {
+        &self.field(part).rows
+    }
+
+    pub fn input(&self, part: Part) -> &Entity<TextField> {
+        &self.rows(part)[0].input
+    }
+
+    /// The button for another artist.
+    pub fn add_stop(&self, part: Part) -> &FocusHandle {
+        &self.field(part).add
+    }
+
+    /// The field that has the keyboard.
+    pub fn focused(&self, window: &Window, cx: &App) -> Option<(Part, usize)> {
+        self.fields.iter().find_map(|field| {
+            let mut rows = field.rows.iter();
+            let at = rows.position(|row| row.input.focus_handle(cx).is_focused(window));
+            at.map(|at| (field.part, at))
+        })
+    }
+
+    /// Another field after the last one. The keyboard goes there.
+    pub fn add_name(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || !part.is_list() {
+            return;
+        }
+        self.next += 1;
+        let row = Self::row(part, self.next, String::new(), window, cx);
+        window.focus(&row.input.focus_handle(cx), cx);
+        if let Some(field) = self.fields.iter_mut().find(|field| field.part == part) {
+            field.rows.push(row);
+            field.name_rows(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether a field was there when the form was opened. The others come in softly.
+    pub fn is_new(&self, row: &Row) -> bool {
+        let at_first: usize = self.fields.iter().map(|field| field.before.len()).sum();
+        row.number > at_first
+    }
+
+    /// Takes a field away. If it had the keyboard, the one that `takes_over` gets it.
+    pub fn remove_name(
+        &mut self,
+        part: Part,
+        at: usize,
+        takes_over: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saving = self.saving;
+        let Some(field) = self.fields.iter_mut().find(|field| field.part == part) else {
+            return;
+        };
+        if saving || field.rows.len() < 2 || at >= field.rows.len() {
+            return;
+        }
+        let row = field.rows.remove(at);
+        field.name_rows(cx);
+        if row.input.focus_handle(cx).is_focused(window) || row.remove.is_focused(window) {
+            let next = &field.rows[takes_over.min(field.rows.len() - 1)].input;
+            window.focus(&next.focus_handle(cx), cx);
+        }
+        self.check(cx);
+        cx.notify();
+    }
+
+    /// Enter in a field. `false` if it is for saving.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((part, at)) = self.focused(window, cx).filter(|(part, _)| part.is_list()) else {
+            return false;
+        };
+        let rows = self.rows(part);
+        // Nobody needs a second empty one.
+        let adds = at + 1 == rows.len() && !rows[at].input.read(cx).text().trim().is_empty();
+        if adds {
+            self.add_name(part, window, cx);
+        }
+        adds
+    }
+
+    /// Backspace, before a field hears of it. `true` if it isn't for the field.
+    pub fn backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.backspace {
+            Backspace::Field => return true,
+            Backspace::Letters => return false,
+            Backspace::Up => self.backspace = Backspace::Letters,
+        }
+        let extra = self
+            .focused(window, cx)
+            .filter(|(part, at)| *at > 0 && self.rows(*part)[*at].input.read(cx).text().is_empty());
+        let Some((part, at)) = extra.filter(|_| !self.saving) else {
+            return false;
+        };
+        self.backspace = Backspace::Field;
+        let before = self.rows(part)[at - 1].input.clone();
+        self.remove_name(part, at, at - 1, window, cx);
+        // Its text is not selected, as it is after Tab: the next Backspace would take it all.
+        cx.defer(move |cx| {
+            before.update(cx, |field, cx| {
+                let end = field.text().len();
+                field.select(end..end, cx);
+            });
+        });
+        true
+    }
+
+    pub fn key_is_up(&mut self) {
+        self.backspace = Backspace::Up;
     }
 
     /// The picture as it would be saved. `kept` is the one of the file.
@@ -331,13 +556,41 @@ impl TagForm {
         }
     }
 
-    fn text(&self, part: Part, cx: &App) -> SharedString {
-        self.input(part).read(cx).text().clone()
+    fn texts(&self, part: Part, cx: &App) -> Vec<SharedString> {
+        let rows = self.rows(part).iter();
+        rows.map(|row| row.input.read(cx).text().clone()).collect()
     }
 
     pub fn is_changed(&self, part: Part, cx: &App) -> bool {
-        let field = self.fields.iter().find(|field| field.part == part);
-        field.is_some_and(|field| *field.input.read(cx).text() != field.before)
+        let (now, before) = (self.texts(part, cx), &self.field(part).before);
+        match part.is_list() {
+            true => filled(&now) != filled(before),
+            false => now != *before,
+        }
+    }
+
+    /// Whether one of the fields of a part says something else than the one in its place did.
+    pub fn is_row_changed(&self, part: Part, at: usize, cx: &App) -> bool {
+        let (rows, before) = (self.rows(part), &self.field(part).before);
+        let text = rows[at].input.read(cx).text();
+        self.is_changed(part, cx)
+            && (before.get(at).map_or("", |before| before.as_str()) != text.as_str()
+                // One that was after the last is gone.
+                || at + 1 == rows.len() && rows.len() < before.len())
+    }
+
+    /// What is said about a slash in the name of an artist. Only the older kind of tag separates with it, which is the one
+    /// that is written for no more than one album artist.
+    pub fn slash_note(&self, cx: &App) -> Option<&'static str> {
+        let is_older = |albums: &[SharedString]| filled(albums).len() < 2;
+        let albums = &self.field(Part::AlbumArtist).before;
+        let becomes_older = !is_older(albums);
+        (is_older(&self.texts(Part::AlbumArtist, cx))
+            && (self.is_changed(Part::Artist, cx) || becomes_older)
+            && self.texts(Part::Artist, cx).iter().any(|name| name.contains('/')))
+        .then_some(
+            "A slash separates artists in this kind of file, so other programs will read this as two.",
+        )
     }
 
     /// Whether there is anything to save.
@@ -347,15 +600,10 @@ impl TagForm {
 
     pub fn problem_of(&self, part: Part, cx: &App) -> Option<&'static str> {
         // What a file already says is nobody's mistake here, unless it is changed.
-        let whole = match part {
-            Part::TrackTotal => Part::Track,
-            Part::DiscTotal => Part::Disc,
-            _ => part,
-        };
-        if !self.is_changed(part, cx) && !self.is_changed(whole, cx) {
+        if !self.is_changed(part, cx) {
             return None;
         }
-        part.problem(&self.text(part, cx), &self.text(whole, cx))
+        part.problem(self.input(part).read(cx).text())
     }
 
     pub fn can_save(&self, cx: &App) -> bool {
@@ -370,7 +618,7 @@ impl TagForm {
     fn check(&self, cx: &mut Context<Self>) {
         for field in &self.fields {
             let problem = self.problem_of(field.part, cx).map(Into::into);
-            field
+            field.rows[0]
                 .input
                 .update(cx, |input, cx| input.set_error(problem, cx));
         }
@@ -513,10 +761,10 @@ impl TagForm {
             return;
         }
         (self.saving, self.problem) = (true, None);
-        let changed: Vec<(Part, SharedString)> = Part::ALL
+        let changed: Vec<(Part, Vec<SharedString>)> = Part::ALL
             .into_iter()
             .filter(|part| self.is_changed(*part, cx))
-            .map(|part| (part, self.text(part, cx)))
+            .map(|part| (part, self.texts(part, cx)))
             .collect();
         let (path, cover) = (self.path.clone(), self.cover.clone());
         let ops = Previews::environment(cx).services.fast_ops.clone();
@@ -613,12 +861,12 @@ fn apart<T: Send + 'static>(
 
 fn write(
     path: &std::path::Path,
-    changed: &[(Part, SharedString)],
+    changed: &[(Part, Vec<SharedString>)],
     cover: &Cover,
 ) -> bex_tags::Result<(Tags, Option<std::fs::Metadata>)> {
     let mut tags = bex_tags::read(path)?.tags;
-    for (part, text) in changed {
-        part.put(text, &mut tags);
+    for (part, texts) in changed {
+        part.put(texts, &mut tags);
     }
     match cover {
         Cover::Keep => {}
@@ -627,7 +875,7 @@ fn write(
             tags.picture = bex_tags::Picture::new(file.clone());
         }
     }
-    bex_tags::write(path, &tags)?;
+    let mut tags = bex_tags::write(path, &tags)?;
     tags.picture = None;
     Ok((tags, std::fs::metadata(path).ok()))
 }
@@ -686,29 +934,46 @@ mod tests {
 
     #[test]
     fn numbers_and_years() {
-        assert_eq!(Part::Track.problem("", ""), None);
-        assert_eq!(Part::Track.problem(" 3 ", " 3 "), None);
-        assert!(Part::Track.problem("A1", "A1").is_some());
-        assert!(Part::TrackTotal.problem("12", "").is_some());
-        assert_eq!(Part::TrackTotal.problem("12", "3"), None);
-        assert_eq!(Part::Year.problem("2019", "2019"), None);
-        assert!(Part::Year.problem("19", "19").is_some());
+        for text in ["", " 3 ", "3/12", " 3 / 12 ", "9999"] {
+            assert_eq!(Part::Track.problem(text), None, "{text}");
+            assert_eq!(Part::Disc.problem(text), None, "{text}");
+        }
+        for text in [
+            "A1", "/", "/12", "3/", "3/12/1", "3 of 12", "+3", "3/-1", "10000", "٣",
+        ] {
+            assert!(Part::Track.problem(text).is_some(), "{text}");
+            assert!(Part::Disc.problem(text).is_some(), "{text}");
+        }
+        assert_eq!(Part::Year.problem("2019"), None);
+        assert!(Part::Year.problem("19").is_some());
         // Four letters of another script are not four digits.
-        assert!(Part::Year.problem("שנים", "שנים").is_some());
+        assert!(Part::Year.problem("שנים").is_some());
     }
 
     #[test]
     fn what_is_put_into_the_tags() {
         let mut tags = Tags {
-            artist: Some("A".into()),
+            artists: vec!["A".into()],
+            track_total: Some(9),
             lyrics: Some("La la".into()),
             ..Tags::default()
         };
-        Part::Title.put(" שלום ", &mut tags);
-        Part::Artist.put("  ", &mut tags);
-        Part::Track.put("7", &mut tags);
+        let texts = |texts: &[&'static str]| -> Vec<SharedString> {
+            texts.iter().map(|text| (*text).into()).collect()
+        };
+        Part::Title.put(&texts(&[" שלום "]), &mut tags);
+        Part::Artist.put(&texts(&["  "]), &mut tags);
+        Part::AlbumArtist.put(&texts(&["ב", "", " A ", "A", "ב"]), &mut tags);
+        Part::Track.put(&texts(&["7"]), &mut tags);
+        Part::Disc.put(&texts(&["1 / 2"]), &mut tags);
         assert_eq!(tags.title.as_deref(), Some("שלום"));
-        assert_eq!((tags.artist, tags.track), (None, Some(7)));
+        assert!(tags.artists.is_empty());
+        assert_eq!(tags.album_artists, ["ב", "A"]);
+        assert_eq!((tags.track, tags.track_total), (Some(7), None));
+        assert_eq!((tags.disc, tags.disc_total), (Some(1), Some(2)));
+        assert_eq!(Part::Disc.of(&tags), ["1/2"]);
+        assert_eq!(Part::Track.of(&tags), ["7"]);
+        assert_eq!(Part::Artist.of(&tags), [""]);
         assert_eq!(tags.lyrics.as_deref(), Some("La la"));
     }
 

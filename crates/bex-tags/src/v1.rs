@@ -22,7 +22,7 @@ pub fn read(tag: &[u8; LENGTH]) -> Tags {
     let track = (tag[125] == 0 && tag[126] != 0).then_some(tag[126] as u32);
     Tags {
         title: field(3, 30),
-        artist: field(33, 30),
+        artists: field(33, 30).map_or_else(Vec::new, |text| text::names(&text, true)),
         album: field(63, 30),
         year: field(93, 4),
         comment: field(97, if track.is_some() { 28 } else { 30 }),
@@ -50,7 +50,7 @@ pub fn write(tags: &Tags) -> [u8; LENGTH] {
     let track = tags.track.and_then(|track| u8::try_from(track).ok());
     let track = track.filter(|track| *track != 0);
     field(3, 30, &tags.title);
-    field(33, 30, &tags.artist);
+    field(33, 30, &Some(tags.artists.join("/")));
     field(63, 30, &tags.album);
     field(93, 4, &tags.year);
     field(97, if track.is_some() { 28 } else { 30 }, &tags.comment);

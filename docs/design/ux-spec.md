@@ -643,17 +643,20 @@ These take the place of the times, and nothing else changes.
 
 The pencil ("Edit tags") at the top right is there for `.mp3` files. It is off, and its tooltip says why, for a read-only file ("This file is read-only."), in an archive ("Extract the file first.") and in S3 ("Copy the file to this PC first."). It turns the player into a form, in the same place; the sound goes on.
 
-- **Fields**, in the order of Tab: Title, Artist, Album, Album artist, Track and "of", Disc and "of", Year, Genre, Composer, Comment. The keyboard starts in Title with its text selected. The arrow in Genre offers 16 usual genres; anything else can be typed. A changed field has a thin accent line at its left.
+- **Fields**, in the order of Tab: Title, Artist, Album, Album artist, Track, Disc, Year, Genre, Composer, Comment. The keyboard starts in Title with its text selected. The arrow in Genre offers 16 usual genres; anything else can be typed. A changed field has a thin accent line at its left.
+- **Several artists**: each has a field of its own, in the order they are written; the first is the main artist. The plus in the last field ("Add artist") adds one below it and goes there, and so does Enter in the last field while it says something. With two or more, every field has a cross ("Remove artist"). Backspace in an empty added field takes it away and goes back to the one before; holding the key down stops at the empty field. Empty fields are not written, and the same name is written once. Album artist works the same way ("Add album artist", "Remove album artist"). The player shows them with ", " between.
+- **Track and Disc** are one field each, side by side: "3", or "3/12" with the total. Spaces around the slash are taken and not written.
 - **The picture**: "Change picture…" or a click on it asks for a JPEG or PNG file. One can be dropped on it, also from the list beside it ("Use as the picture"), or pasted with Ctrl+V while the clipboard has a picture and no text. "Remove picture" takes the front cover out; if the file has another picture, such as a back cover, that one is shown afterwards.
-- **Save** (Ctrl+S, and Enter in a field) is off until something is different and right. The player lets go of the file, the tags are written as ID3v2.3, and it goes on where it was, playing if it played. The status bar says "Tags saved." What the form doesn't show stays in the file.
+- **Save** (Ctrl+S, and Enter in a field where it adds no artist) is off until something is different and right. The player lets go of the file, the tags are written as ID3v2.3, or as ID3v2.4 when there is more than one album artist, and it goes on where it was, playing if it played. The status bar says "Tags saved." What the form doesn't show stays in the file.
 - **Cancel** leaves the form and what was typed. **Esc** does so too, but asks first if something was changed.
 - With changes that aren't saved, selecting something else, closing the pane, Quick Look or the tab, and going to another tab ask "Save changes to the tags of “01 Copper Morning.mp3”?" with "Save", "Don't save" and "Cancel". Cancel goes back to the file and the form as it was. A tab that is closed already has no Cancel. Closing the window asks "Close without saving the tags?" with "Close without saving".
 
 | When | It says |
 | --- | --- |
 | A year that isn't one | "Year takes four digits.", below the field |
-| A number that isn't one, or is over 9,999 | "Enter a number." |
-| "of" without the number before it | "The number before it is missing." |
+| Track that is neither "3" nor "3/12", or over 9,999 | "Track takes a number, or a number and the total, like 3/12.", below the field |
+| The same for Disc | "Disc takes a number, or a number and the total, like 1/2.", below the field |
+| The name of an artist with a slash, when the artists were changed and ID3v2.3 will be written | "A slash separates artists in this kind of file, so other programs will read this as two.", quietly below the artists. It can be saved |
 | A picture over 2 MB | "This picture is 2.51 MB. Large pictures make the file slow to open in some players.", quietly below the picture. It can be saved |
 | A picture over 16 MB | "The picture is larger than 16 MB." |
 | Neither JPEG nor PNG | "Choose a JPEG or PNG picture." |
@@ -1413,7 +1416,11 @@ UI tests drive Bex through Windows UI Automation, so names and ids here are a co
 | `behind.player.play`, … | The player in the pane, while Quick Look shows the same one | | |
 | `tags` | "Edit tags" | `Form` | Group |
 | `tags.title`, `.artist`, `.album`, `.album_artist`, `.year`, `.genre`, `.composer`, `.comment` | "Title", "Artist", "Album", "Album artist", "Year", "Genre", "Composer", "Comment" | `TextInput` | Edit |
-| `tags.track`, `.track_total`, `.disc`, `.disc_total` | "Track number", "Number of tracks", "Disc number", "Number of discs" | `TextInput` | Edit |
+| `tags.track`, `.disc` | "Track", "Disc" | `TextInput` | Edit |
+| `tags.artist:<n>`, `tags.album_artist:<n>`, from 1 for the second | "Artist 2", "Album artist 2" | `TextInput` | Edit |
+| `tags.artist.add`, `tags.album_artist.add` | "Add artist", "Add album artist" | `Button` | Button |
+| `tags.artist.remove:<n>`, `tags.album_artist.remove:<n>`, from 0 | "Remove artist", "Remove album artist" | `Button` | Button |
+| `tags.artist_note` | The sentence about the slash | `Label` | Text |
 | `tags.picture`, `tags.change_picture` | "Change picture…", the picture itself and the button | `Button` | Button |
 | `tags.remove_picture`, `tags.picture_note` | "Remove picture", and what is said about a large one | `Button`, `Label` | Button, Text |
 | `tags.genres`, `tags.genre:0` | "Usual genres", and each of them | `Button`, `MenuItem` | Button, MenuItem |

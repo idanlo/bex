@@ -87,6 +87,27 @@ pub fn joined(text: &str) -> String {
     values(text).collect::<Vec<_>>().join("/")
 }
 
+/// The names in a text. With `by_slash` it is one that 2.3 separates with "/", unless there are zeros in it: then the
+/// program that wrote it has used those, and a slash is in a name.
+pub fn names(text: &str, by_slash: bool) -> Vec<String> {
+    let separator = match by_slash && !text.contains('\0') {
+        true => '/',
+        false => '\0',
+    };
+    distinct(text.split(separator))
+}
+
+/// Without spaces around them, empty ones and those that were there already.
+pub fn distinct<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in texts.into_iter().map(str::trim) {
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
 /// Texts that belong into one frame share one encoding.
 ///
 /// Letters such as "é" would fit in Latin-1 too, but some programs read that as the old code page of the PC, which is
@@ -98,7 +119,7 @@ pub fn encoding_for<'a>(mut texts: impl Iterator<Item = &'a str>) -> Encoding {
     }
 }
 
-/// Adds a text in one of the two encodings that 2.3 knows, and the zero that ends it if something follows.
+/// Adds a text in one of the two encodings that Bex writes, and the zero that ends it if something follows.
 pub fn push(out: &mut Vec<u8>, encoding: Encoding, text: &str, ends: bool) {
     if encoding == Encoding::Latin1 {
         out.extend_from_slice(text.as_bytes());

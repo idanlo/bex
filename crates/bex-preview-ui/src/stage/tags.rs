@@ -6,7 +6,7 @@ use bex_ui::{
 };
 use bex_workbench::{MenuOptions, Placement, show_menu, take_dropped_paths};
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    AnyElement, App, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Role, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
@@ -57,7 +57,9 @@ pub(super) fn render(
         let form = form.clone();
         move |cx: &mut App| form.update(cx, |form, cx| form.paste_picture(cx))
     };
-    let (by_action, by_button) = (save.clone(), std::rc::Rc::new(save));
+    let (by_action, by_enter) = (save.clone(), save.clone());
+    let by_button = std::rc::Rc::new(save);
+    let (entered, erased, released) = (form.clone(), form.clone(), form.clone());
     let pasted = paste.clone();
     let clipboard = crate::Previews::environment(cx).services.clipboard.clone();
     let body = div()
@@ -86,16 +88,27 @@ pub(super) fn render(
         .size_full()
         .relative()
         .on_action(move |_: &actions::SaveTags, _, cx| by_action(cx))
+        .on_action(move |_: &actions::EnterInTags, window, cx| {
+            if !entered.update(cx, |form, cx| form.enter(window, cx)) {
+                by_enter(cx);
+            }
+        })
         .on_action(move |_: &actions::LeaveTags, _, cx| leave(cx))
         .on_action(move |_: &actions::PastePicture, _, cx| pasted(cx))
         // A picture on the clipboard has no text that a field could take.
-        .capture_action(move |edit: &bex_ui::EditText, _, cx| {
+        .capture_action(move |edit: &bex_ui::EditText, window, cx| {
+            if *edit == bex_ui::EditText::Erase(bex_ui::CaretStep::Left)
+                && erased.update(cx, |form, cx| form.backspace(window, cx))
+            {
+                cx.stop_propagation();
+            }
             if *edit == bex_ui::EditText::Paste && clipboard.has_picture() && !clipboard.has_text()
             {
                 cx.stop_propagation();
                 paste(cx);
             }
         })
+        .capture_key_up(move |_, _, cx| released.update(cx, |form, _| form.key_is_up()))
         .child(watch_button(stage.previews.clone()))
         .children(washes)
         .child(body)
@@ -252,32 +265,8 @@ fn fields(
     let scroll = form.read(cx).scroll.clone();
     let left = column.left();
     keep_in_view(form, window, cx);
-    let one = |part: Part| labelled(form, part, part.name(), &theme, cx);
-    let pair = |name: &'static str, first: Part, second: Part| {
-        div()
-            .flex()
-            .items_end()
-            .gap(metrics::SPACE_S)
-            .child(
-                div()
-                    .w(px(56.))
-                    .child(labelled(form, first, name, &theme, cx)),
-            )
-            .child(
-                div()
-                    .h(theme.sizes.control_height)
-                    .flex()
-                    .items_center()
-                    .type_body(&theme.fonts)
-                    .text_color(theme.colors.text_fill_color_secondary)
-                    .child("of"),
-            )
-            .child(
-                div()
-                    .w(px(56.))
-                    .child(labelled(form, second, "", &theme, cx)),
-            )
-    };
+    let one = |part: Part| labelled(form, part, &theme, cx);
+    let note = form.read(cx).slash_note(cx);
     let genre = div().relative().child(one(Part::Genre)).child(
         div()
             .absolute()
@@ -306,17 +295,28 @@ fn fields(
                         .control("tags.picture_note", Role::Label, note)
                 }))
                 .child(one(Part::Title))
-                .child(one(Part::Artist))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(metrics::SPACE_XS)
+                        .child(one(Part::Artist))
+                        .children(note.map(|note| {
+                            div()
+                                .type_list(&theme.fonts)
+                                .text_color(theme.colors.text_fill_color_secondary)
+                                .child(note)
+                                .control("tags.artist_note", Role::Label, note)
+                        })),
+                )
                 .child(one(Part::Album))
                 .child(one(Part::AlbumArtist))
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .gap_x(metrics::SPACE_XL)
-                        .gap_y(metrics::SPACE_M)
-                        .child(pair("Track", Part::Track, Part::TrackTotal))
-                        .child(pair("Disc", Part::Disc, Part::DiscTotal)),
+                        .gap(metrics::SPACE_M)
+                        .child(div().flex_1().min_w_0().child(one(Part::Track)))
+                        .child(div().flex_1().min_w_0().child(one(Part::Disc))),
                 )
                 .child(div().w(px(136.)).child(one(Part::Year)))
                 .child(genre)
@@ -329,24 +329,26 @@ fn fields(
 /// Tab goes to fields that are out of sight, and then they come into it.
 fn keep_in_view(form: &Entity<TagForm>, window: &mut Window, cx: &mut Context<Stage>) {
     let now = form.read(cx);
-    let on = Part::ALL
-        .into_iter()
-        .find(|part| now.input(*part).focus_handle(cx).is_focused(window));
+    let focused = now.focused(window, cx);
+    let row = focused.map(|(part, at)| &now.rows(part)[at]);
+    let on = focused.zip(row).map(|((part, _), row)| (part, row.number));
     // What is wrong with a text comes below its field, and is measured only once it has been drawn.
-    let wrong = on.is_some_and(|part| now.problem_of(part, cx).is_some());
+    let wrong = focused.is_some_and(|(part, _)| now.problem_of(part, cx).is_some());
     if (on, wrong) == now.seen {
         return;
     }
-    if wrong && !now.seen.1 {
+    let at = row.map(|row| row.at.bounds());
+    // A field that has just been added has no place yet either.
+    let is_undrawn = at.is_some_and(|at| at.size.height <= px(0.));
+    if wrong && !now.seen.1 || is_undrawn {
         let form = form.clone();
         window.on_next_frame(move |_, cx| {
             form.update(cx, |form, cx| {
-                form.seen = (None, true);
+                form.seen = (None, wrong);
                 cx.notify();
             });
         });
     }
-    let at = on.map(|part| now.probe(part).bounds());
     let scroll = now.scroll.clone();
     form.update(cx, |form, _| form.seen = (on, wrong));
     if let Some(at) = at.filter(|at| at.size.height > px(0.)) {
@@ -363,48 +365,118 @@ fn keep_in_view(form: &Entity<TagForm>, window: &mut Window, cx: &mut Context<St
     }
 }
 
-fn labelled(
-    form: &Entity<TagForm>,
-    part: Part,
-    label: &'static str,
-    theme: &Theme,
-    cx: &App,
-) -> AnyElement {
-    let now = form.read(cx);
-    let changed = now.is_changed(part, cx);
-    use bex_ui::BoundsProbeExt as _;
+/// A part of the tags: its name, and its field or fields.
+fn labelled(form: &Entity<TagForm>, part: Part, theme: &Theme, cx: &App) -> AnyElement {
+    let rows = form.read(cx).rows(part).len();
     div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(metrics::SPACE_XS)
+        .children((0..rows).map(|at| row(form, part, at, theme, cx)))
+        .into_any_element()
+}
+
+/// One field. The first has the name of the part above it.
+fn row(form: &Entity<TagForm>, part: Part, at: usize, theme: &Theme, cx: &App) -> AnyElement {
+    use bex_ui::BoundsProbeExt as _;
+    let now = form.read(cx);
+    let (rows, changed) = (now.rows(part), now.is_row_changed(part, at, cx));
+    let (this, count) = (&rows[at], rows.len());
+    let field = div()
+        .relative()
+        .child(this.input.clone())
+        .when(changed, |field| {
+            field.child(
+                div()
+                    .absolute()
+                    .left(px(-6.))
+                    .top(px(6.))
+                    .w(metrics::STROKE_WIDTH_THICK)
+                    .h(theme.sizes.control_height - px(12.))
+                    .rounded(px(1.))
+                    .bg(theme.colors.accent_fill_color_default),
+            )
+        })
+        .when(part.is_list(), |field| {
+            field.child(
+                div()
+                    .absolute()
+                    .right(px(3.))
+                    .top((theme.sizes.control_height - metrics::SMALL_BUTTON_SIZE) / 2.)
+                    .flex()
+                    .gap(metrics::SPACE_XS)
+                    .when(at + 1 == count, |buttons| {
+                        buttons.child(add_button(form, part, cx))
+                    })
+                    .when(count > 1, |buttons| {
+                        buttons.child(remove_button(form, part, at, cx))
+                    }),
+            )
+        });
+    let row = div()
         .relative()
         .w_full()
         .flex()
         .flex_col()
         .gap(metrics::SPACE_XS)
-        .probe_bounds(now.probe(part))
-        .child(
-            div()
-                .h(px(16.) * theme.fonts.scale)
-                .type_list(&theme.fonts)
-                .text_color(theme.colors.text_fill_color_secondary)
-                .child(label),
-        )
-        .child(
-            div()
-                .relative()
-                .child(now.input(part).clone())
-                .when(changed, |field| {
-                    field.child(
-                        div()
-                            .absolute()
-                            .left(px(-6.))
-                            .top(px(6.))
-                            .w(metrics::STROKE_WIDTH_THICK)
-                            .h(theme.sizes.control_height - px(12.))
-                            .rounded(px(1.))
-                            .bg(theme.colors.accent_fill_color_default),
-                    )
-                }),
-        )
-        .into_any_element()
+        .probe_bounds(&this.at)
+        .when(at == 0, |row| {
+            row.child(
+                div()
+                    .h(px(16.) * theme.fonts.scale)
+                    .type_list(&theme.fonts)
+                    .text_color(theme.colors.text_fill_color_secondary)
+                    .child(part.name()),
+            )
+        })
+        .child(field);
+    match now.is_new(this) && !cx.reduce_motion() {
+        true => motion::fade_in_place(
+            ("tags-row", this.number),
+            motion::DURATION_MOVE,
+            Vec::new(),
+            row,
+        ),
+        false => row.into_any_element(),
+    }
+}
+
+fn add_button(form: &Entity<TagForm>, part: Part, cx: &App) -> impl IntoElement + use<> {
+    let now = form.read(cx);
+    let (id, name) = match part {
+        Part::AlbumArtist => ("tags.album_artist.add", "Add album artist"),
+        _ => ("tags.artist.add", "Add artist"),
+    };
+    let form = form.clone();
+    IconButton::new(id, IconName::Add, name)
+        .size(metrics::SMALL_BUTTON_SIZE, metrics::SMALL_BUTTON_SIZE)
+        .track_focus(now.add_stop(part))
+        .disabled(now.saving)
+        .on_press(move |_, window, cx| {
+            form.update(cx, |form, cx| form.add_name(part, window, cx));
+        })
+}
+
+fn remove_button(
+    form: &Entity<TagForm>,
+    part: Part,
+    at: usize,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let now = form.read(cx);
+    let (id, name) = match part {
+        Part::AlbumArtist => ("tags.album_artist.remove", "Remove album artist"),
+        _ => ("tags.artist.remove", "Remove artist"),
+    };
+    let form = form.clone();
+    IconButton::new(format!("{id}:{at}"), IconName::Close, name)
+        .size(metrics::SMALL_BUTTON_SIZE, metrics::SMALL_BUTTON_SIZE)
+        .track_focus(&now.rows(part)[at].remove)
+        .disabled(now.saving)
+        .on_press(move |_, window, cx| {
+            form.update(cx, |form, cx| form.remove_name(part, at, at, window, cx));
+        })
 }
 
 fn genres(form: &Entity<TagForm>, cx: &App) -> impl IntoElement + use<> {
